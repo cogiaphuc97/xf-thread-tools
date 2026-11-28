@@ -1,7 +1,7 @@
 // Unit tests for the embed module (src/embed.mjs). Regrouped to mirror the src/ split.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { embedSignUrl, embedViewApiUrl, isFileDPageUrl, isVideoPageUrl, parseEmbedPoster, parseSignResponse, parseSignToken, parseVideoPage, parseViewApiResponse } from '../src/embed.mjs';
+import { embedSignUrl, embedViewApiUrl, isFileDPageUrl, isVideoPageUrl, parseEmbedPoster, parseRedgifsGif, parseRedgifsToken, parseSignResponse, parseSignToken, parseVideoPage, parseViewApiResponse, redgifsMediaId } from '../src/embed.mjs';
 
 
 // ---- parseEmbedPoster (embed-page og:image / data-poster extraction) ----
@@ -148,4 +148,30 @@ test('parseViewApiResponse: {success,server,file,token,expires_in} -> signed url
   assert.equal(parseViewApiResponse('not json', 0), null);
   assert.equal(parseViewApiResponse('', 0), null);
   assert.equal(parseViewApiResponse(null, 0), null);
+});
+// ---- gif-host embeds (redgifs-shaped, 0.30) ----
+test('redgifsMediaId: /ifr/ and /watch/ id shapes', () => {
+  assert.equal(redgifsMediaId('https://www.redgifs.com/ifr/everlastingdarkkhakishibainu'), 'everlastingdarkkhakishibainu');
+  assert.equal(redgifsMediaId('https://www.redgifs.com/watch/SomeId42?from=embed'), 'someid42');
+  assert.equal(redgifsMediaId('https://www.redgifs.com/ifr/ab'), '');            // < 3 chars
+  assert.equal(redgifsMediaId('https://www.redgifs.com/users/someone'), '');     // other routes
+  assert.equal(redgifsMediaId('https://other.example/ifr/mirror-id-1'), 'mirror-id-1'); // shape-based, any host
+  assert.equal(redgifsMediaId(''), '');
+});
+test('parseRedgifsToken: token field only', () => {
+  assert.equal(parseRedgifsToken('{"token":"abc","addr":"1.2.3.4"}'), 'abc');
+  assert.equal(parseRedgifsToken('{"token":""}'), '');
+  assert.equal(parseRedgifsToken('{"other":1}'), '');
+  assert.equal(parseRedgifsToken('not json'), '');
+});
+test('parseRedgifsGif: hd preferred, poster passthrough', () => {
+  const mk = (urls) => JSON.stringify({ gif: { urls: urls }, user: {} });
+  assert.deepEqual(parseRedgifsGif(mk({ hd: 'https://m.example/hd.mp4', sd: 'https://m.example/sd.mp4', poster: 'https://m.example/p.jpg' })),
+    { src: 'https://m.example/hd.mp4', poster: 'https://m.example/p.jpg' });
+  assert.deepEqual(parseRedgifsGif(mk({ hd: '', sd: 'https://m.example/sd.mp4', thumbnail: 'https://m.example/t.jpg' })),
+    { src: 'https://m.example/sd.mp4', poster: 'https://m.example/t.jpg' }); // poster falls back to thumbnail
+  assert.equal(parseRedgifsGif(mk({ poster: 'https://m.example/p.jpg' })), null); // no playable src
+  assert.equal(parseRedgifsGif(mk({ hd: '/relative.mp4' })), null);           // relative src rejected
+  assert.equal(parseRedgifsGif('{"gif":{}}'), null);
+  assert.equal(parseRedgifsGif('not json'), null);
 });

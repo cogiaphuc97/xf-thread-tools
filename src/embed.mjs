@@ -1,4 +1,35 @@
-// embed: Pure video-host carriers: embed poster parse, sign-endpoint URL/response shapes, view-API parse, video file-page carrier parse, /v/ /f/ /d/ URL shapes. (split from the single-file userscript; see scripts/modules.json)
+// embed: Pure video-host carriers: embed poster parse, sign-endpoint URL/response shapes, view-API parse, video file-page carrier parse, /v/ /f/ /d/ URL shapes, gif-host media-API parse. (split from the single-file userscript; see scripts/modules.json)
+
+// ---- gif-host embeds (redgifs-shaped, 0.30) ----
+// These hosts embed as <iframe src=…/ifr/<id>>; the id indexes a public
+// metadata API at api.<registrable-domain>/v2/gifs/<id> (guest token from
+// GET /v2/auth/temporary — note GET; older tooling POSTs and now 404s)
+// answering gif.urls.{hd,sd,silent,poster}. Pure parse fns below; the
+// runtime token walk + stream/poster wiring lives in rt-embednet/rt-posters.
+export function redgifsMediaId(u) {
+  const m = String(u || '').match(/\/(?:ifr|watch)\/([A-Za-z0-9_-]{3,64})(?:[?#\/]|$)/);
+  return m ? m[1].toLowerCase() : '';
+}
+export function parseRedgifsToken(text) {
+  try {
+    const j = JSON.parse(String(text || ''));
+    const t = j && j.token;
+    return typeof t === 'string' && t ? t : '';
+  } catch (e) { return ''; }
+}
+// gif metadata -> {src, poster} | null; src prefers hd > sd > silent
+export function parseRedgifsGif(text) {
+  try {
+    const j = JSON.parse(String(text || ''));
+    const u = j && j.gif && j.gif.urls;
+    if (!u || typeof u !== 'object') return null;
+    const pick = (v) => (typeof v === 'string' && /^https?:\/\//i.test(v) ? v : '');
+    const src = pick(u.hd) || pick(u.sd) || pick(u.silent);
+    const poster = pick(u.poster) || pick(u.thumbnail);
+    return src ? { src: src, poster: poster } : null;
+  } catch (e) { return null; }
+}
+
 // Embed-page poster extractor: given the HTML of a video-host /embed/ page,
 // pull a thumbnail URL. Hosts expose og:image / og:image:secure_url, plyr
 // players carry data-poster, plain players a poster= attribute. Decodes the

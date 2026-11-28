@@ -134,28 +134,8 @@
       // direct GM XHR (not imgPageNet): HTTP status must stay visible for
       // the permanent/transient split — the same reason fetchAlbumApiPage
       // went direct in 0.26.1
-      const gofileJsonGet = (u, headers, onOk, onFail) => {
-        if (typeof GM_xmlhttpRequest === 'function') {
-          try {
-            GM_xmlhttpRequest({
-              method: 'GET', url: u, timeout: 10000, headers: headers,
-              onload: (r) => {
-                const st = (r && r.status) || 0;
-                if (st >= 200 && st < 400) onOk((r && r.responseText) || '');
-                else onFail();
-              },
-              onerror: onFail, ontimeout: onFail
-            });
-            return;
-          } catch (e) { /* fall through to fetch */ }
-        }
-        fetch(u, { credentials: 'omit', headers: headers })
-          .then((r) => { if (!r.ok) throw new Error('http ' + r.status); return r.text(); })
-          .then(onOk)
-          .catch(onFail);
-      };
       const walk = (token) => {
-        gofileJsonGet(gofileContentsUrl(api, id), wtHeaders(token), (t) => {
+        gmHeaderedJsonGet(gofileContentsUrl(api, id), wtHeaders(token), (t) => {
           const p = parseGofileContents(t);
           if (!p) {
             // parse failure -> cooldown; the token may be stale/rotated —

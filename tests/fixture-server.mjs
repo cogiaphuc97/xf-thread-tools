@@ -316,6 +316,32 @@ export function startFixtureServer({ pages = 30, perPage = 50, port = 0, imgUrl 
       res.end('<!doctype html><html><head><title>erome-shaped album</title></head><body>' + img(1) + img(2) + vid + '</body></html>');
       return;
     }
+    // 0.30 redgifs-shaped gif-host embed: /ifr/<id> pages whose poster +
+    // direct stream come from the media API (GET guest token at
+    // /v2/auth/temporary — POST 404s like the live host — then Bearer
+    // /v2/gifs/<id>). Auth must ride HEADERS, not a query param.
+    if (/^\/ifr\/rgtest[1-9]$/.test(u.pathname)) {
+      hits.set(u.pathname, (hits.get(u.pathname) || 0) + 1);
+      ACAO(res); res.setHeader('content-type', 'text/html; charset=utf-8');
+      res.end('<!doctype html><html><head><title>gif</title></head><body><div class="embeddedPlayer"><video autoplay loop src="blob:http://fixture.invalid/x"></video></div></body></html>');
+      return;
+    }
+    if (u.pathname === '/v2/auth/temporary') {
+      hits.set('rgauth', (hits.get('rgauth') || 0) + 1);
+      ACAO(res); res.setHeader('content-type', 'application/json');
+      if (req.method !== 'GET') { res.statusCode = 404; res.end('{"message":"not found"}'); return; }
+      res.end('{"token":"rg-fixture-token","addr":"127.0.0.1","session":"x"}');
+      return;
+    }
+    if (/^\/v2\/gifs\/rgtest[1-9]$/.test(u.pathname)) {
+      const authed = req.headers.authorization === 'Bearer rg-fixture-token';
+      hits.set(authed ? 'rggif-authed' : 'rggif-noauth', (hits.get(authed ? 'rggif-authed' : 'rggif-noauth') || 0) + 1);
+      ACAO(res); res.setHeader('content-type', 'application/json');
+      if (!authed) { res.statusCode = 401; res.end('{"message":"Unauthorized"}'); return; }
+      const main = 'http://127.0.0.1:' + mainPort;
+      res.end(JSON.stringify({ gif: { urls: { hd: main + '/dl/rg1.mp4?b=8000', sd: '', silent: '', poster: main + '/img/902.png', thumbnail: '' } }, user: {}, niches: [] }));
+      return;
+    }
     // 0.26 US-003: gofile-shaped SPA album — empty shell page, guest-token
     // accounts endpoint, contents API with a children map (one folder child
     // the parser must skip)

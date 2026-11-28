@@ -14,6 +14,74 @@
       }
       writeStore(EMBED_STREAMS_KEY, embedStreams);
     }
+    // gif-host media resolver (redgifs-shaped, 0.30): /ifr/<id> embed ->
+    // guest token (GET /v2/auth/temporary — POST 404s now) -> gif metadata
+    // (Bearer) -> {src (hd>sd>silent), poster}. Token cached per API origin
+    // (10 min, the documented temporary lifetime). Uses gofileJsonGet for
+    // the headered GET (shared scope, defined in rt-albums).
+    // GM-or-fetch GET with CUSTOM HEADERS and a status split (2xx-3xx ok,
+    // anything else fails): auth-carrying JSON APIs (gofile contents,
+    // gif-host media APIs). Same single-shot shape as gmGetText.
+    function gmHeaderedJsonGet(u, headers, onOk, onFail) {
+      if (typeof GM_xmlhttpRequest === 'function') {
+        try {
+          GM_xmlhttpRequest({
+            method: 'GET', url: u, timeout: 10000, headers: headers,
+            onload: (r) => {
+              const st = (r && r.status) || 0;
+              if (st >= 200 && st < 400) onOk((r && r.responseText) || '');
+              else onFail();
+            },
+            onerror: onFail, ontimeout: onFail
+          });
+          return;
+        } catch (e) { /* fall through to fetch */ }
+      }
+      fetch(u, { credentials: 'omit', headers: headers })
+        .then((r) => { if (!r.ok) throw new Error('http ' + r.status); return r.text(); })
+        .then(onOk)
+        .catch(onFail);
+    }
+
+    const redgifsTokens = new Map(); // apiOrigin -> {tok, exp}
+    function redgifsResolve(url, cb) {
+      const id = redgifsMediaId(url);
+      if (!id) { cb(null); return; }
+      const api = (typeof window !== 'undefined' && window.__XFT_REDGIFS_API_FOR_TESTS) || gofileApiOrigin(url);
+      if (!api) { cb(null); return; }
+      let pageOrigin = '';
+      try { pageOrigin = new URL(url).origin; } catch (e) { /* keep '' */ }
+      const withTok = (tok) => {
+        gmHeaderedJsonGet(api + '/v2/gifs/' + encodeURIComponent(id), {
+          'Authorization': 'Bearer ' + tok,
+          'Accept': 'application/json, text/plain, */*',
+          'Referer': pageOrigin + '/'
+        }, (t) => {
+          const g = parseRedgifsGif(t);
+          if (!g) { redgifsTokens.delete(api); cb(null); return; } // token may be stale — drop for next round
+          // poster pre-seed: tiles read it through the EMBED_POSTERS cache
+          // without a second network path
+          if (g.poster && !Object.prototype.hasOwnProperty.call(embedPosters, url)) {
+            embedPosters[url] = g.poster;
+            saveEmbedPosters();
+          }
+          cb(g);
+        }, () => cb(null));
+      };
+      const c = redgifsTokens.get(api);
+      const nowS = Math.floor(Date.now() / 1000);
+      if (c && c.exp - nowS > 30) { withTok(c.tok); return; }
+      gmHeaderedJsonGet(api + '/v2/auth/temporary', {
+        'Accept': 'application/json, text/plain, */*',
+        'Referer': pageOrigin + '/'
+      }, (t) => {
+        const tok = parseRedgifsToken(t);
+        if (!tok) { cb(null); return; }
+        redgifsTokens.set(api, { tok: tok, exp: nowS + 600 });
+        withTok(tok);
+      }, () => cb(null));
+    }
+
     // GM-or-fetch GET returning responseText; single-shot, no queue (stream
     // resolution is click-driven, one URL at a time)
     function gmGetText(url, onOk, onErr) {
@@ -72,7 +140,8 @@
       const sign = embedSignUrl(url);
       const view = embedViewApiUrl(url);
       const directFile = VID_EXT_RE.test(url) || IMG_EXT_RE.test(url);
-      if (!sign && !view && !isVideoPageUrl(url) && !directFile) { cb(''); return; }
+      const rgId = redgifsMediaId(url); // gif-host embed (/ifr/<id>): media API, not a page carrier
+      if (!sign && !view && !isVideoPageUrl(url) && !directFile && !rgId) { cb(''); return; }
       if (embedStreamInflight.has(url)) { embedStreamInflight.get(url).push(cb); return; }
       const queue = [cb];
       embedStreamInflight.set(url, queue);
@@ -106,7 +175,11 @@
         gmGetText(url, (text) => finishCarrier(parseVideoPage(text)), () => finish(null));
       };
       const ok = (text) => finish(parseSignResponse(text));
-      if (sign) {
+      if (rgId && !sign && !view) {
+        // gif-host route: direct mp4 from the metadata API (poster was
+        // already seeded into EMBED_POSTERS by the tile's poster path)
+        redgifsResolve(url, (g) => finish(g ? { url: g.src, exp: now + 600 } : null));
+      } else if (sign) {
         gmGetText(sign, ok, () => finish(null));
       } else if (view) {
         // route 1b: short-slug file pages whose token endpoint wants a POSTed

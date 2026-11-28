@@ -74,6 +74,19 @@
           if (attempts >= 3) finish('');
           else setTimeout(attempt, 1200 * attempts);
         };
+        // gif-host embeds (redgifs-shaped, 0.30): the poster lives in the
+        // media API answer, not the embed page HTML — resolve through it
+        // (which also pre-seeds the stream cache) instead of og:image
+        // scraping. Rides the same serialized poster queue as every other
+        // embed look-up so dense grids never burst the API.
+        if (redgifsMediaId(url)) {
+          runPosterNet((done) => redgifsResolve(url, (g) => {
+            done();
+            if (g && g.poster) finish(g.poster);
+            else retryable();
+          }));
+          return;
+        }
         const ok = (text) => {
           const poster = parseEmbedPoster(text);
           if (poster) finish(poster);

@@ -100,9 +100,10 @@ async function main() {
     pages: 1, perPage: 1,
     // 0.28 exit-gate anchors: href = forum-internal interstitial, real
     // target in the anchor text (XF autolink) or the t=v1 base64url token
-    richPosts: (n) => n === 1 ? (
+    richPosts: (n, albumOrigin) => n === 1 ? (
       '<a href="/external-link-exit/?t=v1.' + Buffer.from('https://ext.example/from-gate').toString('base64url') + '.9c24794ea3a02900" class="link link--external" rel="nofollow ugc noopener">https://ext.example/from-gate</a>' +
-      '<a href="/external-link-exit/?t=v1.' + Buffer.from('https://ext.example/from-token').toString('base64url') + '.9c24794ea3a02900" class="link link--external" rel="nofollow ugc noopener">download here</a>'
+      '<a href="/external-link-exit/?t=v1.' + Buffer.from('https://ext.example/from-token').toString('base64url') + '.9c24794ea3a02900" class="link link--external" rel="nofollow ugc noopener">download here</a>' +
+      '<iframe src="' + albumOrigin + '/ifr/rgtest1" allowfullscreen></iframe>'
     ) : null,
     imgUrl: (n, pageNo, albumOrigin) => n === 1 ? [
       albumOrigin + '/a/ab12',              // cross-host album -> Media + Links row
@@ -131,6 +132,8 @@ async function main() {
   await sleep(1500);
 
   await ev(cdp, `localStorage.setItem('xft_xfThreadTools:settings', JSON.stringify({ autoFetch: 1, delayMs: 120, rowCap: 500, forceAnimations: 1, mediaGroup: 'flat' })); true`);
+  // gif-host API origin override (localhost cannot host api.<domain>)
+  await ev(cdp, `window.__XFT_REDGIFS_API_FOR_TESTS = ${JSON.stringify('http://127.0.0.1:' + (fx.albumPort))}; true`);
   const inject = STUB + '\n' + readFileSync(new URL('../xf-thread-tools.user.js', import.meta.url), 'utf8');
   writeFileSync(TMP + '/inject.js', inject);
   const inj = await cdp.send('Runtime.evaluate', { expression: inject });
@@ -148,6 +151,40 @@ async function main() {
     await sleep(500);
   }
   check('media items collected (album expanded)', items >= 7, 'items=' + items);
+
+  // ---- 0.30 gif-host embed (redgifs-shaped) ---------------------------
+  // tile collected, poster arrives via the media API (not og:image), token
+  // cached after the first auth, click resolves the direct mp4 (or falls
+  // back to the live iframe player — either proves the resolver ran)
+  let rgCell = false;
+  for (let i = 0; i < 40; i++) {
+    rgCell = await ev(cdp, `[...document.querySelectorAll('.xft-cell')].some((c) => /\\/ifr\\/rgtest1$/.test(c.dataset.xftUrl || ''))`);
+    if (rgCell) break;
+    await sleep(400);
+  }
+  check('AC-RG-1: gif-host embed tile collected', rgCell === true, 'cell=' + rgCell);
+  let posterImg = 0;
+  for (let i = 0; i < 40; i++) {
+    posterImg = await ev(cdp, `[...document.querySelectorAll('.xft-cell')].filter((c) => /\\/ifr\\/rgtest1$/.test(c.dataset.xftUrl || '') && c.querySelectorAll('.xft-vtile img').length).length`);
+    if (posterImg === 1) break;
+    await sleep(400);
+  }
+  check('AC-RG-2: tile poster from the media API (pre-seeded cache)', posterImg === 1, 'posters=' + posterImg);
+  const rgStats = await fx.stats();
+  check('AC-RG-3: auth once (token cached), gif fetched Bearer-only', (rgStats.rgauth || 0) === 1 && (rgStats['rggif-authed'] || 0) >= 1 && !(rgStats['rggif-noauth'] > 0),
+    JSON.stringify({ auth: rgStats.rgauth || 0, authed: rgStats['rggif-authed'] || 0, noauth: rgStats['rggif-noauth'] || 0 }));
+  if (rgCell) {
+    await ev(cdp, `(() => { const c = [...document.querySelectorAll('.xft-cell')].find((x) => /\\/ifr\\/rgtest1$/.test(x.dataset.xftUrl || '')); if (c) c.click(); return true; })()`);
+    let viewerHit = '';
+    for (let i = 0; i < 30; i++) {
+      viewerHit = await ev(cdp, `(() => { const v = document.querySelector('#xft-viewer video[src*="/dl/rg1.mp4"]'); const f = document.querySelector('#xft-viewer iframe[src*="/ifr/rgtest1"]'); return v ? 'mp4' : f ? 'iframe' : ''; })()`);
+      if (viewerHit) break;
+      await sleep(400);
+    }
+    check('AC-RG-4: viewer resolves the direct stream (mp4 or live-player fallback)', viewerHit !== '', viewerHit || 'neither mounted');
+    await ev(cdp, `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); true`);
+    await sleep(300);
+  }
 
   await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-tab')].find((b) => b.textContent === 'Links').click(); true`);
   await sleep(600);
