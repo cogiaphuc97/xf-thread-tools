@@ -5,6 +5,7 @@
     let progressEl = null;
     let panelBodyEl = null;
     let panelJumpsEl = null;
+    let panelJumpTop = null;   // 'Go to top' — hidden until the body has scrolled
     let panelCountEl = null;
     let panelCancelBtn = null;
     let panelRefreshBtn = null;
@@ -100,7 +101,7 @@
         label.textContent = '#' + it.pos + ' ' + (it.r.author || '?');
         cell.append(tile, label);
         const url0 = it.url;
-        cell.addEventListener('click', () => { try { window.open(url0, '_blank'); } catch (e) {} });
+        cell.addEventListener('click', () => { try { window.open(url0, '_blank', 'noopener'); } catch (e) {} });
         ensureAlbum(url0, (ch) => {
           if (ch && ch.length && cell.isConnected) cnt.textContent = ch.length + ' files';
         });
@@ -139,10 +140,28 @@
         cell.classList.add('xft-stalled');
         if (thumb.tagName === 'IMG') thumb.removeAttribute('src');
       }
+      // caption: file name when the URL has a readable one, else '#<pos>';
+      // the author moves to the tooltip. Album children read 'n / total'
+      // (same file names recur across albums, the position does not).
+      const kids = it.album ? albumChildren.get(it.album) : null;
+      const k = kids ? kids.findIndex((c) => c && c.url === it.url) : -1;
       const label = document.createElement('span');
       label.className = 'xft-cell-label';
-      label.textContent = '#' + it.pos + ' ' + (it.r.author || '?');
+      label.textContent = k >= 0 ? (k + 1) + ' / ' + kids.length : captionFor(it.url, it.pos);
       cell.append(thumb, label);
+      // selection checkbox: a bare input (a <label> wrapper would let the
+      // first click bubble to the cell and open the viewer). State renders
+      // from selectedUrls so a recycled or fresh cell is never stale.
+      const box = document.createElement('input');
+      box.type = 'checkbox';
+      box.className = 'xft-selbox';
+      box.title = 'Select';
+      box.tabIndex = -1;
+      box.checked = selectedUrls.has(it.url);
+      if (box.checked) cell.classList.add('xft-sel');
+      box.addEventListener('click', (e) => { e.stopPropagation(); });
+      box.addEventListener('change', () => { toggleSelected(it.url); selAnchorUrl = ''; paintSelection(); });
+      cell.appendChild(box);
       if (isVideo) {
         const badge = document.createElement('span');
         badge.className = 'xft-cell-badge';
@@ -155,21 +174,72 @@
         const ab = document.createElement('span');
         ab.className = 'xft-cell-badge xft-badge-album';
         ab.textContent = 'A';
-        ab.title = 'from album';
+        ab.title = 'From an album';
         cell.appendChild(ab);
       }
-      // resolve the index AT CLICK TIME: retirement waves shift indexes,
-      // a fill-time closure would open the wrong item after a removal
       const url0 = it.url;
-      cell.addEventListener('click', () => {
+      // index resolved AT CLICK TIME: retirement waves and re-renders shift
+      // indexes, a fill-time closure would open the wrong item. Same rule
+      // for the range anchor (a URL, resolved here). Ctrl / Shift gestures
+      // only change the selection and never open the viewer.
+      cell.addEventListener('click', (e) => {
         const idx = viewerItems.findIndex((x) => x.url === url0);
-        if (idx >= 0) openViewerAt(idx);
+        if (idx < 0) return;
+        if (e.ctrlKey || e.metaKey) {
+          toggleSelected(url0);
+          selAnchorUrl = url0;
+          paintSelection();
+          return;
+        }
+        const aIdx = e.shiftKey && selAnchorUrl ? viewerItems.findIndex((x) => x.url === selAnchorUrl) : -1;
+        if (aIdx >= 0) {
+          const a = Math.min(aIdx, idx), b = Math.max(aIdx, idx);
+          let allOn = true;
+          for (let k = a; k <= b; k++) if (!selectedUrls.has(viewerItems[k].url)) { allOn = false; break; }
+          for (let k = a; k <= b; k++) {
+            const u2 = viewerItems[k].url;
+            if (allOn) selectedUrls.delete(u2); else selectedUrls.add(u2);
+          }
+          paintSelection();
+          return;
+        }
+        selAnchorUrl = url0;
+        openViewerAt(idx);
       });
       return cell;
+    }
+    // write the selection onto every attached cell + refresh the count
+    // labels. Never rebuilds rows (pooling, image identity and scroll stay
+    // untouched) — it is a class and a checked property per cell.
+    function paintSelection() {
+      // nothing selected and nothing painted: the per-scroll-frame cost is one query
+      if (!vRowsEl || (selectedUrls.size === 0 && !vRowsEl.querySelector('.xft-sel'))) { updateDlBtn(); return; }
+      for (const c of vRowsEl.querySelectorAll('.xft-cell[data-xft-url]')) {
+        const on = selectedUrls.has(c.dataset.xftUrl);
+        c.classList.toggle('xft-sel', on);
+        const cb = c.querySelector('.xft-selbox');
+        if (cb) cb.checked = on;
+      }
+      updateDlBtn();
     }
     // build a fresh entry element (pool miss + no URL-overlap recycle):
     // a media row with its real cells (uniform height via aspect-ratio
     // cells — no shells), or a group header.
+    // site favicon for a link/album URL: no referrer (the forum origin is
+    // not the linked site's business) and removed on failure — the row or
+    // header reads fine without it
+    function faviconFor(url, size) {
+      const img = document.createElement('img');
+      img.alt = '';
+      img.width = size;
+      img.height = size;
+      img.loading = 'lazy';
+      img.referrerPolicy = 'no-referrer';
+      try { img.src = new URL('/favicon.ico', String(url)).href; } catch (e) { return null; } // unparsable link: no icon at all
+      img.addEventListener('error', () => img.remove(), { once: true });
+      return img;
+    }
+
     function buildRowElement(en) {
       if (en.idxs) {
         const rowEl = document.createElement('div');
@@ -190,11 +260,38 @@
       const line = document.createElement('span');
       line.className = 'xft-gline';
       hEl.append(lab, line);
-      // album groups carry their own download: zips exactly this album
-      // (Pics/ + Videos/ inside), named from the '[host] - [name]' label
+      // album groups carry their identity and their own download (0.31):
+      // host favicon (first letter when it fails to load), the album name
+      // as a link to the album page, the file count, and a labelled button
+      // that zips exactly this album (Pics/ + Videos/ inside)
       if (en.album) {
-        const db = mkBtn('⬇', () => startAlbumDownload(en.album), 'xft-btn xft-dlhead');
+        hEl.classList.add('xft-galbum');
+        hEl.removeChild(lab);
+        const icon = document.createElement('span');
+        icon.className = 'xft-gicon';
+        // the layout hands down '<host> · <name>  ·  <n>' — split it back
+        const parts = /^(.*?)\s+·\s+(\d+)$/.exec(en.label) || [null, en.label, '0'];
+        const host = String(parts[1].split(' · ')[0] || '?').replace(/^www\./, '');
+        const fav = faviconFor(en.album, 16);
+        if (fav) {
+          fav.addEventListener('error', () => { icon.textContent = host.charAt(0).toUpperCase(); }, { once: true });
+          icon.appendChild(fav);
+        } else icon.textContent = host.charAt(0).toUpperCase();
+        const name = document.createElement('a');
+        name.className = 'xft-glabel';
+        name.href = en.album;
+        name.target = '_blank';
+        name.rel = 'noopener noreferrer';
+        name.title = 'Open the album page';
+        name.textContent = parts[1];
+        const cnt = document.createElement('span');
+        cnt.className = 'xft-gcount';
+        cnt.textContent = parts[2];
+        const db = mkBtn('Download album', () => startAlbumDownload(en.album), 'xft-btn xft-dlhead');
         db.title = 'Download this album as a zip';
+        hEl.prepend(icon);
+        hEl.insertBefore(name, line);
+        hEl.insertBefore(cnt, line);
         hEl.appendChild(db);
       }
       if (en.postId) {
@@ -279,6 +376,9 @@
         ref = el;
       }
       vAttached = next;
+      // pooled rows come back with the class they were stashed with —
+      // re-sync so a recycled cell cannot show a stale check
+      paintSelection();
     }
     // (re)mount the grid: stamp entry sigs, probe the uniform heights in
     // place, compute metrics, set the EXACT spacer height, restore the

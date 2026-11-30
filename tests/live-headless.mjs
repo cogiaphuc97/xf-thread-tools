@@ -270,7 +270,7 @@ try {
     firstArticle: (document.querySelector('article[data-content^="post-"]') || {}).dataset ? document.querySelector('article[data-content^="post-"]').dataset.content : ''
   })`);
   check('restore returns to chronological',
-    restored.marker === false && restored.clones === 0 && restored.placed === 0 && restored.label.indexOf('Sort by reactions') !== -1
+    restored.marker === false && restored.clones === 0 && restored.placed === 0 && restored.label.indexOf('Sort by Reactions') !== -1
       && restored.firstArticle === firstArticleBefore,
     JSON.stringify(restored.label) + ' first=' + restored.firstArticle);
 

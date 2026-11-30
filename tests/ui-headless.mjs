@@ -1,0 +1,600 @@
+// Headless UI probe for the 0.31 polish pass against the LOCAL fixture server.
+//
+//   node tests/ui-headless.mjs
+//
+// One PASS/FAIL line per acceptance criterion (id first), exits non-zero on
+// any FAIL. Two phases, each on its own Chrome + fresh profile:
+//   main  — selection (US-001), header / sort / counts (US-003), then the
+//           later stories as they land
+//   stop  — header state across a mid-fetch Stop (needs a slow, long fetch)
+// Requires Chrome (headless) + the BUILT bundle. Not part of npm test.
+import { spawn } from 'node:child_process';
+import { readFileSync, mkdirSync, rmSync } from 'node:fs';
+import { startFixtureServer } from './fixture-server.mjs';
+
+const CHROME = '/opt/google/chrome/chrome';
+const TMP = '/tmp/xf-ui-' + process.pid;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const results = [];
+function check(name, ok, detail) {
+  results.push({ name, ok, detail });
+  console.log((ok ? 'PASS' : 'FAIL')  + '  ' + name + (detail ? '  [' + detail + ']' : ''));
+}
+// one criterion = one line, even when its probe throws
+async function ac(id, name, fn) {
+  try {
+    const d = await fn();
+    check(id + ': ' + name, d === undefined || d === true, d === undefined || d === true ? '' : JSON.stringify(d).slice(0, 200));
+  } catch (e) {
+    check(id + ': ' + name, false, 'threw ' + String(e && e.message || e).slice(0, 200));
+  }
+}
+
+// ---- GM stub (same surface as the other probes; one copy per probe on purpose)
+const STUB = `
+window.GM_getValue = function (k, d) {
+  const v = localStorage.getItem('xft_' + k);
+  return v === null ? d : JSON.parse(v);
+};
+window.GM_setValue = function (k, v) { localStorage.setItem('xft_' + k, JSON.stringify(v)); };
+window.GM_deleteValue = function (k) { localStorage.removeItem('xft_' + k); };
+window.GM_setClipboard = function (txt) { (window.__uiCopied = window.__uiCopied || []).push(String(txt)); };
+window.GM_xmlhttpRequest = function (o) {
+  const ctl = new AbortController();
+  const t = o.timeout ? setTimeout(() => { try { ctl.abort(); } catch (e) {} if (o.ontimeout) o.ontimeout(o); }, o.timeout) : 0;
+  const hs = Object.assign({}, o.headers || {});
+  const ref = hs.Referer; delete hs.Referer;
+  fetch(o.url, Object.assign({ method: o.method || 'GET', signal: ctl.signal, headers: hs, credentials: 'omit' }, ref ? { referrer: ref } : { referrerPolicy: 'no-referrer' }))
+    .then(async (r) => {
+      clearTimeout(t);
+      const res = { status: r.status, responseHeaders: [...r.headers.entries()].map(([k2, v2]) => k2 + ': ' + v2).join('\\r\\n') };
+      if (o.responseType === 'blob') res.response = await r.blob();
+      else res.responseText = await r.text();
+      if (o.onload) o.onload(res);
+    })
+    .catch(() => { clearTimeout(t); if (o.onerror) o.onerror(); });
+  return { abort: () => { try { ctl.abort(); } catch (e) {} } };
+};
+`;
+
+// in-page helpers installed after inject (kept out of the bundle)
+const PAGE_HELPERS = `
+window.__ui = {
+  disp: (sel) => { const el = document.querySelector(sel); return el ? getComputedStyle(el).display : null; },
+  headBtn: (label) => [...document.querySelectorAll('#xft-panel .xft-head button')].find((b) => b.textContent.trim().startsWith(label)) || null,
+  tab: (name) => [...document.querySelectorAll('#xft-panel .xft-tab')].find((b) => b.textContent.trim().toLowerCase().startsWith(name.toLowerCase())) || null,
+  subtab: (name) => [...document.querySelectorAll('#xft-panel .xft-subtab')].find((b) => b.textContent.trim().toLowerCase().startsWith(name)) || null,
+  cells: () => [...document.querySelectorAll('#xft-panel .xft-cell[data-xft-url]')],
+  mediaCells: () => [...document.querySelectorAll('#xft-panel .xft-cell[data-xft-url]:not(.xft-album)')],
+  selUrls: () => [...document.querySelectorAll('#xft-panel .xft-cell.xft-sel')].map((c) => c.dataset.xftUrl),
+  click: (el, mods) => el.dispatchEvent(new MouseEvent('click', Object.assign({ bubbles: true, cancelable: true }, mods || {}))),
+  // every [hidden] element inside the panel must compute to display:none
+  hiddenLeaks: () => [...document.querySelectorAll('#xft-panel [hidden], #xft-panel [class*="xft-"][hidden]')]
+    .filter((el) => getComputedStyle(el).display !== 'none').map((el) => el.className || el.id),
+  // zip entry names from a saved blob (central directory walk — no base64 export)
+  zipNames: (ab) => {
+    const u = new Uint8Array(ab); const dv = new DataView(ab);
+    let eocd = -1;
+    for (let i = u.length - 22; i >= Math.max(0, u.length - 66000); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    if (eocd < 0) throw new Error('no EOCD');
+    const count = dv.getUint16(eocd + 10, true);
+    let off = dv.getUint32(eocd + 16, true);
+    const dec = new TextDecoder(); const names = [];
+    for (let i2 = 0; i2 < count; i2++) {
+      if (dv.getUint32(off, true) !== 0x02014b50) throw new Error('bad CD sig at ' + off);
+      const nlen = dv.getUint16(off + 28, true), elen = dv.getUint16(off + 30, true), clen = dv.getUint16(off + 32, true);
+      names.push(dec.decode(u.subarray(off + 46, off + 46 + nlen)));
+      off += 46 + nlen + elen + clen;
+    }
+    return names;
+  }
+};
+window.__uiJSErrors = [];
+window.addEventListener('error', (e) => { if (e && e.error) window.__uiJSErrors.push(String((e.error && e.error.message) || e.message)); }, true);
+// capture anchor-click saves: snapshot the blob bytes AT CLICK TIME (the
+// engine revokes objectURLs 60s later)
+window.__uiSaves = [];
+HTMLAnchorElement.prototype.click = function () {
+  if (!this.download) return;
+  const nm = this.download;
+  fetch(this.href).then((r) => r.arrayBuffer()).then((ab) => { window.__uiSaves.push({ name: nm, entries: window.__ui.zipNames(ab) }); }).catch(() => {});
+};
+true;
+`;
+
+function connect(wsUrl) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    let id = 0;
+    const pending = new Map();
+    ws.addEventListener('open', () => {
+      resolve({
+        send(method, params = {}) {
+          return new Promise((res, rej) => {
+            const mid = ++id;
+            pending.set(mid, (m) => (m.error ? rej(new Error(method + ': ' + m.error.message)) : res(m.result)));
+            ws.send(JSON.stringify({ id: mid, method, params }));
+          });
+        },
+        close() { ws.close(); }
+      });
+    });
+    ws.addEventListener('error', () => reject(new Error('ws error')));
+    ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); }
+    });
+  });
+}
+
+async function ev(cdp, expression) {
+  const r = await cdp.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+  if (r.exceptionDetails) throw new Error('page eval failed: ' + JSON.stringify(r.exceptionDetails.exception?.description || r.exceptionDetails.text).slice(0, 500));
+  return r.result.value;
+}
+
+async function launch(port, profileDir) {
+  rmSync(profileDir, { recursive: true, force: true });
+  mkdirSync(profileDir, { recursive: true });
+  const chrome = spawn(CHROME, [
+    '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+    '--disable-features=Translate', '--window-size=1400,900',
+    `--user-data-dir=${profileDir}`, `--remote-debugging-port=${port}`,
+    'about:blank'
+  ], { stdio: 'ignore' });
+  let wsUrl = null;
+  for (let i = 0; i < 80 && !wsUrl; i++) {
+    try {
+      const list = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+      const page = list.find((t) => t.type === 'page' && t.url === 'about:blank') || list.find((t) => t.type === 'page');
+      if (page) wsUrl = page.webSocketDebuggerUrl;
+    } catch (e) { /* endpoint not up yet */ }
+    if (!wsUrl) await sleep(250);
+  }
+  if (!wsUrl) { chrome.kill('SIGKILL'); throw new Error('chrome devtools endpoint never came up'); }
+  const cdp = await connect(wsUrl);
+  return { cdp, kill: () => { try { cdp.close(); } catch (e) {} try { chrome.kill('SIGKILL'); } catch (e) {} } };
+}
+
+// nav -> settings -> stub + bundle. Probe order rule: settings BEFORE the
+// inject; the bundle reads them at boot.
+async function boot(cdp, fx, settings) {
+  await cdp.send('Page.enable');
+  await cdp.send('Page.navigate', { url: fx.url });
+  await sleep(1500);
+  await ev(cdp, `localStorage.setItem('xft_xfThreadTools:settings', JSON.stringify(${JSON.stringify(settings)})); true`);
+  const inj = await cdp.send('Runtime.evaluate', { expression: STUB + '\n' + readFileSync(new URL('../xf-thread-tools.user.js', import.meta.url), 'utf8') });
+  if (inj.exceptionDetails) throw new Error('inject: ' + JSON.stringify((inj.exceptionDetails.exception || {}).description || '').slice(0, 600));
+  await sleep(2500);
+  await ev(cdp, PAGE_HELPERS);
+  await ev(cdp, `document.getElementById('xft-edge-btn').click(); true`);
+  await sleep(800);
+}
+
+// wait until the thread fetch finished: count stable and no spinner
+async function waitFetched(cdp, minItems = 1, maxTicks = 150) {
+  let items = -1, stable = 0;
+  for (let i = 0; i < maxTicks; i++) {
+    const s = await ev(cdp, `(() => { const m = ((document.querySelector('#xft-panel .xft-count')||{textContent:''}).textContent.match(/(\\d+)/)||[0,'0'])[1]; return { n: parseInt(m, 10), busy: !!document.querySelector('#xft-panel .xft-spinner') }; })()`);
+    if (s.n === items && !s.busy && s.n >= minItems) stable++; else stable = 0;
+    items = s.n;
+    if (stable >= 3) break;
+    await sleep(400);
+  }
+  return items;
+}
+const selCount = (cdp) => ev(cdp, `document.querySelectorAll('#xft-panel .xft-cell.xft-sel').length`);
+const dlLabel = (cdp) => ev(cdp, `(document.querySelector('#xft-panel .xft-dlbtn')||{textContent:''}).textContent.trim()`);
+const scrollBody = async (cdp, pos, settle = 700) => { await ev(cdp, `(() => { const b = document.querySelector('#xft-panel .xft-body'); b.scrollTop = ${pos === 'end' ? 'b.scrollHeight' : pos}; return true; })()`); await sleep(settle); };
+
+async function phaseMain() {
+  const PAGES = 14, PER = 50; // 700 posts -> ~176 rows: past VPOOL_MAX (120)
+  const fx = await startFixtureServer({
+    pages: PAGES, perPage: PER,
+    imgUrl: (n, p, ao) => n === 1 ? [ao + '/a/ab12', '/img/' + n + '.png']
+      : n === 2 ? ['/v/clip1.mp4']
+      : n % 7 === 0 ? ['/anim.gif']
+      : ['/img/' + n + '.png'],
+    richPosts: (n) => (n === 3 ? Array.from({ length: 100 }, (_, i) => `<a href="https://ext.example/p${i}" class="link link--external">page ${i}</a>`).join('') : null)
+  });
+  const b = await launch(9417, TMP + '/p1');
+  const { cdp } = b;
+  try {
+    await boot(cdp, fx, { autoFetch: 1, delayMs: 60, rowCap: 500, mediaGroup: 'flat' });
+    const items = await waitFetched(cdp, 600);
+
+    // ---------- US-003: header state while idle + complete ----------
+    await ac('AC-S1-1', 'Stop hidden while idle', async () => {
+      const d = await ev(cdp, `(() => { const s = window.__ui.headBtn('■'); return s ? getComputedStyle(s).display : 'missing'; })()`);
+      return d === 'none' ? true : 'display=' + d;
+    });
+    await ac('AC-S1-2', 'Resume hidden on a complete list', async () => {
+      const d = await ev(cdp, `(() => { const s = window.__ui.headBtn('▶'); return s ? getComputedStyle(s).display : 'missing'; })()`);
+      return d === 'none' ? true : 'display=' + d;
+    });
+    await ac('AC-S1-3', 'progress reads Pages <done>/<total> when complete', async () => {
+      const t = await ev(cdp, `document.querySelector('#xft-panel .xft-progress').textContent.trim()`);
+      return t === 'Pages ' + PAGES + '/' + PAGES ? true : t;
+    });
+    await ac('AC-S1-4', 'after Refresh both idle buttons are hidden again', async () => {
+      await ev(cdp, `window.__ui.headBtn('↻').click(); true`);
+      await waitFetched(cdp, 600);
+      const r = await ev(cdp, `({ stop: getComputedStyle(window.__ui.headBtn('■')).display, res: getComputedStyle(window.__ui.headBtn('▶')).display })`);
+      return r.stop === 'none' && r.res === 'none' ? true : r;
+    });
+
+    // ---------- US-003: sort select + counts ----------
+    await ac('AC-S1-5', 'sort select hidden on AI, visible on Media and Links', async () => {
+      const d = async (tab) => { await ev(cdp, `window.__ui.tab(${JSON.stringify(tab)}).click(); true`); await sleep(400); return ev(cdp, `window.__ui.disp('#xft-panel .xft-ordsel')`); };
+      const ai = await d('AI'), links = await d('Links'), media = await d('Media');
+      return ai === 'none' && links !== 'none' && media !== 'none' ? true : { ai, links, media };
+    });
+    await ac('AC-S1-6', 'row count equals the active sub-tab badge number', async () => {
+      const pair = async (sub) => {
+        await ev(cdp, `window.__ui.subtab(${JSON.stringify(sub)}).click(); true`); await sleep(sub === 'album' ? 1500 : 500);
+        return ev(cdp, `({ badge: parseInt((window.__ui.subtab(${JSON.stringify(sub)}).textContent.match(/(\\d+)/)||[0,'x'])[1], 10), row: document.querySelector('#xft-panel .xft-count').textContent.trim() })`);
+      };
+      const all = await pair('all');
+      if (all.badge !== items || all.row !== items + ' items') return { all, items };
+      const vid = await pair('video');
+      if (vid.badge !== parseInt(vid.row, 10)) return { vid };
+      await sleep(1500); // album expansion lands async
+      await pair('album'); // switches to the Album sub-tab and waits for the expansion
+      const alb2 = await ev(cdp, `({ badge: window.__ui.subtab('album').textContent.trim(), row: document.querySelector('#xft-panel .xft-count').textContent.trim() })`);
+      if (!/^\d+ items in \d+ albums?$/.test(alb2.row)) return { alb2 };
+      await pair('all');
+      return true;
+    });
+    await ac('AC-S1-7', 'Album badge keeps the album count', async () => {
+      await ev(cdp, `window.__ui.subtab('album').click(); true`); await sleep(600);
+      const t = await ev(cdp, `window.__ui.subtab('album').textContent.trim()`);
+      await ev(cdp, `window.__ui.subtab('all').click(); true`); await sleep(600);
+      return t === 'Album 1' ? true : t;
+    });
+
+    // ---------- US-002: viewer layout + filmstrip ----------
+    const closeViewer = async () => { await ev(cdp, `[...document.querySelectorAll('#xft-viewer .xft-viewer-bar button')].pop().click(); true`); await sleep(400); };
+    const vRects = () => ev(cdp, `(() => {
+      const r = (el) => { if (!el) return null; const b = el.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, left: b.left, right: b.right, h: b.height, w: b.width }; };
+      const v = document.getElementById('xft-viewer');
+      const act = v.querySelector('.xft-vthumb-active');
+      const cs = act ? getComputedStyle(act) : null;
+      return { vh: innerHeight, vw: innerWidth, viewer: r(v), bar: r(v.querySelector('.xft-viewer-bar')), stage: r(v.querySelector('.xft-vstage')), strip: r(v.querySelector('.xft-viewer-strip')), act: r(act), aria: act ? act.getAttribute('aria-current') : null, ow: cs ? cs.outlineWidth : '', os: cs ? cs.outlineStyle : '', barTitle: v.querySelector('.xft-viewer-bar').title };
+    })()`);
+    await ac('AC-S1-8', 'bar / stage / filmstrip never intersect; stage height fixed while paging', async () => {
+      await scrollBody(cdp, 0, 500);
+      await ev(cdp, `window.__ui.click(window.__ui.mediaCells()[0]); true`); await sleep(700);
+      const a1 = await vRects();
+      await ev(cdp, `[...document.querySelectorAll('#xft-viewer .xft-viewer-bar button')].find((b) => b.textContent.startsWith('Next')).click(); true`); await sleep(700);
+      const a2 = await vRects();
+      await closeViewer();
+      const ok = a1.bar.bottom <= a1.stage.top && a1.stage.bottom <= a1.strip.top && a1.strip.bottom <= a1.vh && a1.stage.h > 0 && Math.abs(a1.stage.h - a2.stage.h) < 0.5 && Math.abs(a1.bar.top - a2.bar.top) < 0.5;
+      return ok ? true : { s1: a1.stage, s2: a2.stage, b1: a1.bar, b2: a2.bar, strip: a1.strip, vh: a1.vh };
+    });
+    await ac('AC-S1-9', 'one backdrop covers the viewport; beside the bar only the viewer itself', async () => {
+      await ev(cdp, `window.__ui.click(window.__ui.mediaCells()[0]); true`); await sleep(500);
+      const r = await ev(cdp, `(() => { const v = document.getElementById('xft-viewer'); const b = v.getBoundingClientRect(); const bar = v.querySelector('.xft-viewer-bar').getBoundingClientRect(); const probe = document.elementFromPoint(Math.min(innerWidth - 5, bar.right + 40), bar.top + bar.height / 2); return { full: b.left === 0 && b.top === 0 && b.right === innerWidth && b.bottom === innerHeight, beside: probe ? (probe.id || probe.className) : null, bg: getComputedStyle(v).backgroundColor }; })()`);
+      await closeViewer();
+      return r.full && r.beside === 'xft-viewer' ? true : r;
+    });
+    await ac('AC-S1-10', 'active thumb has aria-current and a 2px outline', async () => {
+      await ev(cdp, `window.__ui.click(window.__ui.mediaCells()[0]); true`); await sleep(500);
+      const r = await vRects();
+      await closeViewer();
+      return r.aria === 'true' && r.ow === '2px' && r.os === 'solid' ? true : r;
+    });
+    await ac('AC-S1-11', 'opening item 30 centres its thumb in the strip', async () => {
+      await ev(cdp, `window.__ui.click(window.__ui.mediaCells()[0]); true`); await sleep(400);
+      await ev(cdp, `(() => { const nx = [...document.querySelectorAll('#xft-viewer .xft-viewer-bar button')].find((b) => b.textContent.startsWith('Next')); for (let i = 0; i < 29; i++) nx.click(); return true; })()`); await sleep(900);
+      const r = await vRects();
+      await closeViewer();
+      const off = Math.abs((r.act.left + r.act.right) / 2 - (r.strip.left + r.strip.right) / 2);
+      return r.aria === 'true' && off < r.act.w ? true : { off, act: r.act, strip: r.strip };
+    });
+
+    // ---------- US-001: tile selection ----------
+    await scrollBody(cdp, 0, 500);
+    const ctrl = (i) => ev(cdp, `window.__ui.click(window.__ui.mediaCells()[${i}], { ctrlKey: true }); true`);
+    const plain = async (i) => { await ev(cdp, `window.__ui.click(window.__ui.mediaCells()[${i}]); true`); await sleep(300); };
+
+    await ac('AC-S2-5', 'a plain click opens the viewer; the checkbox click does not', async () => {
+      await plain(5);
+      const opened = await ev(cdp, `!!document.getElementById('xft-viewer')`);
+      await ev(cdp, `[...document.querySelectorAll('#xft-viewer .xft-viewer-bar button')].pop().click(); true`); await sleep(400);
+      await ev(cdp, `(() => { const cb = window.__ui.mediaCells()[5].querySelector('.xft-selbox'); cb.click(); return true; })()`); await sleep(400);
+      const opened2 = await ev(cdp, `!!document.getElementById('xft-viewer')`);
+      const one = await selCount(cdp);
+      await ev(cdp, `(() => { const cb = window.__ui.mediaCells()[5].querySelector('.xft-selbox'); cb.click(); return true; })()`); await sleep(300);
+      return opened && !opened2 && one === 1 ? true : { opened, opened2, one };
+    });
+    await ac('Download label', 'label reads Download (n) and gates on selection', async () => {
+      await ctrl(0); await ctrl(1); await ctrl(2); await sleep(200);
+      const n = await selCount(cdp), lab = await dlLabel(cdp);
+      const dis = await ev(cdp, `document.querySelector('#xft-panel .xft-dlbtn').disabled`);
+      return n === 3 && lab === 'Download (3)' && dis === false ? true : { n, lab, dis };
+    });
+    await ac('AC-S2-3b', 'Shift+click selects the range from the last plain click', async () => {
+      await ev(cdp, `(() => { const b = window.__ui.subtab('all'); const w = document.querySelector('#xft-panel .xft-selwrap'); w.querySelector('button').click(); [...w.querySelectorAll('.xft-fpop-head button')].pop().click(); return true; })()`); await sleep(200);
+      const none = await selCount(cdp);
+      await plain(4); // plain click = range anchor (opens the viewer)
+      await ev(cdp, `[...document.querySelectorAll('#xft-viewer .xft-viewer-bar button')].pop().click(); true`); await sleep(400);
+      await ev(cdp, `window.__ui.click(window.__ui.mediaCells()[7], { shiftKey: true }); true`); await sleep(200);
+      const got = await selCount(cdp);
+      const want = await ev(cdp, `[4,5,6,7].map((i) => window.__ui.mediaCells()[i].dataset.xftUrl)`);
+      const urls = await ev(cdp, `window.__ui.selUrls()`);
+      // Shift+click with no earlier plain click (after None) behaves like a plain click
+      await ev(cdp, `(() => { const w = document.querySelector('#xft-panel .xft-selwrap'); w.querySelector('button').click(); [...w.querySelectorAll('.xft-fpop-head button')].pop().click(); return true; })()`); await sleep(200);
+      await ev(cdp, `window.__ui.click(window.__ui.mediaCells()[9], { shiftKey: true }); true`); await sleep(300);
+      const noAnchor = { sel: await selCount(cdp), viewer: await ev(cdp, `!!document.getElementById('xft-viewer')`) };
+      await ev(cdp, `[...document.querySelectorAll('#xft-viewer .xft-viewer-bar button')].pop().click(); true`); await sleep(300);
+      return none === 0 && got === 4 && JSON.stringify(urls) === JSON.stringify(want) && noAnchor.sel === 0 && noAnchor.viewer ? true : { none, got, urls, want, noAnchor };
+    });
+    await ac('AC-S2-3', 'album tiles cannot be selected; album children can', async () => {
+      await ev(cdp, `window.__ui.click(document.querySelector('#xft-panel .xft-cell.xft-album'), { ctrlKey: true }); true`); await sleep(200);
+      const albumSel = await selCount(cdp);
+      await ev(cdp, `window.__ui.subtab('album').click(); true`); await sleep(1200);
+      await ev(cdp, `window.__ui.click(window.__ui.mediaCells()[0], { ctrlKey: true }); true`); await sleep(200);
+      const childSel = await selCount(cdp);
+      await ev(cdp, `window.__ui.subtab('all').click(); true`); await sleep(600);
+      return albumSel === 0 && childSel === 1 ? true : { albumSel, childSel };
+    });
+    await ac('AC-S2-2', 'selection survives deep scroll + tab switch; clears on sub-tab / sort / Refresh', async () => {
+      await ctrl(0); await ctrl(1); await ctrl(2); await sleep(200);
+      await scrollBody(cdp, 'end', 1500);
+      const rowsSeen = await ev(cdp, `document.querySelectorAll('#xft-panel .xft-vrow').length`);
+      await scrollBody(cdp, 0, 1200);
+      const kept = await selCount(cdp);
+      await ev(cdp, `window.__ui.tab('Links').click(); true`); await sleep(500);
+      await ev(cdp, `window.__ui.tab('Media').click(); true`); await sleep(800);
+      const afterTab = await selCount(cdp), labTab = await dlLabel(cdp);
+      await ev(cdp, `window.__ui.subtab('image').click(); true`); await sleep(600);
+      const afterSub = await selCount(cdp);
+      await ev(cdp, `window.__ui.subtab('all').click(); true`); await sleep(600);
+      await ctrl(0); await ctrl(1);
+      await ev(cdp, `(() => { const s = document.querySelector('#xft-panel .xft-ordsel'); s.value = 'latest'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`); await sleep(800);
+      const afterSort = await selCount(cdp);
+      await ev(cdp, `(() => { const s = document.querySelector('#xft-panel .xft-ordsel'); s.value = 'default'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`); await sleep(800);
+      await ctrl(0); await ctrl(1);
+      await ev(cdp, `window.__ui.headBtn('↻').click(); true`);
+      const afterRefresh = await selCount(cdp), labRefresh = await dlLabel(cdp);
+      await waitFetched(cdp, 600);
+      return kept === 3 && afterTab === 3 && labTab === 'Download (3)' && afterSub === 0 && afterSort === 0 && afterRefresh === 0 && labRefresh === 'Download' ? true : { rowsSeen, kept, afterTab, labTab, afterSub, afterSort, afterRefresh, labRefresh };
+    });
+    await ac('Select menu', 'Select ▾ All selects the whole list, None clears it', async () => {
+      const menu = async (k) => { await ev(cdp, `(() => { const w = document.querySelector('#xft-panel .xft-selwrap'); w.querySelector('button').click(); [...w.querySelectorAll('.xft-fpop-head button')][${k}].click(); return true; })()`); await sleep(300); };
+      await menu(0);
+      const lab = await dlLabel(cdp); // viewerItems = every tile except the album tile
+      const topSel = await selCount(cdp);
+      await scrollBody(cdp, 'end', 1200);
+      const deepSel = await selCount(cdp);
+      await scrollBody(cdp, 0, 1000);
+      await menu(1);
+      const zero = await selCount(cdp), popLeft = await ev(cdp, `!!document.querySelector('#xft-panel .xft-selwrap .xft-fpop')`);
+      return lab === 'Download (' + (items - 1) + ')' && topSel > 0 && topSel < items && deepSel > 0 && deepSel < items && zero === 0 && !popLeft ? true : { lab, items, topSel, deepSel, zero, popLeft };
+    });
+    await ac('AC-S2-4', 'every [hidden] element in the panel computes to display:none', async () => {
+      await ev(cdp, `window.__ui.tab('Links').click(); true`); await sleep(400);
+      const a = await ev(cdp, `({ leaks: window.__ui.hiddenLeaks(), sel: window.__ui.disp('#xft-panel .xft-selwrap') })`);
+      await ev(cdp, `window.__ui.tab('Media').click(); true`); await sleep(400);
+      const b2 = await ev(cdp, `({ leaks: window.__ui.hiddenLeaks(), sel: window.__ui.disp('#xft-panel .xft-selwrap') })`);
+      return a.leaks.length === 0 && b2.leaks.length === 0 && a.sel === 'none' && b2.sel !== 'none' ? true : { a, b2 };
+    });
+    // ---------- US-004: settings ----------
+    const gear = async (open) => { await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-head button')].find((b) => b.textContent.trim() === '⚙').click(); true`); await sleep(350); };
+    const setRow = (label) => `[...document.querySelectorAll('#xft-panel .xft-set-row')].find((r) => r.querySelector('span').textContent === ${JSON.stringify(label)})`;
+    const stored = () => ev(cdp, `JSON.parse(localStorage.getItem('xft_xfThreadTools:settings'))`);
+    await ac('AC-S2-6', 'a 0.30.0 settings object (numeric 1/0 flags) loads with every value preserved', async () => {
+      await gear();
+      const r = await ev(cdp, `({ delay: ${setRow('Fetch delay (ms)')}.querySelector('input').value, rows: ${setRow('Panel row cap (Links)')}.querySelector('input').value, auto: ${setRow('Auto fetch on load')}.querySelector('input').checked, group: ${setRow('Auto fetch on load')}.closest('.xft-settings') !== null, advOpen: document.querySelector('#xft-panel .xft-set-adv').open })`);
+      return r.delay === '60' && r.rows === '500' && r.auto === true && r.advOpen === false ? true : r;
+    });
+    await ac('AC-S2-7', 'toggling a flag and saving stores the number 1 or 0', async () => {
+      await ev(cdp, `${setRow('Auto fetch on load')}.querySelector('input').click(); true`);
+      await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-set-foot button')].find((b) => b.textContent.trim() === 'Save').click(); true`); await sleep(400);
+      const s1 = await stored();
+      await gear();
+      const shown = await ev(cdp, `${setRow('Auto fetch on load')}.querySelector('input').checked`);
+      await ev(cdp, `${setRow('Auto fetch on load')}.querySelector('input').click(); true`);
+      await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-set-foot button')].find((b) => b.textContent.trim() === 'Save').click(); true`); await sleep(400);
+      const s2 = await stored();
+      return s1.autoFetch === 0 && shown === false && s2.autoFetch === 1 ? true : { s1: s1.autoFetch, shown, s2: s2.autoFetch };
+    });
+    await ac('Reset to defaults', 'Reset fills the form with defaults and writes nothing to storage', async () => {
+      await gear();
+      await ev(cdp, `(() => { ${setRow('Fetch delay (ms)')}.querySelector('input').value = '999'; [...document.querySelectorAll('#xft-panel .xft-set-foot button')].find((b) => b.textContent.trim() === 'Reset to defaults').click(); return true; })()`); await sleep(200);
+      const r = await ev(cdp, `({ delay: ${setRow('Fetch delay (ms)')}.querySelector('input').value, stored: JSON.parse(localStorage.getItem('xft_xfThreadTools:settings')).delayMs })`);
+      await gear(); // close without saving
+      return r.delay === '350' && r.stored === 60 ? true : r;
+    });
+    await ac('AC-S2-8', 'at 480px panel width General labels are one line and no label exceeds two lines', async () => {
+      await ev(cdp, `document.getElementById('xft-panel').style.width = '480px'; true`); await sleep(200);
+      await gear();
+      await ev(cdp, `document.querySelector('#xft-panel .xft-set-adv').open = true; true`); await sleep(200);
+      const r = await ev(cdp, `({ w: document.getElementById('xft-panel').getBoundingClientRect().width, lines: [...document.querySelectorAll('#xft-panel .xft-set-row span')].map((s) => [s.textContent, s.getClientRects().length, s.scrollWidth <= s.clientWidth + 1]) })`);
+      await gear();
+      await ev(cdp, `document.getElementById('xft-panel').style.width = ''; true`);
+      const bad = r.lines.filter(([, n]) => n > 2);
+      const generalBad = r.lines.slice(0, 5).filter(([, n]) => n !== 1);
+      return Math.abs(r.w - 480) <= 2 && bad.length === 0 && generalBad.length === 0 ? true : r;
+    });
+
+    await ac('AC-S2-1', 'zip holds exactly the selected items in list order', async () => {
+      await ev(cdp, `(() => { window.__uiSaves.length = 0; const w = document.querySelector('#xft-panel .xft-selwrap'); w.querySelector('button').click(); [...w.querySelectorAll('.xft-fpop-head button')].pop().click(); return true; })()`); await sleep(200);
+      await scrollBody(cdp, 0, 500);
+      await ctrl(2); await ctrl(0); await ctrl(5); // clicked out of order on purpose
+      const want = await ev(cdp, `[0,2,5].map((i) => window.__ui.mediaCells()[i].dataset.xftUrl.split('/').pop())`);
+      await ev(cdp, `document.querySelector('#xft-panel .xft-dlbtn').click(); true`);
+      let saves = [];
+      for (let i = 0; i < 100; i++) { saves = await ev(cdp, `window.__uiSaves`); if (saves.length) break; await sleep(300); }
+      // entry names carry a zero-padded list index ('001_<file>') — compare the file part
+      const names = saves.length ? saves[0].entries.map((n) => n.split('/').pop().replace(/^\d+_/, '')) : [];
+      return names.length === 3 && JSON.stringify(names) === JSON.stringify(want) ? true : { want, names };
+    });
+    // ---------- US-005: album header identity ----------
+    await ev(cdp, `window.__uiErrors = window.__uiJSErrors.length; true`);
+    await ev(cdp, `window.__ui.subtab('album').click(); true`); await sleep(1500);
+    await ac('AC-S2-9', 'album header renders with the letter fallback when the favicon fails', async () => {
+      const jsErrs = await ev(cdp, `window.__uiJSErrors.length`);
+      const r = await ev(cdp, `(() => { const h = document.querySelector('#xft-panel .xft-ghead.xft-galbum'); if (!h) return { missing: true, heads: [...document.querySelectorAll('#xft-panel .xft-ghead')].map((x) => x.className) }; const ic = h.querySelector('.xft-gicon'), a = h.querySelector('a.xft-glabel'); return { iconText: ic.textContent, iconImgs: ic.querySelectorAll('img').length, href: a.getAttribute('href'), target: a.target, name: a.textContent, count: (h.querySelector('.xft-gcount')||{}).textContent, btn: (h.querySelector('.xft-dlhead')||{}).textContent, errors: window.__uiErrors }; })()`);
+      return r.iconText === '1' && r.iconImgs === 0 && r.target === '_blank' && /^127\.0\.0\.1:\d+ · album$/.test(r.name) && r.count === '3' && r.btn === 'Download album' && r.errors === jsErrs ? true : { r, jsErrs };
+    });
+    await ac('album-child caption', 'album children read n / total', async () => {
+      const labs = await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-cell-label')].map((e) => e.textContent)`);
+      return JSON.stringify(labs) === JSON.stringify(['1 / 3', '2 / 3', '3 / 3']) ? true : labs;
+    });
+    await ac('AC-S2-10', 'album header button zips exactly that album with one argument', async () => {
+      await ev(cdp, `window.__uiSaves.length = 0; document.querySelector('#xft-panel .xft-dlhead').click(); true`);
+      let saves = [];
+      for (let i = 0; i < 120 && !saves.length; i++) { saves = await ev(cdp, `window.__uiSaves`); if (!saves.length) await sleep(300); }
+      const s = saves[0] || {};
+      return /^127\.0\.0\.1_\d+ · album\.zip$/.test(s.name || '') && (s.entries || []).length === 3 ? true : s;
+    });
+    await ev(cdp, `window.__ui.subtab('all').click(); true`); await sleep(800);
+    await scrollBody(cdp, 0, 500);
+
+    // ---------- US-006: readability ----------
+    const contrast = async () => {
+      const calc = `(() => {
+        // resolve computed colours through a 1x1 canvas: computed strings
+        // come back in several notations (rgb(), color(srgb)), pixels do not
+        const cv = document.createElement('canvas'); cv.width = cv.height = 1;
+        const cx = cv.getContext('2d', { willReadFrequently: true });
+        const px = (css) => { cx.clearRect(0, 0, 1, 1); cx.fillStyle = css; cx.fillRect(0, 0, 1, 1); return [...cx.getImageData(0, 0, 1, 1).data]; };
+        const lum = (r, g, b) => { const f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+        const el = document.querySelector('#xft-panel .xft-cell-label');
+        const fg = px(getComputedStyle(el).color), bg = px(getComputedStyle(el).backgroundColor);
+        const a = bg[3] / 255;
+        // worst case: the strip sits over a pure-white image
+        const over = bg.slice(0, 3).map((c) => c * a + 255 * (1 - a));
+        const l1 = lum(...fg.slice(0, 3)), l2 = lum(...over);
+        return { ratio: Math.round((Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05) * 100) / 100, alpha: a };
+      })()`;
+      const light = await ev(cdp, calc);
+      await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] }); await sleep(300);
+      const dark = await ev(cdp, calc);
+      await cdp.send('Emulation.setEmulatedMedia', { features: [] }); await sleep(300);
+      return { light, dark };
+    };
+    await ac('AC-S3-1', 'tile caption contrast >= 4.5:1 over a white image, light and dark', async () => {
+      const r = await contrast();
+      return r.light.ratio >= 4.5 && r.dark.ratio >= 4.5 ? true : r;
+    });
+    await ac('tile caption text', 'caption shows the file name when readable, else #pos', async () => {
+      const labs = await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-cell:not(.xft-album)')].slice(0, 12).map((c) => [c.dataset.xftUrl.split('/').pop(), (c.querySelector('.xft-cell-label')||{}).textContent])`);
+      const want = (u) => (/^(\d+)\.png$/.test(u) ? '#' : /^anim\.gif$/.test(u) ? 'anim' : /^clip1\.mp4$/.test(u) ? 'clip1' : '??');
+      const bad = labs.filter(([u, l]) => !l || !l.startsWith(want(u)));
+      return labs.length === 12 && bad.length === 0 ? true : { labs, bad };
+    });
+    await ac('AC-S3-2', 'hovering a video tile issues zero new requests', async () => {
+      const pos = await ev(cdp, `(() => { const c = [...document.querySelectorAll('#xft-panel .xft-cell')].find((x) => /clip1\.mp4$/.test(x.dataset.xftUrl)); if (!c) return null; c.scrollIntoView({ block: 'center' }); const r = c.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2, badge: getComputedStyle(c.querySelector('.xft-cell-badge')).width }; })()`);
+      if (!pos) return 'no video tile rendered';
+      await sleep(900);
+      await fx.reset();
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pos.x, y: pos.y });
+      await sleep(1500);
+      const s = await fx.stats();
+      const bad = Object.entries(s).filter(([u]) => /clip1|\/v\//.test(u));
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 5, y: 5 });
+      return Object.keys(s).length === 0 && pos.badge === '32px' ? true : { hits: s, badge: pos.badge };
+    });
+    await ac('AC-S3-3', 'links rows: every row has a copy button (+favicon when the site has one); Copy shows Copied', async () => {
+      await ev(cdp, `window.__ui.tab('Links').click(); true`); await sleep(900);
+      const r = await ev(cdp, `({ rows: document.querySelectorAll('#xft-panel .xft-lrow').length, fav: document.querySelectorAll('#xft-panel .xft-lrow .xft-lico').length, copy: document.querySelectorAll('#xft-panel .xft-lrow .xft-lcopy').length })`);
+      if (r.copy === 0) return r;
+      await ev(cdp, `document.querySelector('#xft-panel .xft-lrow .xft-lcopy').click(); true`); await sleep(150);
+      const shown = await ev(cdp, `document.querySelector('#xft-panel .xft-lrow .xft-lcopy').textContent`);
+      const copied = await ev(cdp, `(window.__uiCopied || [])[0]`);
+      const firstHref = await ev(cdp, `document.querySelector('#xft-panel .xft-lrow .xft-lcell-link a').getAttribute('href')`);
+      await sleep(1400);
+      const back = await ev(cdp, `document.querySelector('#xft-panel .xft-lrow .xft-lcopy').textContent`);
+      await ev(cdp, `window.__ui.tab('Media').click(); true`); await sleep(900);
+      // 101 rows = the 100 post links + the dual-listed album link; a favicon that 404s is removed, never counted
+      return r.rows === 101 && r.fav >= 100 && r.copy === 101 && shown === 'Copied' && copied === firstHref && back === 'Copy' ? true : { r, shown, copied, firstHref, back };
+    });
+    await ac('AC-S3-4', 'jump buttons: top hidden at scroll 0, visible at 1000', async () => {
+      await scrollBody(cdp, 0, 400);
+      const top0 = await ev(cdp, `getComputedStyle(document.querySelectorAll('#xft-panel .xft-jumpbtn')[0]).display`);
+      await scrollBody(cdp, 1000, 500);
+      const top1 = await ev(cdp, `getComputedStyle(document.querySelectorAll('#xft-panel .xft-jumpbtn')[0]).display`);
+      const size = await ev(cdp, `document.querySelectorAll('#xft-panel .xft-jumpbtn')[1].getBoundingClientRect().width`);
+      await scrollBody(cdp, 0, 500);
+      return top0 === 'none' && top1 !== 'none' && size === 32 ? true : { top0, top1, size };
+    });
+    await ac('AC-S3-5', 'viewer Download saves exactly one file through the shared engine', async () => {
+      await ev(cdp, `window.__uiSaves.length = 0; window.__ui.click(window.__ui.mediaCells()[2]); true`); await sleep(600);
+      const bar = await ev(cdp, `[...document.querySelectorAll('#xft-viewer .xft-viewer-bar button')].map((b) => b.textContent.trim())`);
+      const fitA = await ev(cdp, `(() => { const b = [...document.querySelectorAll('#xft-viewer .xft-viewer-bar button')].find((x) => x.textContent === 'Fit'); b.click(); return [b.textContent, b.getAttribute('aria-pressed'), document.getElementById('xft-viewer').classList.contains('xft-vfit')]; })()`);
+      await ev(cdp, `(() => { const b = [...document.querySelectorAll('#xft-viewer .xft-viewer-bar button')].find((x) => x.textContent === 'Download'); b.click(); return true; })()`);
+      let saves = [];
+      for (let i = 0; i < 120 && !saves.length; i++) { saves = await ev(cdp, `window.__uiSaves`); if (!saves.length) await sleep(300); }
+      const dash = await ev(cdp, `!!document.querySelector('#xft-panel .xft-dlbar') && getComputedStyle(document.querySelector('#xft-panel .xft-dlbar')).display`);
+      await closeViewer();
+      return bar.includes('Download') && bar.includes('Open original') && fitA[0] === '1:1' && fitA[1] === 'true' && fitA[2] === true && (saves[0] || {}).entries && saves[0].entries.length === 1 ? true : { bar, fitA, saves, dash };
+    });
+    await ac('anchor cleared on sub-tab change', 'Shift+click after a sub-tab change is a plain click (the change clears the range anchor)', async () => {
+      await ev(cdp, `(() => { const w = document.querySelector('#xft-panel .xft-selwrap'); w.querySelector('button').click(); [...w.querySelectorAll('.xft-fpop-head button')].pop().click(); return true; })()`); await sleep(200);
+      await scrollBody(cdp, 0, 500);
+      await plain(1); // anchor
+      await ev(cdp, `[...document.querySelectorAll('#xft-viewer .xft-viewer-bar button')].pop().click(); true`); await sleep(400);
+      // the sub-tab change clears the selection AND its range anchor
+      await ev(cdp, `window.__ui.subtab('image').click(); true`); await sleep(600);
+      await ev(cdp, `window.__ui.click(window.__ui.mediaCells()[4], { shiftKey: true }); true`); await sleep(300);
+      const r = { sel: await selCount(cdp), viewer: await ev(cdp, `!!document.getElementById('xft-viewer')`) };
+      if (r.viewer) { await ev(cdp, `[...document.querySelectorAll('#xft-viewer .xft-viewer-bar button')].pop().click(); true`); await sleep(300); }
+      await ev(cdp, `window.__ui.subtab('all').click(); true`); await sleep(600);
+      return r.sel === 0 && r.viewer ? true : r;
+    });
+    await ac('no uncaught errors', 'zero script errors across the whole main phase (Links tab included)', async () => {
+      const errs = await ev(cdp, `window.__uiJSErrors`);
+      return errs.length === 0 ? true : errs.slice(0, 5);
+    });
+  } finally {
+    b.kill();
+    await fx.close();
+  }
+}
+
+// slow, long fetch: Stop mid-run must flip the header within one render
+async function phaseStop() {
+  const fx = await startFixtureServer({ pages: 80, perPage: 2, imgUrl: (n) => '/img/' + n + '.png' });
+  const b = await launch(9418, TMP + '/p2');
+  const { cdp } = b;
+  try {
+    await boot(cdp, fx, { autoFetch: 1, delayMs: 400 });
+    let running = null;
+    for (let i = 0; i < 60 && !running; i++) {
+      running = await ev(cdp, `(() => { const s = window.__ui.headBtn('■'); const busy = !!document.querySelector('#xft-panel .xft-spinner'); return busy && s ? { stop: getComputedStyle(s).display, res: getComputedStyle(window.__ui.headBtn('▶')).display, text: document.querySelector('#xft-panel .xft-progress').textContent } : null; })()`);
+      if (!running) await sleep(200);
+    }
+    await ac('AC-S1-1', 'Stop visible while a fetch runs', () => running && running.stop !== 'none' ? true : running);
+    await ac('AC-S1-3', 'progress reads Page <n>/<total>… with a spinner while running', () => running && /^Page \d+\/\d+…$/.test(running.text) ? true : running && running.text);
+    await ac('AC-S1-2', 'Resume hidden while a fetch runs', () => running && running.res === 'none' ? true : running);
+    const t0 = Date.now();
+    await ev(cdp, `window.__ui.headBtn('■').click(); true`);
+    let after = null;
+    for (let i = 0; i < 80 && !(after && after.stop === 'none' && after.res !== 'none' && !after.resDis); i++) {
+      after = await ev(cdp, `(() => { const s = window.__ui.headBtn('■'), r = window.__ui.headBtn('▶'); return { stop: getComputedStyle(s).display, res: getComputedStyle(r).display, resDis: r.disabled, text: document.querySelector('#xft-panel .xft-progress').textContent }; })()`);
+      if (!(after.stop === 'none' && after.res !== 'none' && !after.resDis)) await sleep(100);
+    }
+    const ms = Date.now() - t0;
+    await ac('AC-S1-4', 'Stop hides and Resume appears + enables right after a Stop', () =>
+      after && after.stop === 'none' && after.res !== 'none' && after.resDis === false && /^Pages \d+\/\d+$/.test(after.text) ? true : { ms, after });
+    // Resume restarts the walk: Stop is back
+    await ev(cdp, `window.__ui.headBtn('▶').click(); true`);
+    await sleep(600);
+    const again = await ev(cdp, `(() => { const s = window.__ui.headBtn('■'); return { stop: getComputedStyle(s).display, busy: !!document.querySelector('#xft-panel .xft-spinner') }; })()`);
+    await ac('AC-S1-4', 'Resume brings Stop back', () => again.stop !== 'none' && again.busy ? true : again);
+  } finally {
+    b.kill();
+    await fx.close();
+  }
+}
+
+rmSync(TMP, { recursive: true, force: true });
+mkdirSync(TMP, { recursive: true });
+await phaseMain();
+await phaseStop();
+const failed = results.filter((r) => !r.ok).length;
+console.log(`\n${results.length - failed}/${results.length} checks passed`);
+process.exit(failed ? 1 : 0);

@@ -129,7 +129,7 @@
     //    (object-fit:contain UPSCALES, so small images fill the height too)
     function sizeVImgSlot(slot, img) {
       const fit = (ar) => {
-        const hMax = window.innerHeight * 0.8;
+        const hMax = Math.min(window.innerHeight * 0.8, window.innerHeight - 160); // = the stage height in CSS
         const h = Math.min(hMax, Math.min(window.innerWidth * 0.92, 1120) / ar);
         slot.style.width = Math.round(Math.max(120, h * ar)) + 'px';
         slot.style.height = Math.round(Math.max(120, h)) + 'px';

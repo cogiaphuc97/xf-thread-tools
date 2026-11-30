@@ -31,6 +31,17 @@
     }
     let subtabsEl = null;
     let mediaGroupSel = null; // group-by select (hidden on the Album sub-tab — grouping is forced there)
+    // tile selection (0.31): URLs of selected media items. Runtime only —
+    // never persisted, never part of the render signature. State lives here
+    // (not in the DOM) because the virtualizer recycles rows: a checkbox's
+    // checked property dies the moment its row is pooled.
+    let selectedUrls = new Set();
+    let selAnchorUrl = '';          // URL of the last plain click (Shift+click range start). A URL, never an
+                                   // index: viewerItems is rebuilt on every render and indexes shift.
+    function clearSelection() { selectedUrls = new Set(); selAnchorUrl = ''; }
+    function toggleSelected(url) { if (selectedUrls.has(url)) selectedUrls.delete(url); else selectedUrls.add(url); }
+    let selWrapEl = null;     // tile-selection Select ▾ control (Media tab only)
+    let panelOrdSel = null;   // sort select (no effect on the AI tab — hidden there)
     let subTabBtns = {};
     let linksBarEl = null;
     let linkSearchEl = null;

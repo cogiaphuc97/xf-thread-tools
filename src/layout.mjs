@@ -72,6 +72,18 @@ export function fmtEta(s) {
 }
 
 // ---------- media grid grouping/layout (pure — unit-tested, no DOM) ----------
+// Tile caption (0.31): the file name when the URL's stem reads as one
+// (3-40 chars), else the post position. Album children pass their own
+// 'n / total' text and never come through here.
+export function captionFor(url, pos) {
+  let stem = '';
+  try {
+    stem = decodeURIComponent(new URL(String(url), 'https://x.invalid').pathname.split('/').pop() || '')
+      .replace(/\.[A-Za-z0-9]{1,5}$/, '').trim();
+  } catch (e) { stem = ''; }
+  return /^[A-Za-z0-9][A-Za-z0-9 _()\-]{2,39}$/.test(stem) ? stem : '#' + (pos || 0);
+}
+
 export function buildMediaLayout(items, mode, albumLabel) {
   const lay = [];
   // sequential 4-packs — NO holes (user-facing rule: the grid is always

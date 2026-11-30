@@ -75,7 +75,7 @@
 
       start() {
         const first = document.querySelector(SEL.post);
-        if (!first) { setSortBtn('⚡ Sort by reactions', false); return; }
+        if (!first) { setSortBtn('⚡ Sort by Reactions', false); return; }
         this.container = first.parentElement;
         this.originals = Array.from(this.container.querySelectorAll(SEL.post));
         const last = this.originals[this.originals.length - 1];
@@ -147,7 +147,7 @@
         this.sorted = null;
         this.rendered = 0;
         this.observer = null;
-        setSortBtn('⚡ Sort by reactions', false);
+        setSortBtn('⚡ Sort by Reactions', false);
       }
     };
 

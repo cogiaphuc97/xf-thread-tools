@@ -224,9 +224,10 @@ async function main() {
   await sleep(1200); // children render + name parsed from the album page <title>
   const albumBtn = await ev(cdp, `(([...document.querySelectorAll('#xft-panel .xft-subtab')].find((b) => /^Album/.test(b.textContent))||{textContent:''}).textContent)`);
   check('AC-AB-1: Album sub-tab badge = album count (0.26.3 semantics: containers, not items)', /^Album 1/.test(albumBtn), JSON.stringify(albumBtn));
-  const heads = await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-ghead:not(.xft-gsub) .xft-glabel')].map((e) => e.textContent)`);
-  const wantHead = '[127.0.0.1:' + fx.albumPort + '] - album  ·  3'; // fixture album page <title>album</title>
-  check('AC-AB-2: group header = [host] - [name] + count', heads.length === 1 && heads[0] === wantHead, JSON.stringify(heads) + ' want=' + JSON.stringify(wantHead));
+  // 0.31 header: '<host> · <name>' in the label link + a separate count badge
+  const heads = await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-ghead:not(.xft-gsub)')].map((h) => (h.querySelector('.xft-glabel')||{textContent:''}).textContent + '  ·  ' + (h.querySelector('.xft-gcount')||{textContent:''}).textContent)`);
+  const wantHead = '127.0.0.1:' + fx.albumPort + ' · album  ·  3'; // fixture album page <title>album</title>
+  check('AC-AB-2: group header = <host> · <name> + count', heads.length === 1 && heads[0] === wantHead, JSON.stringify(heads) + ' want=' + JSON.stringify(wantHead));
   const albumCells = await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-cell')].map((c) => c.dataset.xftUrl || '')`);
   const onlyAlbum = albumCells.length === 3 && albumCells.every((u) => /\/f\/slug9\d\d$/.test(u));
   check('AC-AB-2: Album tab lists album children only', onlyAlbum, JSON.stringify(albumCells));
@@ -289,9 +290,9 @@ async function main() {
   await ev(cdp, `document.querySelector('#xft-panel .xft-dlhead').click(); true`);
   const t3 = await waitRun();
   const albumUrl = 'http://127.0.0.1:' + fx.albumPort + '/a/ab12';
-  const wantAlbumZip = safeOuterName('[127.0.0.1:' + fx.albumPort + '] - album') + '.zip';
+  const wantAlbumZip = safeOuterName('127.0.0.1:' + fx.albumPort + ' · album') + '.zip';
   const p3 = await partsOf();
-  check('AC-AB-3: per-album zip named from the [host] - [name] label',
+  check('AC-AB-3: per-album zip named from the <host> · <name> label',
     p3.length === 1 && p3[0].name === wantAlbumZip, JSON.stringify((p3[0] || {}).name) + ' want=' + JSON.stringify(wantAlbumZip));
   check('AC-AB-3: per-album zip holds exactly that album under Pics/',
     p3.length === 1 && JSON.stringify(p3[0].entries) === JSON.stringify(['Pics/001_slug901.jpg', 'Pics/002_slug902.jpg', 'Pics/003_slug903.jpg']),

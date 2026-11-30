@@ -19,14 +19,14 @@
       const recs = orderedRecords();
       let chars = 0;
       for (const r of recs) chars += String(r.bodyHtml || '').length;
-      const m = settings.aiModel || 'no model';
+      const m = settings.aiModel || 'No model selected';
       const numCtx = aiNumCtx(settings.aiCtxTokens, aiChat.ctxLens[settings.aiModel]);
       const sent = Math.min(chars, aiTranscriptBudget(numCtx));
       const st = aiContextStats(sent, numCtx);
       const usage = st ? ' · ~' + st.pct + '% of ' + st.ctx + ' ctx' : '';
       return recs.length
-        ? 'context: ' + recs.length + ' posts · sending ~' + (Math.round(sent / 100) / 10) + 'k of ~' + (Math.round(chars / 100) / 10) + 'k chars' + usage + ' · ' + m
-        : 'no posts cached yet · ' + m;
+        ? 'Context: ' + recs.length + ' posts · sending ~' + (Math.round(sent / 100) / 10) + 'k of ~' + (Math.round(chars / 100) / 10) + 'k chars' + usage + ' · ' + m
+        : 'No posts cached yet · ' + m;
     }
     // one request shape for chat + model list; GM XHR (CORS-free — required
     // for api.openai.com and cross-origin Ollama) with a fetch fallback.

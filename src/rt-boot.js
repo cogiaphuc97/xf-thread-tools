@@ -12,7 +12,7 @@
       sortBtn.type = 'button';
       sortBtn.id = 'xft-sort-btn';
       sortBtn.className = 'button button--link';
-      sortBtn.textContent = '⚡ Sort by reactions';
+      sortBtn.textContent = '⚡ Sort by Reactions';
       sortBtn.addEventListener('click', () => sorter.toggle());
       host.append(sortBtn);
     }
@@ -131,7 +131,7 @@
         '.xft-dl-run{background:hsl(var(--xft-ring)/.18)!important;border-color:hsl(var(--xft-ring))!important}',
         '.xft-jumps{position:absolute;right:10px;bottom:14px;display:flex;flex-direction:column;gap:6px;z-index:5}',
         '.xft-jumps[hidden]{display:none}',
-        '.xft-jumpbtn{width:30px;height:30px;padding:0;font-size:14px;line-height:1;border-radius:8px;box-shadow:0 2px 8px hsl(240 10% 3.9%/.25)}',
+        '.xft-jumpbtn{width:32px;height:32px;padding:0;font-size:15px;line-height:1;border-radius:8px;box-shadow:0 2px 8px hsl(240 10% 3.9%/.25)}',
         // group headers: label + hairline filler; the fixed heights (30/24)
         // are the virtual grid's headH/subH inputs — keep CSS and
         // layoutMetrics in sync if these change
@@ -139,9 +139,19 @@
         '.xft-ghead.xft-gjump{cursor:pointer}',
         '.xft-glabel{font-size:12px;font-weight:600;color:hsl(var(--xft-fg));white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:70%}',
         '.xft-gline{flex:1 1 auto;border-top:1px solid hsl(var(--xft-border))}',
+        // video-tile hover (0.31): show the whole poster instead of its
+        // centre crop — CSS only, zero network
+        '.xft-cell:hover .xft-vtile img{object-fit:contain}',
+        '.xft-vfit .xft-vslot img{max-width:none;max-height:none;width:auto;height:auto}',
+        '.xft-vfit .xft-vslot{overflow:auto}',
+        '.xft-galbum .xft-glabel{max-width:none;color:hsl(var(--xft-fg));text-decoration:none}',
+        '.xft-galbum .xft-glabel:hover{text-decoration:underline}',
+        '.xft-gicon{flex:none;width:16px;height:16px;border-radius:3px;overflow:hidden;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:hsl(var(--xft-primary-fg));background:hsl(var(--xft-primary))}',
+        '.xft-gicon img{width:16px;height:16px;object-fit:contain;display:block}',
+        '.xft-gcount{flex:none;font-size:10px;font-weight:600;color:hsl(var(--xft-accent-fg));background:hsl(var(--xft-accent));border-radius:9999px;padding:1px 7px}',
         // per-album ⬇: compact ghost icon button at the header's right
         // end — matches the sub-tab control heights, not a fat square
-        '.xft-ghead .xft-dlhead{flex:none;width:24px;height:20px;padding:0;margin-left:0;font-size:11px;line-height:1;border-radius:5px;background:transparent;border-color:hsl(var(--xft-border));color:hsl(var(--xft-muted-fg))}',
+        '.xft-ghead .xft-dlhead{flex:none;height:20px;padding:0 8px;margin-left:0;font-size:11px;line-height:1;border-radius:5px;background:transparent;border-color:hsl(var(--xft-border));color:hsl(var(--xft-muted-fg));white-space:nowrap}',
         '.xft-ghead .xft-dlhead:hover{background:hsl(var(--xft-accent));border-color:hsl(var(--xft-accent));color:hsl(var(--xft-accent-fg))}',
         '.xft-gsub{height:24px;padding-left:14px}',
         '.xft-gsub .xft-glabel{font-weight:500;font-size:11px;color:hsl(var(--xft-muted-fg))}',
@@ -174,9 +184,16 @@
         // video thumbs: no fetch — a muted gradient tile with the ▶ badge
         '.xft-cell .xft-vtile{width:100%;height:100%;background:linear-gradient(160deg,hsl(var(--xft-muted)),hsl(var(--xft-muted-fg)/.14));display:flex;align-items:center;justify-content:center;position:relative}',
         // the video ▶ marker is the .xft-cell-badge chip — do not add a second one here
-        '.xft-cell-label{position:absolute;left:0;right:0;bottom:0;background:linear-gradient(transparent,hsl(240 10% 3.9%/.82));color:hsl(0 0% 98%);font-size:10px;padding:12px 5px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}',
+        // caption on a SOLID dark strip (0.31): the old transparent-to-dark gradient left the text over bright image areas below 4.5:1
+        '.xft-cell-label{position:absolute;left:0;right:0;bottom:0;background:hsl(240 10% 3.9%/.86);color:hsl(0 0% 98%);font-size:10px;padding:2px 5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}',
         // shadcn Badge (secondary) for the ▶ marker
-        '.xft-cell-badge{position:absolute;top:4px;right:4px;background:hsl(240 10% 3.9%/.72);color:hsl(0 0% 98%);border-radius:9999px;font-size:10px;font-weight:500;padding:1px 7px;pointer-events:none}',
+        // the ▶ play chip is centred (0.31): the top-right corner belongs to
+        // the selection checkbox
+        '.xft-cell-badge{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:32px;height:32px;display:flex;align-items:center;justify-content:center;background:hsl(240 10% 3.9%/.72);color:hsl(0 0% 98%);border-radius:9999px;font-size:14px;pointer-events:none}',
+        '.xft-cell-badge.xft-badge-album{top:4px;left:4px;transform:none;width:auto;height:auto;display:block;padding:1px 7px;font-size:10px;font-weight:500}',
+        '.xft-selbox{position:absolute;top:4px;right:4px;z-index:2;width:16px;height:16px;margin:0;cursor:pointer;opacity:0;transition:opacity .12s}',
+        '.xft-cell:hover .xft-selbox,.xft-cell.xft-sel .xft-selbox{opacity:1}',
+        '.xft-cell.xft-sel{box-shadow:inset 0 0 0 2px hsl(var(--xft-primary)),0 0 0 2px hsl(var(--xft-primary))}',
         '.xft-badge-album{top:4px;left:4px;right:auto;background:hsl(var(--xft-ring)/.55)}',
         '.xft-album-tile{flex-direction:column;gap:2px}',
         '.xft-album-count{font-size:11px;font-weight:600;color:hsl(var(--xft-muted-fg));background:hsl(var(--xft-muted));border-radius:9999px;padding:2px 10px}',
@@ -195,7 +212,10 @@
         '.xft-lrow-first{padding-top:6px}',
         '.xft-lcell-label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;color:hsl(var(--xft-fg));font-weight:500;background:none}',
         '.xft-lcell-label:hover,.xft-lcell-label:focus-visible{text-decoration:underline;text-underline-offset:2px;color:hsl(var(--xft-primary))}',
-        '.xft-lcell-link{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}',
+        '.xft-lcell-link{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;display:flex;align-items:center;gap:6px}',
+        '.xft-lcell-link a{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}',
+        '.xft-lico{flex:none;width:14px;height:14px;object-fit:contain}',
+        '.xft-lcopy{flex:none;height:20px;padding:0 7px;font-size:10px;line-height:1}',
         '.xft-lcell-link a{color:hsl(var(--xft-muted-fg));text-decoration:none}',
         '.xft-lcell-link a:hover{color:hsl(var(--xft-fg));text-decoration:underline;text-underline-offset:2px}',
         '.xft-empty{padding:12px 0;color:hsl(var(--xft-muted-fg))}',
@@ -211,7 +231,8 @@
         '.xft-note[hidden]{display:none}',
         '.xft-settings{padding:8px;border-bottom:1px solid hsl(var(--xft-border))}',
         '.xft-settings[hidden]{display:none}',
-        '.xft-set-row{display:flex;align-items:center;gap:8px;margin:4px 0;font-size:11px;color:hsl(var(--xft-fg))}',
+        // two-column grid (0.31): the old fixed 150px label column wrapped most labels at narrow panel widths
+        '.xft-set-row{display:grid;grid-template-columns:minmax(120px,42%) minmax(0,1fr);align-items:center;gap:8px;margin:4px 0;font-size:11px;color:hsl(var(--xft-fg))}',
         // ---- AI chat tab ----
         '.xft-ai{display:flex;flex-direction:column;gap:8px;height:100%}',
         '.xft-ai-cfg{display:flex;flex-direction:column;gap:2px;padding:8px;border:1px solid hsl(var(--xft-border));border-radius:var(--xft-radius);background:hsl(var(--xft-muted))}',
@@ -244,17 +265,25 @@
         '.xft-ai-bar{display:flex;gap:6px;align-items:flex-end}',
         '.xft-ai-input{flex:1;min-width:0;resize:vertical;font:inherit;font-size:12px;line-height:1.4;padding:6px 8px;color:hsl(var(--xft-fg));background:hsl(var(--xft-bg));border:1px solid hsl(var(--xft-input));border-radius:calc(var(--xft-radius) - 2px)}',
         '.xft-ai-input:focus-visible{outline:2px solid transparent;border-color:hsl(var(--xft-ring));box-shadow:0 0 0 2px hsl(var(--xft-ring)/.25)}',
-        '.xft-set-row span{flex:0 0 150px;color:hsl(var(--xft-muted-fg))}',
-        '.xft-set-row input{flex:1;height:24px;border:1px solid hsl(var(--xft-input));border-radius:calc(var(--xft-radius) - 4px);padding:0 6px;font-size:11px;background:transparent;color:hsl(var(--xft-fg))}',
+        '.xft-set-row span{color:hsl(var(--xft-muted-fg));overflow-wrap:anywhere}',
+        '.xft-set-row input{width:100%;min-width:0;height:24px;box-sizing:border-box;border:1px solid hsl(var(--xft-input));border-radius:calc(var(--xft-radius) - 4px);padding:0 6px;font-size:11px;background:transparent;color:hsl(var(--xft-fg))}',
+        '.xft-set-row input.xft-set-check{width:16px;height:16px;justify-self:start;margin:0;padding:0}',
+        '.xft-set-adv{margin-top:6px}',
+        '.xft-set-adv>summary{cursor:pointer;font-size:11px;color:hsl(var(--xft-muted-fg));padding:4px 0;user-select:none}',
+        '.xft-set-foot{display:flex;gap:8px;margin-top:8px}',
         '.xft-set-row input:focus-visible{outline:2px solid transparent;border-color:hsl(var(--xft-ring));box-shadow:0 0 0 2px hsl(var(--xft-ring)/.25)}',
         // ---- viewer (always dark media surface, independent of theme) ----
-        '#xft-viewer{position:fixed;inset:0;background:hsl(240 10% 3.9%/.94);z-index:10000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px}',
+        // three stacked rows pinned from the TOP (0.31): a centred stack moved
+        // the bar and filmstrip by a few px whenever the bar's text wrapped
+        // differently between items. inset:0 stops at the body scrollbar, so
+        // the width is 100vw to cover the whole viewport.
+        '#xft-viewer{position:fixed;inset:0 auto auto 0;width:100vw;min-height:100vh;background:hsl(240 10% 3.9%/.94);z-index:10000;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:12px;padding:8px 0;box-sizing:border-box}',
         '#xft-viewer iframe{width:min(92vw,1120px);aspect-ratio:16/9;max-height:80vh;border:0;border-radius:calc(var(--xft-radius) - 2px);background:#000}',
         // every viewer media sits in ONE fixed-size slot: no size popping
         // between items; shimmer until loaded
-        '.xft-vslot{position:relative;height:80vh;width:min(92vw,1120px);display:flex;align-items:center;justify-content:center;background:#000;border-radius:calc(var(--xft-radius) - 2px);overflow:hidden}',
+        '.xft-vslot{position:relative;height:min(80vh,calc(100vh - 160px));width:min(92vw,1120px);display:flex;align-items:center;justify-content:center;background:#000;border-radius:calc(var(--xft-radius) - 2px);overflow:hidden}',
         // fixed-height media stage: paging must not move bar/filmstrip
-        '.xft-vstage{height:80vh;width:min(92vw,1120px);display:flex;align-items:center;justify-content:center}',
+        '.xft-vstage{height:min(80vh,calc(100vh - 160px));width:min(92vw,1120px);display:flex;align-items:center;justify-content:center}',
         // image slot: narrow placeholder box while loading; JS sets the
         // exact aspect width on load (markMediaLoaded / openViewerAt)
         '.xft-vslot.xft-vimg{width:min(45vh,420px)}',
@@ -288,7 +317,7 @@
         '.xft-embed-host{position:relative;display:flex;align-items:center;justify-content:center;width:min(92vw,1120px);aspect-ratio:16/9;max-height:80vh;border-radius:calc(var(--xft-radius) - 2px);background:#000;overflow:hidden}',
         '#xft-viewer .xft-embed-host video{width:100%;height:100%;object-fit:contain;display:block;background:#000}',
         '#xft-viewer .xft-embed-host iframe{width:100%;height:100%;border:0;background:#000}',
-        '.xft-viewer-bar{display:flex;gap:8px;align-items:center;color:hsl(0 0% 98%);font-size:12px}',
+        '.xft-viewer-bar{display:flex;gap:8px;align-items:center;color:hsl(0 0% 98%);font-size:12px;height:28px;flex:none;white-space:nowrap;max-width:98vw;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}',
         '#xft-viewer .xft-btn{background:hsl(240 5% 20%/.85);color:hsl(0 0% 98%);border-color:hsl(240 5% 32%)}',
         '#xft-viewer .xft-btn:hover{background:hsl(240 5% 28%);color:hsl(0 0% 98%)}',
         '#xft-viewer .xft-btn:disabled{opacity:.4}',
@@ -296,7 +325,8 @@
         '.xft-vthumb{flex:0 0 72px;width:72px;height:72px;border:2px solid transparent;border-radius:calc(var(--xft-radius) - 4px);overflow:hidden;cursor:pointer;background:hsl(240 5% 12%);position:relative;padding:0}',
         '.xft-vthumb img,.xft-vthumb video{width:100%;height:100%;object-fit:cover;display:block;opacity:.7;transition:opacity .15s}',
         '.xft-vthumb:hover img,.xft-vthumb:hover video{opacity:1}',
-        '.xft-vthumb-active{border-color:hsl(0 0% 98%)}',
+        // the open item's thumb: a 2px outline that survives the .7->1 opacity step
+        '.xft-vthumb-active{border-color:hsl(0 0% 98%);outline:2px solid hsl(28 92% 55%);outline-offset:1px}',
         '.xft-vthumb-active img,.xft-vthumb-active video{opacity:1}',
         '.xft-vtile img{width:100%;height:100%;object-fit:cover;display:block}',
         // ---- sorted clones / misc (host-page surface) ----

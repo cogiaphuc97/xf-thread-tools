@@ -11,10 +11,26 @@ import path from 'node:path';
 const require = createRequire(import.meta.url);
 const bundlePath = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'xf-thread-tools.user.js');
 
+// Copy lock (0.31): sentences that leaked an internal id or broke the
+// panel's capitalization rule must not come back.
+test('bundle copy lock: no leaked ids, no lowercase settings labels', () => {
+  const text = readFileSync(bundlePath, 'utf8');
+  for (const bad of [
+    "Download the ' + panelSubTab", "'No ' + panelSubTab", "'from album'", 'search/filters', "'context: '", "'no posts cached yet",
+    "'fetch delay (ms)'", "'render chunk'", "'panel row cap (Links)'", "'auto fetch on load (1/0)'", "'force animations (1/0)'",
+    "'base path override", "'gofile salt", "'⚡ Sort by reactions'", "'] - ' + albumDisplayName"
+  ]) {
+    assert.ok(!text.includes(bad), 'bundle still contains: ' + bad);
+  }
+  for (const good of ['Tóm tắt', 'Bài nổi bật', "'From an album'", "'No links match your search or filters.'", "'Gofile salt (website-token override)'", "'⚡ Sort by Reactions'"]) {
+    assert.ok(text.includes(good), 'bundle lost: ' + good);
+  }
+});
+
 test('bundle is a userscript with current version header', () => {
   const text = readFileSync(bundlePath, 'utf8');
   assert.ok(text.startsWith('// ==UserScript=='), 'meta header first');
-  assert.match(text, /@version\s+0\.30\.0/);
+  assert.match(text, /@version\s+0\.31\.0/);
   // 0.28.2: gofile albums default-on — the shipped default must carry the host
   assert.match(text, /albumHosts:\s*\['gofile\.io'\]/);
   assert.match(text, /@grant\s+GM_xmlhttpRequest/);

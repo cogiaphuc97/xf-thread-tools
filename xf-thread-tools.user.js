@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.30.0
+// @version      0.31.0
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -12,6 +12,7 @@
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @grant        GM_xmlhttpRequest
+// @grant        GM_setClipboard
 // @noframes
 // @updateURL   https://raw.githubusercontent.com/cogiaphuc97/xf-thread-tools/main/xf-thread-tools.user.js
 // @downloadURL https://raw.githubusercontent.com/cogiaphuc97/xf-thread-tools/main/xf-thread-tools.user.js
@@ -1223,6 +1224,18 @@
   }
   
   // ---------- media grid grouping/layout (pure — unit-tested, no DOM) ----------
+  // Tile caption (0.31): the file name when the URL's stem reads as one
+  // (3-40 chars), else the post position. Album children pass their own
+  // 'n / total' text and never come through here.
+  function captionFor(url, pos) {
+    let stem = '';
+    try {
+      stem = decodeURIComponent(new URL(String(url), 'https://x.invalid').pathname.split('/').pop() || '')
+        .replace(/\.[A-Za-z0-9]{1,5}$/, '').trim();
+    } catch (e) { stem = ''; }
+    return /^[A-Za-z0-9][A-Za-z0-9 _()\-]{2,39}$/.test(stem) ? stem : '#' + (pos || 0);
+  }
+  
   function buildMediaLayout(items, mode, albumLabel) {
     const lay = [];
     // sequential 4-packs — NO holes (user-facing rule: the grid is always
@@ -2575,7 +2588,7 @@
 
         start() {
           const first = document.querySelector(SEL.post);
-          if (!first) { setSortBtn('⚡ Sort by reactions', false); return; }
+          if (!first) { setSortBtn('⚡ Sort by Reactions', false); return; }
           this.container = first.parentElement;
           this.originals = Array.from(this.container.querySelectorAll(SEL.post));
           const last = this.originals[this.originals.length - 1];
@@ -2647,7 +2660,7 @@
           this.sorted = null;
           this.rendered = 0;
           this.observer = null;
-          setSortBtn('⚡ Sort by reactions', false);
+          setSortBtn('⚡ Sort by Reactions', false);
         }
       };
       // ---------- step 8: media panel ----------
@@ -2655,6 +2668,7 @@
       let progressEl = null;
       let panelBodyEl = null;
       let panelJumpsEl = null;
+      let panelJumpTop = null;   // 'Go to top' — hidden until the body has scrolled
       let panelCountEl = null;
       let panelCancelBtn = null;
       let panelRefreshBtn = null;
@@ -2750,7 +2764,7 @@
           label.textContent = '#' + it.pos + ' ' + (it.r.author || '?');
           cell.append(tile, label);
           const url0 = it.url;
-          cell.addEventListener('click', () => { try { window.open(url0, '_blank'); } catch (e) {} });
+          cell.addEventListener('click', () => { try { window.open(url0, '_blank', 'noopener'); } catch (e) {} });
           ensureAlbum(url0, (ch) => {
             if (ch && ch.length && cell.isConnected) cnt.textContent = ch.length + ' files';
           });
@@ -2789,10 +2803,28 @@
           cell.classList.add('xft-stalled');
           if (thumb.tagName === 'IMG') thumb.removeAttribute('src');
         }
+        // caption: file name when the URL has a readable one, else '#<pos>';
+        // the author moves to the tooltip. Album children read 'n / total'
+        // (same file names recur across albums, the position does not).
+        const kids = it.album ? albumChildren.get(it.album) : null;
+        const k = kids ? kids.findIndex((c) => c && c.url === it.url) : -1;
         const label = document.createElement('span');
         label.className = 'xft-cell-label';
-        label.textContent = '#' + it.pos + ' ' + (it.r.author || '?');
+        label.textContent = k >= 0 ? (k + 1) + ' / ' + kids.length : captionFor(it.url, it.pos);
         cell.append(thumb, label);
+        // selection checkbox: a bare input (a <label> wrapper would let the
+        // first click bubble to the cell and open the viewer). State renders
+        // from selectedUrls so a recycled or fresh cell is never stale.
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.className = 'xft-selbox';
+        box.title = 'Select';
+        box.tabIndex = -1;
+        box.checked = selectedUrls.has(it.url);
+        if (box.checked) cell.classList.add('xft-sel');
+        box.addEventListener('click', (e) => { e.stopPropagation(); });
+        box.addEventListener('change', () => { toggleSelected(it.url); selAnchorUrl = ''; paintSelection(); });
+        cell.appendChild(box);
         if (isVideo) {
           const badge = document.createElement('span');
           badge.className = 'xft-cell-badge';
@@ -2805,21 +2837,72 @@
           const ab = document.createElement('span');
           ab.className = 'xft-cell-badge xft-badge-album';
           ab.textContent = 'A';
-          ab.title = 'from album';
+          ab.title = 'From an album';
           cell.appendChild(ab);
         }
-        // resolve the index AT CLICK TIME: retirement waves shift indexes,
-        // a fill-time closure would open the wrong item after a removal
         const url0 = it.url;
-        cell.addEventListener('click', () => {
+        // index resolved AT CLICK TIME: retirement waves and re-renders shift
+        // indexes, a fill-time closure would open the wrong item. Same rule
+        // for the range anchor (a URL, resolved here). Ctrl / Shift gestures
+        // only change the selection and never open the viewer.
+        cell.addEventListener('click', (e) => {
           const idx = viewerItems.findIndex((x) => x.url === url0);
-          if (idx >= 0) openViewerAt(idx);
+          if (idx < 0) return;
+          if (e.ctrlKey || e.metaKey) {
+            toggleSelected(url0);
+            selAnchorUrl = url0;
+            paintSelection();
+            return;
+          }
+          const aIdx = e.shiftKey && selAnchorUrl ? viewerItems.findIndex((x) => x.url === selAnchorUrl) : -1;
+          if (aIdx >= 0) {
+            const a = Math.min(aIdx, idx), b = Math.max(aIdx, idx);
+            let allOn = true;
+            for (let k = a; k <= b; k++) if (!selectedUrls.has(viewerItems[k].url)) { allOn = false; break; }
+            for (let k = a; k <= b; k++) {
+              const u2 = viewerItems[k].url;
+              if (allOn) selectedUrls.delete(u2); else selectedUrls.add(u2);
+            }
+            paintSelection();
+            return;
+          }
+          selAnchorUrl = url0;
+          openViewerAt(idx);
         });
         return cell;
+      }
+      // write the selection onto every attached cell + refresh the count
+      // labels. Never rebuilds rows (pooling, image identity and scroll stay
+      // untouched) — it is a class and a checked property per cell.
+      function paintSelection() {
+        // nothing selected and nothing painted: the per-scroll-frame cost is one query
+        if (!vRowsEl || (selectedUrls.size === 0 && !vRowsEl.querySelector('.xft-sel'))) { updateDlBtn(); return; }
+        for (const c of vRowsEl.querySelectorAll('.xft-cell[data-xft-url]')) {
+          const on = selectedUrls.has(c.dataset.xftUrl);
+          c.classList.toggle('xft-sel', on);
+          const cb = c.querySelector('.xft-selbox');
+          if (cb) cb.checked = on;
+        }
+        updateDlBtn();
       }
       // build a fresh entry element (pool miss + no URL-overlap recycle):
       // a media row with its real cells (uniform height via aspect-ratio
       // cells — no shells), or a group header.
+      // site favicon for a link/album URL: no referrer (the forum origin is
+      // not the linked site's business) and removed on failure — the row or
+      // header reads fine without it
+      function faviconFor(url, size) {
+        const img = document.createElement('img');
+        img.alt = '';
+        img.width = size;
+        img.height = size;
+        img.loading = 'lazy';
+        img.referrerPolicy = 'no-referrer';
+        try { img.src = new URL('/favicon.ico', String(url)).href; } catch (e) { return null; } // unparsable link: no icon at all
+        img.addEventListener('error', () => img.remove(), { once: true });
+        return img;
+      }
+
       function buildRowElement(en) {
         if (en.idxs) {
           const rowEl = document.createElement('div');
@@ -2840,11 +2923,38 @@
         const line = document.createElement('span');
         line.className = 'xft-gline';
         hEl.append(lab, line);
-        // album groups carry their own download: zips exactly this album
-        // (Pics/ + Videos/ inside), named from the '[host] - [name]' label
+        // album groups carry their identity and their own download (0.31):
+        // host favicon (first letter when it fails to load), the album name
+        // as a link to the album page, the file count, and a labelled button
+        // that zips exactly this album (Pics/ + Videos/ inside)
         if (en.album) {
-          const db = mkBtn('⬇', () => startAlbumDownload(en.album), 'xft-btn xft-dlhead');
+          hEl.classList.add('xft-galbum');
+          hEl.removeChild(lab);
+          const icon = document.createElement('span');
+          icon.className = 'xft-gicon';
+          // the layout hands down '<host> · <name>  ·  <n>' — split it back
+          const parts = /^(.*?)\s+·\s+(\d+)$/.exec(en.label) || [null, en.label, '0'];
+          const host = String(parts[1].split(' · ')[0] || '?').replace(/^www\./, '');
+          const fav = faviconFor(en.album, 16);
+          if (fav) {
+            fav.addEventListener('error', () => { icon.textContent = host.charAt(0).toUpperCase(); }, { once: true });
+            icon.appendChild(fav);
+          } else icon.textContent = host.charAt(0).toUpperCase();
+          const name = document.createElement('a');
+          name.className = 'xft-glabel';
+          name.href = en.album;
+          name.target = '_blank';
+          name.rel = 'noopener noreferrer';
+          name.title = 'Open the album page';
+          name.textContent = parts[1];
+          const cnt = document.createElement('span');
+          cnt.className = 'xft-gcount';
+          cnt.textContent = parts[2];
+          const db = mkBtn('Download album', () => startAlbumDownload(en.album), 'xft-btn xft-dlhead');
           db.title = 'Download this album as a zip';
+          hEl.prepend(icon);
+          hEl.insertBefore(name, line);
+          hEl.insertBefore(cnt, line);
           hEl.appendChild(db);
         }
         if (en.postId) {
@@ -2929,6 +3039,9 @@
           ref = el;
         }
         vAttached = next;
+        // pooled rows come back with the class they were stashed with —
+        // re-sync so a recycled cell cannot show a stale check
+        paintSelection();
       }
       // (re)mount the grid: stamp entry sigs, probe the uniform heights in
       // place, compute metrics, set the EXACT spacer height, restore the
@@ -4171,7 +4284,10 @@
       // title, falling back to the /a/<slug> identifier from the URL
       function albumLabelFor(url) {
         const s = String(url || '');
-        return '[' + (extractDomain(s) || '?') + '] - ' + albumDisplayName(s, albumMeta.get(s));
+        // '<host> · <name>' (0.31; was '[<host>] - <name>'): the parsed title,
+        // else the /a/<slug> id, and only when neither exists 'Unnamed album'
+        const nm = albumDisplayName(s, albumMeta.get(s));
+        return (extractDomain(s) || '?') + ' · ' + (!s || nm === '?' ? 'Unnamed album' : nm);
       }
       // 0.26: an album whose expansion RESOLVED to zero children (not a fetch
       // failure) is removed from the grid — collectMediaItems skips it.
@@ -4353,6 +4469,17 @@
       }
       let subtabsEl = null;
       let mediaGroupSel = null; // group-by select (hidden on the Album sub-tab — grouping is forced there)
+      // tile selection (0.31): URLs of selected media items. Runtime only —
+      // never persisted, never part of the render signature. State lives here
+      // (not in the DOM) because the virtualizer recycles rows: a checkbox's
+      // checked property dies the moment its row is pooled.
+      let selectedUrls = new Set();
+      let selAnchorUrl = '';          // URL of the last plain click (Shift+click range start). A URL, never an
+                                     // index: viewerItems is rebuilt on every render and indexes shift.
+      function clearSelection() { selectedUrls = new Set(); selAnchorUrl = ''; }
+      function toggleSelected(url) { if (selectedUrls.has(url)) selectedUrls.delete(url); else selectedUrls.add(url); }
+      let selWrapEl = null;     // tile-selection Select ▾ control (Media tab only)
+      let panelOrdSel = null;   // sort select (no effect on the AI tab — hidden there)
       let subTabBtns = {};
       let linksBarEl = null;
       let linkSearchEl = null;
@@ -4501,7 +4628,7 @@
       //    (object-fit:contain UPSCALES, so small images fill the height too)
       function sizeVImgSlot(slot, img) {
         const fit = (ar) => {
-          const hMax = window.innerHeight * 0.8;
+          const hMax = Math.min(window.innerHeight * 0.8, window.innerHeight - 160); // = the stage height in CSS
           const h = Math.min(hMax, Math.min(window.innerWidth * 0.92, 1120) / ar);
           slot.style.width = Math.round(Math.max(120, h * ar)) + 'px';
           slot.style.height = Math.round(Math.max(120, h)) + 'px';
@@ -4604,14 +4731,15 @@
       }
       function updateDlBtn() {
         if (!dlBtnEl) return;
-        dlBtnEl.textContent = dlRun.running ? 'Stop' : 'Download';
+        const selN = selectedUrls.size;
+        dlBtnEl.textContent = dlRun.running ? 'Stop' : (selN ? 'Download (' + selN + ')' : 'Download');
         dlBtnEl.classList.toggle('xft-dl-run', !!dlRun.running);
-        // disabled when the active sub-tab has nothing to download; enabled
-        // while running (second click = stop)
-        dlBtnEl.disabled = !dlRun.running && !(dlLastCounts[panelSubTab] > 0);
+        // disabled when there is neither a selection nor an active-list item
+        // to download; enabled while running (second click = stop)
+        dlBtnEl.disabled = !dlRun.running && selN === 0 && !(dlLastCounts[panelSubTab] > 0);
         dlBtnEl.title = dlRun.running
           ? 'Stop the bulk download'
-          : 'Download the ' + panelSubTab + ' list as a zip named after the thread. '
+          : 'Download the ' + subTabLabel(panelSubTab) + ' list as a zip named after the thread. '
             + 'Mixed lists get Pics/ + Videos/ folders; single-type lists skip the folder '
             + 'and say (Images) or (Videos) in the zip name. Player embeds are resolved '
             + 'to their direct stream and included. Very large lists split into ~1 GB '
@@ -5419,18 +5547,26 @@
         }
         const pd = panelData();
         const col = collectMediaItems(pd);
+        // a non-empty selection narrows the job list (list order kept, stale
+        // URLs drop out by construction); an empty selection downloads the
+        // whole active list exactly as before
+        const pick = (list) => selectedUrls.size
+          ? col.all.filter((it) => selectedUrls.has(it.url) && it.kind !== 'album')
+          : list;
         if (panelSubTab === 'album') {
           // Album-tab main download (user spec 0.21): ONE archive with a
           // folder per album, Pics/ + Videos/ inside each — never the flat
           // thread plan the All/Image/Video tabs use
-          const items = col.all.filter((it) => it.album && it.kind !== 'album');
+          const items = pick(col.all.filter((it) => it.album && it.kind !== 'album'));
+          if (!items.length) return; // a selection made elsewhere can leave nothing on this tab
           dlBegin(buildDlJobs(items).jobs, {
             entryPlan: 'albums',
             dirOf: (j) => albumDirFor(j.album) + '/' + (j.kind === 'video' || j.kind === 'embed' ? 'Videos' : 'Pics')
           });
           return;
         }
-        dlBegin(buildDlJobs(col.items).jobs, null);
+        const jobs = buildDlJobs(pick(col.items)).jobs;
+        if (jobs.length) dlBegin(jobs, null); // a selection can retire down to nothing
       }
       // per-album header button: zips exactly that album (Pics/ + Videos/
       // inside), named from the readable '[host] - [name]' label
@@ -5902,29 +6038,32 @@
         return im;
       }
       function updateProgressText() {
-        const t = hub.progress.total ? (hub.progress.done + '/' + hub.progress.total) : '–';
+        const t = hub.progress.total ? (hub.progress.done + '/' + hub.progress.total) : '';
         const busy = !!hub.fetchRunning;
         if (progressEl) {
-          if (busy) progressEl.innerHTML = '<span class="xft-spinner" aria-hidden="true"></span>' + t;
-          else progressEl.textContent = t;
+          // the bare '3/3' pair said nothing about WHAT was counted
+          if (busy) progressEl.innerHTML = '<span class="xft-spinner" aria-hidden="true"></span>' + (t ? 'Page ' + t + '…' : '');
+          else progressEl.textContent = t ? 'Pages ' + t : '–';
         }
         // while a fetch is in flight Refresh locks (no re-Refresh mid-run).
-        // Stop is the inverse (0.21 user ask: disable what cannot act): Stop
-        // ONLY works mid-fetch — abortRef halts the page walk into a partial
-        // — so it enables while busy and disables when idle. Resume (0.26.2
-        // user ask): ENABLED only when a partial state exists (stopped run,
-        // cached-partial revisit, or an unfetched remainder with autoFetch
-        // off — exactly the states the partial note describes); DISABLED
-        // while busy or when the thread is complete; hidden only when there
-        // is no data at all.
-        if (panelCancelBtn) panelCancelBtn.disabled = !busy;
+        // Stop ONLY works mid-fetch — abortRef halts the page walk into a
+        // partial. Resume (0.26.2 user ask) only works on a partial state
+        // (stopped run, cached-partial revisit, or an unfetched remainder
+        // with autoFetch off — exactly the states the partial note
+        // describes). Since 0.31 a button that cannot act is HIDDEN, not
+        // disabled-and-greyed: an idle header shows Refresh / gear / close.
+        if (panelCancelBtn) {
+          panelCancelBtn.disabled = !busy;
+          panelCancelBtn.hidden = !busy;
+        }
         if (panelRefreshBtn) panelRefreshBtn.disabled = busy;
         if (panelResumeBtn) {
-          panelResumeBtn.hidden = hub.records.size === 0;
-          panelResumeBtn.disabled = busy || hub.meta.complete;
+          const partial = hub.records.size > 0 && !hub.meta.complete;
+          panelResumeBtn.hidden = busy || !partial;
+          panelResumeBtn.disabled = !partial;
         }
         // NOT disabled while pending: the second click cancels + sorts partial
-        if (sorterPending) setSortBtn('⚡ ' + t + '…', false);
+        if (sorterPending) setSortBtn(t ? '⚡ ' + t + '…' : '⚡ Sorting…', false);
       }
 
       function schedulePanelRender() {
@@ -5945,6 +6084,8 @@
         if (tabLinksBtn) tabLinksBtn.classList.toggle('xft-tab-active', t === 'links');
         if (tabAiBtn) tabAiBtn.classList.toggle('xft-tab-active', t === 'ai');
         if (subtabsEl) subtabsEl.hidden = t !== 'media';
+        if (selWrapEl) selWrapEl.hidden = t !== 'media';
+        if (panelOrdSel) panelOrdSel.hidden = t === 'ai'; // sorting orders nothing on the AI tab
         if (panelJumpsEl) panelJumpsEl.hidden = t === 'ai'; // AI chat keeps its own scroll
         if (linksBarEl) linksBarEl.hidden = t !== 'links';
         renderPanelBody();
@@ -5953,6 +6094,8 @@
       function setSubTab(t) {
         saveViewScroll();
         panelSubTab = t;
+        clearSelection(); // a different list: the old selection no longer maps to it
+        paintSelection();
         clearVRows(); // different kind filter -> different item list
         for (const k of ['all', 'image', 'video', 'album']) {
           if (subTabBtns[k]) subTabBtns[k].classList.toggle('xft-tab-active', k === t);
@@ -5963,16 +6106,42 @@
         renderPanelBody();
       }
 
-      function updateSubTabCounts(c) {
-        if (subTabBtns.all) subTabBtns.all.textContent = 'All ' + c.all;
-        if (subTabBtns.image) subTabBtns.image.textContent = 'Image ' + c.image;
-        if (subTabBtns.video) subTabBtns.video.textContent = 'Video ' + c.video;
+      // ONE table for every sentence that names a sub-tab ('the all list',
+      // 'No alls in this thread' both leaked the raw id)
+      const SUB_TAB_WORDS = {
+        all: { label: 'All', empty: 'No media in this thread.' },
+        image: { label: 'Image', empty: 'No images in this thread.' },
+        video: { label: 'Video', empty: 'No videos in this thread.' },
+        album: { label: 'Album', empty: 'No album items in this thread.' }
+      };
+      function subTabLabel(t) {
+        return (SUB_TAB_WORDS[t] || {}).label || String(t || '');
+      }
+
+      function updateSubTabCounts(c, itemCount) {
+        // the ACTIVE sub-tab badge and the row count come from ONE number
+        // (0.31): 'All 33' next to '30 items' read as a bug. itemCount =
+        // tiles the active sub-tab renders; c.* = per-kind tallies for the
+        // other badges and the download gate.
+        const badge = (k, n) => {
+          if (!subTabBtns[k]) return;
+          subTabBtns[k].textContent = subTabLabel(k) + ' ' + n;
+        };
+        const exact = itemCount !== undefined ? itemCount : null;
+        badge('all', panelSubTab === 'all' && exact !== null ? exact : c.all);
+        badge('image', panelSubTab === 'image' && exact !== null ? exact : c.image);
+        badge('video', panelSubTab === 'video' && exact !== null ? exact : c.video);
         if (subTabBtns.album) subTabBtns.album.textContent = 'Album ' + (c.albums || 0); // badge = album count, not child items (0.26.3)
+        if (panelCountEl && exact !== null) {
+          panelCountEl.textContent = panelSubTab === 'album'
+            ? c.album + ' items in ' + (c.albums || 0) + ((c.albums || 0) === 1 ? ' album' : ' albums')
+            : exact + ' items';
+        }
         // Download affordance re-evaluates with the counts (0.21): an empty
         // active list means nothing to zip. Mid-run the button IS the stop
         // control, so it stays enabled while running.
         dlLastCounts = c || { all: 0, image: 0, video: 0, album: 0 };
-        if (dlBtnEl && !dlRun.running) dlBtnEl.disabled = !(dlLastCounts[panelSubTab] > 0);
+        updateDlBtn();
       }
 
       // fullscreen media viewer: prev/next, thumbnail filmstrip below the
@@ -6017,6 +6186,7 @@
         }
         const bar = document.createElement('div');
         bar.className = 'xft-viewer-bar';
+        bar.title = '← → to browse';
         const info = document.createElement('span');
         info.textContent = (viewerIndex + 1) + '/' + viewerItems.length + ' · [#' + it.pos + '] ' + (it.author || '?');
         const prev = mkBtn('‹ Prev', () => openViewerAt(viewerIndex - 1));
@@ -6024,8 +6194,25 @@
         prev.disabled = viewerIndex === 0;
         next.disabled = viewerIndex === viewerItems.length - 1;
         const go = mkBtn('Go to comment', () => { jumpTo(it.postId); }); // viewer stays open — user request
+        // per-item actions (0.31): one-file download through the shared
+        // engine + dashboard, the original in a new tab, natural-size toggle
+        const full = gridItems.find((x) => x.url === it.url) || null; // job builder wants the record-backed item
+        const dlOne = mkBtn('Download', () => { if (!dlRun.running && full) dlBegin(buildDlJobs([full]).jobs, null); });
+        dlOne.disabled = !full || it.kind === 'album';
+        dlOne.title = 'Download this file';
+        const openOrig = mkBtn('Open original', () => { try { window.open(it.url, '_blank', 'noopener'); } catch (e) {} });
+        openOrig.title = 'Open the file in a new tab';
+        // the label names the CURRENT mode; aria-pressed carries the state
+        const fit = mkBtn('Fit', () => {
+          const on = v.classList.toggle('xft-vfit');
+          fit.textContent = on ? '1:1' : 'Fit';
+          fit.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
+        fit.setAttribute('aria-pressed', 'false');
+        fit.title = 'Switch between fit-to-stage and natural size';
+        fit.hidden = it.kind !== 'image'; // 1:1 has no meaning for an embed player
         const close = mkBtn('✕ Close', closeViewer);
-        bar.append(info, prev, next, go, close);
+        bar.append(info, prev, next, go, dlOne, openOrig, fit, close);
         v.append(bar, stage || mediaBox);
         if (viewerItems.length > 1) {
           const strip = document.createElement('div');
@@ -6036,6 +6223,7 @@
             const t = viewerItems[k];
             const th = document.createElement('div');
             th.className = 'xft-vthumb' + (k === viewerIndex ? ' xft-vthumb-active' : '');
+            if (k === viewerIndex) th.setAttribute('aria-current', 'true');
             th.appendChild(buildMediaEl(t.kind, t.url, true, '', t.poster || ''));
             const idx = k;
             th.addEventListener('click', () => openViewerAt(idx));
@@ -6206,6 +6394,36 @@
       // (collectMediaItems is pure CPU ~1-2ms at 1500 items; the mount +
       // replaceChildren + cell-build work is what the gate exists to defer)
       let countsQueued = false;
+      // clipboard write with a visible receipt: GM first (no permission
+      // prompt), the async Clipboard API second. The button shows the result
+      // for a moment, then returns to its label.
+      function copyToClipboard(text, btn) {
+        return () => {
+          const done = (ok) => {
+            const old = btn.textContent;
+            btn.textContent = ok ? 'Copied' : 'Copy failed';
+            btn.disabled = true;
+            setTimeout(() => { btn.textContent = old; btn.disabled = false; }, 1200);
+          };
+          try {
+            if (typeof GM_setClipboard === 'function') { GM_setClipboard(text, 'text'); done(true); return; }
+          } catch (e) { /* fall through to the Clipboard API */ }
+          try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(text).then(() => done(true), () => done(false));
+              return;
+            }
+          } catch (e) { /* fall through */ }
+          done(false);
+        };
+      }
+
+      // empty-state sentence per sub-tab ('No alls in this thread' leaked the id)
+      function emptyMediaText(sub) {
+        const w = SUB_TAB_WORDS[sub];
+        return w ? w.empty : 'Nothing found yet.';
+      }
+
       function scheduleCountsOnly() {
         if (countsQueued || !panelIsOpen() || panelTab !== 'media') return;
         countsQueued = true;
@@ -6213,8 +6431,7 @@
           countsQueued = false;
           if (!panelIsOpen() || panelTab !== 'media') return;
           const m = collectMediaItems(panelData());
-          updateSubTabCounts(m.mediaCounts);
-          updateCountOnly(m.items.length);
+          if (m.mediaCounts) updateSubTabCounts(m.mediaCounts, m.items.length); // null on the Links tab
         });
       }
 
@@ -6229,7 +6446,12 @@
         if (panelTab === 'media') {
           const m = collectMediaItems(pd);
           mediaCounts = m.mediaCounts;
-          updateSubTabCounts(mediaCounts);
+          // a retired or re-filtered item leaves the selection with its URL:
+          // the count label and the job list never carry a stale one
+          if (selectedUrls.size) {
+            const live = new Set(m.all.map((it) => it.url));
+            for (const u of Array.from(selectedUrls)) if (!live.has(u)) selectedUrls.delete(u);
+          }
           items = m.items;
           // the Album tab lists CHILDREN — no album tile renders here to
           // trigger expansion, so ask directly (ensureAlbum's inflight and
@@ -6239,6 +6461,7 @@
           }
           // album tiles open the host page in a tab, not the viewer — the
           // viewer walks media only; children are ordinary viewer items
+          updateSubTabCounts(mediaCounts, items.length); // count text needs the final item list
           viewerItems = items.filter((it) => it.kind !== 'album').map((it) => ({ kind: it.kind, url: it.url, postId: it.r.postId, pos: it.pos, author: it.r.author, page: (it.r.imgPages || {})[it.url] || '', album: it.album || '', thumb: it.thumb || '', poster: it.poster || '' }));
         } else {
           let lord = 0; // explicit raw-stream position: orderItems' tie-break stays total here too (no NaN→+0 reliance on sort stability)
@@ -6267,7 +6490,7 @@
           items.length,
           panelTab === 'media' ? 0 : items.length ? items[items.length - 1].r.postId : 0
         ]);
-        if (sig === lastPanelSignature) { updateCountOnly(items.length); return; }
+        if (sig === lastPanelSignature) { if (mediaCounts) updateSubTabCounts(mediaCounts, items.length); return; }
         lastPanelSignature = sig;
         // clearVRows stashed the pre-collapse position — prefer it over the
         // now-clamped live scrollTop. A VIEW switch (tab/sub-tab/group) instead
@@ -6299,9 +6522,11 @@
             }
           }
         }
-        panelCountEl.textContent = panelTab === 'links' && filtered.length !== items.length
-          ? filtered.length + '/' + items.length + ' items'
-          : items.length + ' items';
+        if (panelTab !== 'media') { // media count text is written by updateSubTabCounts (album wording)
+          panelCountEl.textContent = panelTab === 'links' && filtered.length !== items.length
+            ? filtered.length + '/' + items.length + ' items'
+            : items.length + ' items';
+        }
         // build the new body OFF to the side — the old content must stay
         // mounted while building: wiping first (`textContent=''`) collapses the
         // height to 0 for a frame, the browser clamps scrollTop, and the
@@ -6350,7 +6575,14 @@
               a.rel = 'noopener noreferrer';
               a.textContent = g.urls[i];
               a.title = g.urls[i];
-              c2.appendChild(a);
+              // per-row decoration (0.31): the site's favicon (nothing when it
+              // fails — the row reads fine without it) and a copy button
+              const fav = faviconFor(g.urls[i], 14); // null for an unparsable link
+              if (fav) fav.className = 'xft-lico';
+              const copy = mkBtn('Copy', () => {}, 'xft-btn xft-lcopy');
+              copy.addEventListener('click', copyToClipboard(g.urls[i], copy)); // the handler needs the button itself
+              if (fav) c2.appendChild(fav);
+              c2.append(a, copy);
               row.append(c1, c2);
               frag.appendChild(row);
             }
@@ -6358,7 +6590,7 @@
           if (!filtered.length && items.length) {
             const none = document.createElement('div');
             none.className = 'xft-empty';
-            none.textContent = 'No links match your search/filters.';
+            none.textContent = 'No links match your search or filters.';
             frag.appendChild(none);
           }
         }
@@ -6367,7 +6599,7 @@
           empty.className = 'xft-empty';
           empty.textContent = hub.fetchRunning
             ? 'Fetching…'
-            : (mediaCounts && mediaCounts.all > 0 ? 'No ' + panelSubTab + 's in this thread.' : 'Nothing found yet.');
+            : (mediaCounts && mediaCounts.all > 0 ? emptyMediaText(panelSubTab) : 'Nothing found yet.');
           frag.appendChild(empty);
         }
         panelBodyEl.replaceChildren(frag);
@@ -6418,36 +6650,60 @@
       function buildSettingsView() {
         const wrap = document.createElement('div');
         wrap.className = 'xft-settings';
-        const mkField = (labelText, value) => {
+        // one row = <label> span + input. `parent` lets the two groups share it.
+        const mkRow = (parent, labelText, input) => {
           const row = document.createElement('label');
           row.className = 'xft-set-row';
           const t = document.createElement('span');
           t.textContent = labelText;
+          row.append(t, input);
+          parent.appendChild(row);
+          return input;
+        };
+        const mkField = (parent, labelText, value) => {
           const inp = document.createElement('input');
           inp.type = 'text';
           inp.value = String(value);
-          row.append(t, inp);
-          wrap.appendChild(row);
-          return inp;
+          return mkRow(parent, labelText, inp);
         };
-        const inDelay = mkField('fetch delay (ms)', settings.delayMs);
-        const inChunk = mkField('render chunk', settings.chunkSize);
-        const inRows = mkField('panel row cap (Links)', settings.rowCap);
-        const inAuto = mkField('auto fetch on load (1/0)', settings.autoFetch ? 1 : 0);
-        const inAnim = mkField('force animations (1/0)', settings.forceAnimations ? 1 : 0);
-        const inBase = mkField('base path override (auto-detected when blank)', settings.basePath);
-        const inAlbumHosts = mkField('album hosts (/d/ links, comma-separated; blank = defaults, none = off)', (settings.albumHosts || []).join(', '));
-        const inGfileSalt = mkField('gofile salt (website-token override)', settings.gofileSalt);
+        // 1/0 flags are checkboxes in the form and STAY numbers in storage:
+        // saves from earlier versions hold 1 / 0, not booleans
+        const mkCheck = (parent, labelText, on) => {
+          const inp = document.createElement('input');
+          inp.type = 'checkbox';
+          inp.className = 'xft-set-check';
+          inp.checked = !!on;
+          return mkRow(parent, labelText, inp);
+        };
+        const general = document.createElement('div');
+        general.className = 'xft-set-group';
+        const advanced = document.createElement('details');
+        advanced.className = 'xft-set-adv';
+        const advSummary = document.createElement('summary');
+        advSummary.textContent = 'Advanced';
+        const advBody = document.createElement('div');
+        advBody.className = 'xft-set-group';
+        advanced.append(advSummary, advBody);
+
+        const inAuto = mkCheck(general, 'Auto fetch on load', settings.autoFetch);
+        const inAnim = mkCheck(general, 'Force animations', settings.forceAnimations);
+        const inDelay = mkField(general, 'Fetch delay (ms)', settings.delayMs);
+        const inChunk = mkField(general, 'Render chunk', settings.chunkSize);
+        const inRows = mkField(general, 'Panel row cap (Links)', settings.rowCap);
+        const inBase = mkField(advBody, 'Base path override (auto-detected when blank)', settings.basePath);
+        const inAlbumHosts = mkField(advBody, 'Album hosts (/d/ links, comma-separated; blank = defaults, none = off)', (settings.albumHosts || []).join(', '));
+        const inGfileSalt = mkField(advBody, 'Gofile salt (website-token override)', settings.gofileSalt);
+
         const save = mkBtn('Save', () => {
           const num = (v, def) => {
             const n = parseInt(v, 10);
             return isFinite(n) && n > 0 ? n : def;
           };
+          settings.autoFetch = inAuto.checked ? 1 : 0;
+          settings.forceAnimations = inAnim.checked ? 1 : 0;
           settings.delayMs = num(inDelay.value, DEFAULT_SETTINGS.delayMs);
           settings.chunkSize = num(inChunk.value, DEFAULT_SETTINGS.chunkSize);
           settings.rowCap = num(inRows.value, DEFAULT_SETTINGS.rowCap);
-          settings.autoFetch = parseInt(inAuto.value, 10) === 1 ? 1 : 0;
-          settings.forceAnimations = parseInt(inAnim.value, 10) === 1 ? 1 : 0;
           settings.basePath = inBase.value.trim().replace(/\/+$/, '');
           settings.albumHosts = inAlbumHosts.value.split(',').map((h) => h.trim().toLowerCase().replace(/^[*.]+/, '')).filter((h) => h.length >= 3 && /^[a-z0-9.*-]+$/.test(h));
           settings.gofileSalt = inGfileSalt.value.trim().slice(0, 64);
@@ -6456,7 +6712,22 @@
           wrap.hidden = true;
           setTab(panelTab);
         });
-        wrap.appendChild(save);
+        // Reset only fills the form with the defaults — nothing is stored
+        // until Save, so it needs no confirmation dialog
+        const reset = mkBtn('Reset to defaults', () => {
+          inAuto.checked = !!DEFAULT_SETTINGS.autoFetch;
+          inAnim.checked = !!DEFAULT_SETTINGS.forceAnimations;
+          inDelay.value = String(DEFAULT_SETTINGS.delayMs);
+          inChunk.value = String(DEFAULT_SETTINGS.chunkSize);
+          inRows.value = String(DEFAULT_SETTINGS.rowCap);
+          inBase.value = DEFAULT_SETTINGS.basePath;
+          inAlbumHosts.value = (DEFAULT_SETTINGS.albumHosts || []).join(', ');
+          inGfileSalt.value = DEFAULT_SETTINGS.gofileSalt;
+        });
+        const foot = document.createElement('div');
+        foot.className = 'xft-set-foot';
+        foot.append(save, reset);
+        wrap.append(general, advanced, foot);
         wrap.hidden = true;
         return wrap;
       }
@@ -6479,14 +6750,14 @@
         const recs = orderedRecords();
         let chars = 0;
         for (const r of recs) chars += String(r.bodyHtml || '').length;
-        const m = settings.aiModel || 'no model';
+        const m = settings.aiModel || 'No model selected';
         const numCtx = aiNumCtx(settings.aiCtxTokens, aiChat.ctxLens[settings.aiModel]);
         const sent = Math.min(chars, aiTranscriptBudget(numCtx));
         const st = aiContextStats(sent, numCtx);
         const usage = st ? ' · ~' + st.pct + '% of ' + st.ctx + ' ctx' : '';
         return recs.length
-          ? 'context: ' + recs.length + ' posts · sending ~' + (Math.round(sent / 100) / 10) + 'k of ~' + (Math.round(chars / 100) / 10) + 'k chars' + usage + ' · ' + m
-          : 'no posts cached yet · ' + m;
+          ? 'Context: ' + recs.length + ' posts · sending ~' + (Math.round(sent / 100) / 10) + 'k of ~' + (Math.round(chars / 100) / 10) + 'k chars' + usage + ' · ' + m
+          : 'No posts cached yet · ' + m;
       }
       // one request shape for chat + model list; GM XHR (CORS-free — required
       // for api.openai.com and cross-origin Ollama) with a fetch fallback.
@@ -6979,10 +7250,6 @@
         return !!(panel && panel.classList.contains('xft-open'));
       }
 
-      function updateCountOnly(n) {
-        if (panelCountEl) panelCountEl.textContent = n + ' items';
-      }
-
       // scrollbar drags / wheel / keyboard scrolling are all USER activity —
       // any scroll event not stamped as one of our own writes updates the
       // timestamp (holds removal rerenders while the user is mid-scroll).
@@ -6990,6 +7257,8 @@
       function installScrollWatch() {
         panelBodyEl.addEventListener('scroll', () => {
           if (performance.now() - programmaticScrollAt > 40) lastUserScrollAt = performance.now();
+          // 400px rule (0.31): at the top of a list 'go to top' is a dead button
+          if (panelJumpTop) panelJumpTop.hidden = panelBodyEl.scrollTop < 400;
           queueRenderSlice();
         }, { passive: true });
         // wheel/touch input is UNAMBIGUOUSLY the user: rebuilds restore scroll
@@ -7181,6 +7450,8 @@
           hqTriedRetry.clear();
           thumbNeg.clear(); // session thumb-fetch negatives ride with the rest of the failure state; the BYTES survive
           clearStalls();
+          clearSelection(); // Refresh == mini-reload for view state too
+          paintSelection();
           clearVRows();
           ensure(true);
         });
@@ -7217,10 +7488,13 @@
           ordSel.appendChild(op);
         }
         ordSel.value = settings.mediaOrder;
+        panelOrdSel = ordSel;
         ordSel.addEventListener('change', () => {
           saveViewScroll();
           settings.mediaOrder = ordSel.value;
           saveSettings();
+          clearSelection(); // a re-ordered list redefines every Shift+click range
+          paintSelection();
           clearVRows(); // resets lastPanelSignature — the re-render fires even on identical data
           renderPanelBody();
         });
@@ -7265,7 +7539,29 @@
         updateDlBtn();
         const subR = document.createElement('div');
         subR.className = 'xft-subr';
-        subR.append(groupSel, dlBtn);
+        // tile selection menu: All / None over the current list (Ctrl+click
+        // and Shift+click on tiles do the rest). Media tab only.
+        selWrapEl = document.createElement('div');
+        selWrapEl.className = 'xft-filter xft-selwrap';
+        let selPop = null;
+        const selClose = () => { if (selPop) { selPop.remove(); selPop = null; } };
+        const selBtn = mkBtn('Select ▾', () => {
+          if (selPop) { selClose(); return; }
+          selPop = document.createElement('div');
+          selPop.className = 'xft-fpop';
+          const selHead = document.createElement('div');
+          selHead.className = 'xft-fpop-head';
+          selHead.append(
+            mkBtn('All', () => { for (const x of viewerItems) selectedUrls.add(x.url); selClose(); paintSelection(); }),
+            mkBtn('None', () => { clearSelection(); selClose(); paintSelection(); })
+          );
+          selPop.appendChild(selHead);
+          selWrapEl.appendChild(selPop);
+        });
+        document.addEventListener('click', (e) => { if (selPop && !selWrapEl.contains(e.target)) selClose(); });
+        selWrapEl.appendChild(selBtn);
+        selWrapEl.hidden = true;
+        subR.append(groupSel, selWrapEl, dlBtn);
         subtabsEl.append(subTabBtns.all, subTabBtns.image, subTabBtns.video, subTabBtns.album, subR);
 
         // bulk download dashboard: header (name / speed / ETA / stop),
@@ -7310,6 +7606,8 @@
         const jumpTop = mkBtn('⤒', () => jumpScroll(true), 'xft-btn xft-jumpbtn');
         const jumpBottom = mkBtn('⤓', () => jumpScroll(false), 'xft-btn xft-jumpbtn');
         jumpTop.title = 'Go to top';
+        panelJumpTop = jumpTop;
+        jumpTop.hidden = true;
         jumpBottom.title = 'Go to bottom';
         jumps.append(jumpTop, jumpBottom);
         panelJumpsEl = jumps;
@@ -7336,7 +7634,7 @@
         sortBtn.type = 'button';
         sortBtn.id = 'xft-sort-btn';
         sortBtn.className = 'button button--link';
-        sortBtn.textContent = '⚡ Sort by reactions';
+        sortBtn.textContent = '⚡ Sort by Reactions';
         sortBtn.addEventListener('click', () => sorter.toggle());
         host.append(sortBtn);
       }
@@ -7455,7 +7753,7 @@
           '.xft-dl-run{background:hsl(var(--xft-ring)/.18)!important;border-color:hsl(var(--xft-ring))!important}',
           '.xft-jumps{position:absolute;right:10px;bottom:14px;display:flex;flex-direction:column;gap:6px;z-index:5}',
           '.xft-jumps[hidden]{display:none}',
-          '.xft-jumpbtn{width:30px;height:30px;padding:0;font-size:14px;line-height:1;border-radius:8px;box-shadow:0 2px 8px hsl(240 10% 3.9%/.25)}',
+          '.xft-jumpbtn{width:32px;height:32px;padding:0;font-size:15px;line-height:1;border-radius:8px;box-shadow:0 2px 8px hsl(240 10% 3.9%/.25)}',
           // group headers: label + hairline filler; the fixed heights (30/24)
           // are the virtual grid's headH/subH inputs — keep CSS and
           // layoutMetrics in sync if these change
@@ -7463,9 +7761,19 @@
           '.xft-ghead.xft-gjump{cursor:pointer}',
           '.xft-glabel{font-size:12px;font-weight:600;color:hsl(var(--xft-fg));white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:70%}',
           '.xft-gline{flex:1 1 auto;border-top:1px solid hsl(var(--xft-border))}',
+          // video-tile hover (0.31): show the whole poster instead of its
+          // centre crop — CSS only, zero network
+          '.xft-cell:hover .xft-vtile img{object-fit:contain}',
+          '.xft-vfit .xft-vslot img{max-width:none;max-height:none;width:auto;height:auto}',
+          '.xft-vfit .xft-vslot{overflow:auto}',
+          '.xft-galbum .xft-glabel{max-width:none;color:hsl(var(--xft-fg));text-decoration:none}',
+          '.xft-galbum .xft-glabel:hover{text-decoration:underline}',
+          '.xft-gicon{flex:none;width:16px;height:16px;border-radius:3px;overflow:hidden;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:hsl(var(--xft-primary-fg));background:hsl(var(--xft-primary))}',
+          '.xft-gicon img{width:16px;height:16px;object-fit:contain;display:block}',
+          '.xft-gcount{flex:none;font-size:10px;font-weight:600;color:hsl(var(--xft-accent-fg));background:hsl(var(--xft-accent));border-radius:9999px;padding:1px 7px}',
           // per-album ⬇: compact ghost icon button at the header's right
           // end — matches the sub-tab control heights, not a fat square
-          '.xft-ghead .xft-dlhead{flex:none;width:24px;height:20px;padding:0;margin-left:0;font-size:11px;line-height:1;border-radius:5px;background:transparent;border-color:hsl(var(--xft-border));color:hsl(var(--xft-muted-fg))}',
+          '.xft-ghead .xft-dlhead{flex:none;height:20px;padding:0 8px;margin-left:0;font-size:11px;line-height:1;border-radius:5px;background:transparent;border-color:hsl(var(--xft-border));color:hsl(var(--xft-muted-fg));white-space:nowrap}',
           '.xft-ghead .xft-dlhead:hover{background:hsl(var(--xft-accent));border-color:hsl(var(--xft-accent));color:hsl(var(--xft-accent-fg))}',
           '.xft-gsub{height:24px;padding-left:14px}',
           '.xft-gsub .xft-glabel{font-weight:500;font-size:11px;color:hsl(var(--xft-muted-fg))}',
@@ -7498,9 +7806,16 @@
           // video thumbs: no fetch — a muted gradient tile with the ▶ badge
           '.xft-cell .xft-vtile{width:100%;height:100%;background:linear-gradient(160deg,hsl(var(--xft-muted)),hsl(var(--xft-muted-fg)/.14));display:flex;align-items:center;justify-content:center;position:relative}',
           // the video ▶ marker is the .xft-cell-badge chip — do not add a second one here
-          '.xft-cell-label{position:absolute;left:0;right:0;bottom:0;background:linear-gradient(transparent,hsl(240 10% 3.9%/.82));color:hsl(0 0% 98%);font-size:10px;padding:12px 5px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}',
+          // caption on a SOLID dark strip (0.31): the old transparent-to-dark gradient left the text over bright image areas below 4.5:1
+          '.xft-cell-label{position:absolute;left:0;right:0;bottom:0;background:hsl(240 10% 3.9%/.86);color:hsl(0 0% 98%);font-size:10px;padding:2px 5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}',
           // shadcn Badge (secondary) for the ▶ marker
-          '.xft-cell-badge{position:absolute;top:4px;right:4px;background:hsl(240 10% 3.9%/.72);color:hsl(0 0% 98%);border-radius:9999px;font-size:10px;font-weight:500;padding:1px 7px;pointer-events:none}',
+          // the ▶ play chip is centred (0.31): the top-right corner belongs to
+          // the selection checkbox
+          '.xft-cell-badge{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:32px;height:32px;display:flex;align-items:center;justify-content:center;background:hsl(240 10% 3.9%/.72);color:hsl(0 0% 98%);border-radius:9999px;font-size:14px;pointer-events:none}',
+          '.xft-cell-badge.xft-badge-album{top:4px;left:4px;transform:none;width:auto;height:auto;display:block;padding:1px 7px;font-size:10px;font-weight:500}',
+          '.xft-selbox{position:absolute;top:4px;right:4px;z-index:2;width:16px;height:16px;margin:0;cursor:pointer;opacity:0;transition:opacity .12s}',
+          '.xft-cell:hover .xft-selbox,.xft-cell.xft-sel .xft-selbox{opacity:1}',
+          '.xft-cell.xft-sel{box-shadow:inset 0 0 0 2px hsl(var(--xft-primary)),0 0 0 2px hsl(var(--xft-primary))}',
           '.xft-badge-album{top:4px;left:4px;right:auto;background:hsl(var(--xft-ring)/.55)}',
           '.xft-album-tile{flex-direction:column;gap:2px}',
           '.xft-album-count{font-size:11px;font-weight:600;color:hsl(var(--xft-muted-fg));background:hsl(var(--xft-muted));border-radius:9999px;padding:2px 10px}',
@@ -7519,7 +7834,10 @@
           '.xft-lrow-first{padding-top:6px}',
           '.xft-lcell-label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;color:hsl(var(--xft-fg));font-weight:500;background:none}',
           '.xft-lcell-label:hover,.xft-lcell-label:focus-visible{text-decoration:underline;text-underline-offset:2px;color:hsl(var(--xft-primary))}',
-          '.xft-lcell-link{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}',
+          '.xft-lcell-link{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;display:flex;align-items:center;gap:6px}',
+          '.xft-lcell-link a{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}',
+          '.xft-lico{flex:none;width:14px;height:14px;object-fit:contain}',
+          '.xft-lcopy{flex:none;height:20px;padding:0 7px;font-size:10px;line-height:1}',
           '.xft-lcell-link a{color:hsl(var(--xft-muted-fg));text-decoration:none}',
           '.xft-lcell-link a:hover{color:hsl(var(--xft-fg));text-decoration:underline;text-underline-offset:2px}',
           '.xft-empty{padding:12px 0;color:hsl(var(--xft-muted-fg))}',
@@ -7535,7 +7853,8 @@
           '.xft-note[hidden]{display:none}',
           '.xft-settings{padding:8px;border-bottom:1px solid hsl(var(--xft-border))}',
           '.xft-settings[hidden]{display:none}',
-          '.xft-set-row{display:flex;align-items:center;gap:8px;margin:4px 0;font-size:11px;color:hsl(var(--xft-fg))}',
+          // two-column grid (0.31): the old fixed 150px label column wrapped most labels at narrow panel widths
+          '.xft-set-row{display:grid;grid-template-columns:minmax(120px,42%) minmax(0,1fr);align-items:center;gap:8px;margin:4px 0;font-size:11px;color:hsl(var(--xft-fg))}',
           // ---- AI chat tab ----
           '.xft-ai{display:flex;flex-direction:column;gap:8px;height:100%}',
           '.xft-ai-cfg{display:flex;flex-direction:column;gap:2px;padding:8px;border:1px solid hsl(var(--xft-border));border-radius:var(--xft-radius);background:hsl(var(--xft-muted))}',
@@ -7568,17 +7887,25 @@
           '.xft-ai-bar{display:flex;gap:6px;align-items:flex-end}',
           '.xft-ai-input{flex:1;min-width:0;resize:vertical;font:inherit;font-size:12px;line-height:1.4;padding:6px 8px;color:hsl(var(--xft-fg));background:hsl(var(--xft-bg));border:1px solid hsl(var(--xft-input));border-radius:calc(var(--xft-radius) - 2px)}',
           '.xft-ai-input:focus-visible{outline:2px solid transparent;border-color:hsl(var(--xft-ring));box-shadow:0 0 0 2px hsl(var(--xft-ring)/.25)}',
-          '.xft-set-row span{flex:0 0 150px;color:hsl(var(--xft-muted-fg))}',
-          '.xft-set-row input{flex:1;height:24px;border:1px solid hsl(var(--xft-input));border-radius:calc(var(--xft-radius) - 4px);padding:0 6px;font-size:11px;background:transparent;color:hsl(var(--xft-fg))}',
+          '.xft-set-row span{color:hsl(var(--xft-muted-fg));overflow-wrap:anywhere}',
+          '.xft-set-row input{width:100%;min-width:0;height:24px;box-sizing:border-box;border:1px solid hsl(var(--xft-input));border-radius:calc(var(--xft-radius) - 4px);padding:0 6px;font-size:11px;background:transparent;color:hsl(var(--xft-fg))}',
+          '.xft-set-row input.xft-set-check{width:16px;height:16px;justify-self:start;margin:0;padding:0}',
+          '.xft-set-adv{margin-top:6px}',
+          '.xft-set-adv>summary{cursor:pointer;font-size:11px;color:hsl(var(--xft-muted-fg));padding:4px 0;user-select:none}',
+          '.xft-set-foot{display:flex;gap:8px;margin-top:8px}',
           '.xft-set-row input:focus-visible{outline:2px solid transparent;border-color:hsl(var(--xft-ring));box-shadow:0 0 0 2px hsl(var(--xft-ring)/.25)}',
           // ---- viewer (always dark media surface, independent of theme) ----
-          '#xft-viewer{position:fixed;inset:0;background:hsl(240 10% 3.9%/.94);z-index:10000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px}',
+          // three stacked rows pinned from the TOP (0.31): a centred stack moved
+          // the bar and filmstrip by a few px whenever the bar's text wrapped
+          // differently between items. inset:0 stops at the body scrollbar, so
+          // the width is 100vw to cover the whole viewport.
+          '#xft-viewer{position:fixed;inset:0 auto auto 0;width:100vw;min-height:100vh;background:hsl(240 10% 3.9%/.94);z-index:10000;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:12px;padding:8px 0;box-sizing:border-box}',
           '#xft-viewer iframe{width:min(92vw,1120px);aspect-ratio:16/9;max-height:80vh;border:0;border-radius:calc(var(--xft-radius) - 2px);background:#000}',
           // every viewer media sits in ONE fixed-size slot: no size popping
           // between items; shimmer until loaded
-          '.xft-vslot{position:relative;height:80vh;width:min(92vw,1120px);display:flex;align-items:center;justify-content:center;background:#000;border-radius:calc(var(--xft-radius) - 2px);overflow:hidden}',
+          '.xft-vslot{position:relative;height:min(80vh,calc(100vh - 160px));width:min(92vw,1120px);display:flex;align-items:center;justify-content:center;background:#000;border-radius:calc(var(--xft-radius) - 2px);overflow:hidden}',
           // fixed-height media stage: paging must not move bar/filmstrip
-          '.xft-vstage{height:80vh;width:min(92vw,1120px);display:flex;align-items:center;justify-content:center}',
+          '.xft-vstage{height:min(80vh,calc(100vh - 160px));width:min(92vw,1120px);display:flex;align-items:center;justify-content:center}',
           // image slot: narrow placeholder box while loading; JS sets the
           // exact aspect width on load (markMediaLoaded / openViewerAt)
           '.xft-vslot.xft-vimg{width:min(45vh,420px)}',
@@ -7612,7 +7939,7 @@
           '.xft-embed-host{position:relative;display:flex;align-items:center;justify-content:center;width:min(92vw,1120px);aspect-ratio:16/9;max-height:80vh;border-radius:calc(var(--xft-radius) - 2px);background:#000;overflow:hidden}',
           '#xft-viewer .xft-embed-host video{width:100%;height:100%;object-fit:contain;display:block;background:#000}',
           '#xft-viewer .xft-embed-host iframe{width:100%;height:100%;border:0;background:#000}',
-          '.xft-viewer-bar{display:flex;gap:8px;align-items:center;color:hsl(0 0% 98%);font-size:12px}',
+          '.xft-viewer-bar{display:flex;gap:8px;align-items:center;color:hsl(0 0% 98%);font-size:12px;height:28px;flex:none;white-space:nowrap;max-width:98vw;overflow-x:auto;overflow-y:hidden;scrollbar-width:none}',
           '#xft-viewer .xft-btn{background:hsl(240 5% 20%/.85);color:hsl(0 0% 98%);border-color:hsl(240 5% 32%)}',
           '#xft-viewer .xft-btn:hover{background:hsl(240 5% 28%);color:hsl(0 0% 98%)}',
           '#xft-viewer .xft-btn:disabled{opacity:.4}',
@@ -7620,7 +7947,8 @@
           '.xft-vthumb{flex:0 0 72px;width:72px;height:72px;border:2px solid transparent;border-radius:calc(var(--xft-radius) - 4px);overflow:hidden;cursor:pointer;background:hsl(240 5% 12%);position:relative;padding:0}',
           '.xft-vthumb img,.xft-vthumb video{width:100%;height:100%;object-fit:cover;display:block;opacity:.7;transition:opacity .15s}',
           '.xft-vthumb:hover img,.xft-vthumb:hover video{opacity:1}',
-          '.xft-vthumb-active{border-color:hsl(0 0% 98%)}',
+          // the open item's thumb: a 2px outline that survives the .7->1 opacity step
+          '.xft-vthumb-active{border-color:hsl(0 0% 98%);outline:2px solid hsl(28 92% 55%);outline-offset:1px}',
           '.xft-vthumb-active img,.xft-vthumb-active video{opacity:1}',
           '.xft-vtile img{width:100%;height:100%;object-fit:cover;display:block}',
           // ---- sorted clones / misc (host-page surface) ----

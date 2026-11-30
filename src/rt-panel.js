@@ -11,10 +11,6 @@
       return !!(panel && panel.classList.contains('xft-open'));
     }
 
-    function updateCountOnly(n) {
-      if (panelCountEl) panelCountEl.textContent = n + ' items';
-    }
-
     // scrollbar drags / wheel / keyboard scrolling are all USER activity —
     // any scroll event not stamped as one of our own writes updates the
     // timestamp (holds removal rerenders while the user is mid-scroll).
@@ -22,6 +18,8 @@
     function installScrollWatch() {
       panelBodyEl.addEventListener('scroll', () => {
         if (performance.now() - programmaticScrollAt > 40) lastUserScrollAt = performance.now();
+        // 400px rule (0.31): at the top of a list 'go to top' is a dead button
+        if (panelJumpTop) panelJumpTop.hidden = panelBodyEl.scrollTop < 400;
         queueRenderSlice();
       }, { passive: true });
       // wheel/touch input is UNAMBIGUOUSLY the user: rebuilds restore scroll
@@ -213,6 +211,8 @@
         hqTriedRetry.clear();
         thumbNeg.clear(); // session thumb-fetch negatives ride with the rest of the failure state; the BYTES survive
         clearStalls();
+        clearSelection(); // Refresh == mini-reload for view state too
+        paintSelection();
         clearVRows();
         ensure(true);
       });
@@ -249,10 +249,13 @@
         ordSel.appendChild(op);
       }
       ordSel.value = settings.mediaOrder;
+      panelOrdSel = ordSel;
       ordSel.addEventListener('change', () => {
         saveViewScroll();
         settings.mediaOrder = ordSel.value;
         saveSettings();
+        clearSelection(); // a re-ordered list redefines every Shift+click range
+        paintSelection();
         clearVRows(); // resets lastPanelSignature — the re-render fires even on identical data
         renderPanelBody();
       });
@@ -297,7 +300,29 @@
       updateDlBtn();
       const subR = document.createElement('div');
       subR.className = 'xft-subr';
-      subR.append(groupSel, dlBtn);
+      // tile selection menu: All / None over the current list (Ctrl+click
+      // and Shift+click on tiles do the rest). Media tab only.
+      selWrapEl = document.createElement('div');
+      selWrapEl.className = 'xft-filter xft-selwrap';
+      let selPop = null;
+      const selClose = () => { if (selPop) { selPop.remove(); selPop = null; } };
+      const selBtn = mkBtn('Select ▾', () => {
+        if (selPop) { selClose(); return; }
+        selPop = document.createElement('div');
+        selPop.className = 'xft-fpop';
+        const selHead = document.createElement('div');
+        selHead.className = 'xft-fpop-head';
+        selHead.append(
+          mkBtn('All', () => { for (const x of viewerItems) selectedUrls.add(x.url); selClose(); paintSelection(); }),
+          mkBtn('None', () => { clearSelection(); selClose(); paintSelection(); })
+        );
+        selPop.appendChild(selHead);
+        selWrapEl.appendChild(selPop);
+      });
+      document.addEventListener('click', (e) => { if (selPop && !selWrapEl.contains(e.target)) selClose(); });
+      selWrapEl.appendChild(selBtn);
+      selWrapEl.hidden = true;
+      subR.append(groupSel, selWrapEl, dlBtn);
       subtabsEl.append(subTabBtns.all, subTabBtns.image, subTabBtns.video, subTabBtns.album, subR);
 
       // bulk download dashboard: header (name / speed / ETA / stop),
@@ -342,6 +367,8 @@
       const jumpTop = mkBtn('⤒', () => jumpScroll(true), 'xft-btn xft-jumpbtn');
       const jumpBottom = mkBtn('⤓', () => jumpScroll(false), 'xft-btn xft-jumpbtn');
       jumpTop.title = 'Go to top';
+      panelJumpTop = jumpTop;
+      jumpTop.hidden = true;
       jumpBottom.title = 'Go to bottom';
       jumps.append(jumpTop, jumpBottom);
       panelJumpsEl = jumps;

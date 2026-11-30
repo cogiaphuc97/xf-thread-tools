@@ -1,29 +1,32 @@
 // rt-chrome: Panel chrome updates: progress text, render scheduling, tab/subtab switching + counts, viewer open/close, jumpTo.
 // Order-preserving slice of main()'s body — shares main() scope; no imports.
     function updateProgressText() {
-      const t = hub.progress.total ? (hub.progress.done + '/' + hub.progress.total) : '–';
+      const t = hub.progress.total ? (hub.progress.done + '/' + hub.progress.total) : '';
       const busy = !!hub.fetchRunning;
       if (progressEl) {
-        if (busy) progressEl.innerHTML = '<span class="xft-spinner" aria-hidden="true"></span>' + t;
-        else progressEl.textContent = t;
+        // the bare '3/3' pair said nothing about WHAT was counted
+        if (busy) progressEl.innerHTML = '<span class="xft-spinner" aria-hidden="true"></span>' + (t ? 'Page ' + t + '…' : '');
+        else progressEl.textContent = t ? 'Pages ' + t : '–';
       }
       // while a fetch is in flight Refresh locks (no re-Refresh mid-run).
-      // Stop is the inverse (0.21 user ask: disable what cannot act): Stop
-      // ONLY works mid-fetch — abortRef halts the page walk into a partial
-      // — so it enables while busy and disables when idle. Resume (0.26.2
-      // user ask): ENABLED only when a partial state exists (stopped run,
-      // cached-partial revisit, or an unfetched remainder with autoFetch
-      // off — exactly the states the partial note describes); DISABLED
-      // while busy or when the thread is complete; hidden only when there
-      // is no data at all.
-      if (panelCancelBtn) panelCancelBtn.disabled = !busy;
+      // Stop ONLY works mid-fetch — abortRef halts the page walk into a
+      // partial. Resume (0.26.2 user ask) only works on a partial state
+      // (stopped run, cached-partial revisit, or an unfetched remainder
+      // with autoFetch off — exactly the states the partial note
+      // describes). Since 0.31 a button that cannot act is HIDDEN, not
+      // disabled-and-greyed: an idle header shows Refresh / gear / close.
+      if (panelCancelBtn) {
+        panelCancelBtn.disabled = !busy;
+        panelCancelBtn.hidden = !busy;
+      }
       if (panelRefreshBtn) panelRefreshBtn.disabled = busy;
       if (panelResumeBtn) {
-        panelResumeBtn.hidden = hub.records.size === 0;
-        panelResumeBtn.disabled = busy || hub.meta.complete;
+        const partial = hub.records.size > 0 && !hub.meta.complete;
+        panelResumeBtn.hidden = busy || !partial;
+        panelResumeBtn.disabled = !partial;
       }
       // NOT disabled while pending: the second click cancels + sorts partial
-      if (sorterPending) setSortBtn('⚡ ' + t + '…', false);
+      if (sorterPending) setSortBtn(t ? '⚡ ' + t + '…' : '⚡ Sorting…', false);
     }
 
     function schedulePanelRender() {
@@ -44,6 +47,8 @@
       if (tabLinksBtn) tabLinksBtn.classList.toggle('xft-tab-active', t === 'links');
       if (tabAiBtn) tabAiBtn.classList.toggle('xft-tab-active', t === 'ai');
       if (subtabsEl) subtabsEl.hidden = t !== 'media';
+      if (selWrapEl) selWrapEl.hidden = t !== 'media';
+      if (panelOrdSel) panelOrdSel.hidden = t === 'ai'; // sorting orders nothing on the AI tab
       if (panelJumpsEl) panelJumpsEl.hidden = t === 'ai'; // AI chat keeps its own scroll
       if (linksBarEl) linksBarEl.hidden = t !== 'links';
       renderPanelBody();
@@ -52,6 +57,8 @@
     function setSubTab(t) {
       saveViewScroll();
       panelSubTab = t;
+      clearSelection(); // a different list: the old selection no longer maps to it
+      paintSelection();
       clearVRows(); // different kind filter -> different item list
       for (const k of ['all', 'image', 'video', 'album']) {
         if (subTabBtns[k]) subTabBtns[k].classList.toggle('xft-tab-active', k === t);
@@ -62,16 +69,42 @@
       renderPanelBody();
     }
 
-    function updateSubTabCounts(c) {
-      if (subTabBtns.all) subTabBtns.all.textContent = 'All ' + c.all;
-      if (subTabBtns.image) subTabBtns.image.textContent = 'Image ' + c.image;
-      if (subTabBtns.video) subTabBtns.video.textContent = 'Video ' + c.video;
+    // ONE table for every sentence that names a sub-tab ('the all list',
+    // 'No alls in this thread' both leaked the raw id)
+    const SUB_TAB_WORDS = {
+      all: { label: 'All', empty: 'No media in this thread.' },
+      image: { label: 'Image', empty: 'No images in this thread.' },
+      video: { label: 'Video', empty: 'No videos in this thread.' },
+      album: { label: 'Album', empty: 'No album items in this thread.' }
+    };
+    function subTabLabel(t) {
+      return (SUB_TAB_WORDS[t] || {}).label || String(t || '');
+    }
+
+    function updateSubTabCounts(c, itemCount) {
+      // the ACTIVE sub-tab badge and the row count come from ONE number
+      // (0.31): 'All 33' next to '30 items' read as a bug. itemCount =
+      // tiles the active sub-tab renders; c.* = per-kind tallies for the
+      // other badges and the download gate.
+      const badge = (k, n) => {
+        if (!subTabBtns[k]) return;
+        subTabBtns[k].textContent = subTabLabel(k) + ' ' + n;
+      };
+      const exact = itemCount !== undefined ? itemCount : null;
+      badge('all', panelSubTab === 'all' && exact !== null ? exact : c.all);
+      badge('image', panelSubTab === 'image' && exact !== null ? exact : c.image);
+      badge('video', panelSubTab === 'video' && exact !== null ? exact : c.video);
       if (subTabBtns.album) subTabBtns.album.textContent = 'Album ' + (c.albums || 0); // badge = album count, not child items (0.26.3)
+      if (panelCountEl && exact !== null) {
+        panelCountEl.textContent = panelSubTab === 'album'
+          ? c.album + ' items in ' + (c.albums || 0) + ((c.albums || 0) === 1 ? ' album' : ' albums')
+          : exact + ' items';
+      }
       // Download affordance re-evaluates with the counts (0.21): an empty
       // active list means nothing to zip. Mid-run the button IS the stop
       // control, so it stays enabled while running.
       dlLastCounts = c || { all: 0, image: 0, video: 0, album: 0 };
-      if (dlBtnEl && !dlRun.running) dlBtnEl.disabled = !(dlLastCounts[panelSubTab] > 0);
+      updateDlBtn();
     }
 
     // fullscreen media viewer: prev/next, thumbnail filmstrip below the
@@ -116,6 +149,7 @@
       }
       const bar = document.createElement('div');
       bar.className = 'xft-viewer-bar';
+      bar.title = '← → to browse';
       const info = document.createElement('span');
       info.textContent = (viewerIndex + 1) + '/' + viewerItems.length + ' · [#' + it.pos + '] ' + (it.author || '?');
       const prev = mkBtn('‹ Prev', () => openViewerAt(viewerIndex - 1));
@@ -123,8 +157,25 @@
       prev.disabled = viewerIndex === 0;
       next.disabled = viewerIndex === viewerItems.length - 1;
       const go = mkBtn('Go to comment', () => { jumpTo(it.postId); }); // viewer stays open — user request
+      // per-item actions (0.31): one-file download through the shared
+      // engine + dashboard, the original in a new tab, natural-size toggle
+      const full = gridItems.find((x) => x.url === it.url) || null; // job builder wants the record-backed item
+      const dlOne = mkBtn('Download', () => { if (!dlRun.running && full) dlBegin(buildDlJobs([full]).jobs, null); });
+      dlOne.disabled = !full || it.kind === 'album';
+      dlOne.title = 'Download this file';
+      const openOrig = mkBtn('Open original', () => { try { window.open(it.url, '_blank', 'noopener'); } catch (e) {} });
+      openOrig.title = 'Open the file in a new tab';
+      // the label names the CURRENT mode; aria-pressed carries the state
+      const fit = mkBtn('Fit', () => {
+        const on = v.classList.toggle('xft-vfit');
+        fit.textContent = on ? '1:1' : 'Fit';
+        fit.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+      fit.setAttribute('aria-pressed', 'false');
+      fit.title = 'Switch between fit-to-stage and natural size';
+      fit.hidden = it.kind !== 'image'; // 1:1 has no meaning for an embed player
       const close = mkBtn('✕ Close', closeViewer);
-      bar.append(info, prev, next, go, close);
+      bar.append(info, prev, next, go, dlOne, openOrig, fit, close);
       v.append(bar, stage || mediaBox);
       if (viewerItems.length > 1) {
         const strip = document.createElement('div');
@@ -135,6 +186,7 @@
           const t = viewerItems[k];
           const th = document.createElement('div');
           th.className = 'xft-vthumb' + (k === viewerIndex ? ' xft-vthumb-active' : '');
+          if (k === viewerIndex) th.setAttribute('aria-current', 'true');
           th.appendChild(buildMediaEl(t.kind, t.url, true, '', t.poster || ''));
           const idx = k;
           th.addEventListener('click', () => openViewerAt(idx));

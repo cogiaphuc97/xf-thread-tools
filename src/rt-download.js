@@ -73,14 +73,15 @@
     }
     function updateDlBtn() {
       if (!dlBtnEl) return;
-      dlBtnEl.textContent = dlRun.running ? 'Stop' : 'Download';
+      const selN = selectedUrls.size;
+      dlBtnEl.textContent = dlRun.running ? 'Stop' : (selN ? 'Download (' + selN + ')' : 'Download');
       dlBtnEl.classList.toggle('xft-dl-run', !!dlRun.running);
-      // disabled when the active sub-tab has nothing to download; enabled
-      // while running (second click = stop)
-      dlBtnEl.disabled = !dlRun.running && !(dlLastCounts[panelSubTab] > 0);
+      // disabled when there is neither a selection nor an active-list item
+      // to download; enabled while running (second click = stop)
+      dlBtnEl.disabled = !dlRun.running && selN === 0 && !(dlLastCounts[panelSubTab] > 0);
       dlBtnEl.title = dlRun.running
         ? 'Stop the bulk download'
-        : 'Download the ' + panelSubTab + ' list as a zip named after the thread. '
+        : 'Download the ' + subTabLabel(panelSubTab) + ' list as a zip named after the thread. '
           + 'Mixed lists get Pics/ + Videos/ folders; single-type lists skip the folder '
           + 'and say (Images) or (Videos) in the zip name. Player embeds are resolved '
           + 'to their direct stream and included. Very large lists split into ~1 GB '
@@ -888,18 +889,26 @@
       }
       const pd = panelData();
       const col = collectMediaItems(pd);
+      // a non-empty selection narrows the job list (list order kept, stale
+      // URLs drop out by construction); an empty selection downloads the
+      // whole active list exactly as before
+      const pick = (list) => selectedUrls.size
+        ? col.all.filter((it) => selectedUrls.has(it.url) && it.kind !== 'album')
+        : list;
       if (panelSubTab === 'album') {
         // Album-tab main download (user spec 0.21): ONE archive with a
         // folder per album, Pics/ + Videos/ inside each — never the flat
         // thread plan the All/Image/Video tabs use
-        const items = col.all.filter((it) => it.album && it.kind !== 'album');
+        const items = pick(col.all.filter((it) => it.album && it.kind !== 'album'));
+        if (!items.length) return; // a selection made elsewhere can leave nothing on this tab
         dlBegin(buildDlJobs(items).jobs, {
           entryPlan: 'albums',
           dirOf: (j) => albumDirFor(j.album) + '/' + (j.kind === 'video' || j.kind === 'embed' ? 'Videos' : 'Pics')
         });
         return;
       }
-      dlBegin(buildDlJobs(col.items).jobs, null);
+      const jobs = buildDlJobs(pick(col.items)).jobs;
+      if (jobs.length) dlBegin(jobs, null); // a selection can retire down to nothing
     }
     // per-album header button: zips exactly that album (Pics/ + Videos/
     // inside), named from the readable '[host] - [name]' label

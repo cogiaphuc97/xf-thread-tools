@@ -254,12 +254,14 @@ async function main() {
 
   // ---- UI disabled states (AC-UI-1/2) -----------------------------------
   // this page has 0 video items: Video sub-tab -> Download disabled;
-  // Image/All -> enabled. Stop disabled while idle (no fetch running).
+  // Image/All -> enabled. Since 0.31 a header button that cannot act is
+  // HIDDEN (computed display:none), not disabled: Stop while idle, Resume
+  // on a complete thread.
   const stopBtn = `[...document.querySelectorAll('#xft-panel .xft-head button')].find((b) => b.textContent.includes('Stop'))`;
-  check('AC-UI-2: header Stop disabled while idle', await ev(cdp, stopBtn + ' ? ' + stopBtn + '.disabled : null') === true,
-    'stop=' + await ev(cdp, stopBtn + ' ? ' + stopBtn + '.disabled : \'missing\''));
-  const resumeState = await ev(cdp, `(() => { const b = [...document.querySelectorAll('#xft-panel .xft-head button')].find((x) => x.textContent.includes('Resume')); return b ? { hidden: b.hidden, disabled: b.disabled } : null; })()`);
-  check('AC-UI-2: Resume visible but disabled on a complete thread', resumeState && resumeState.hidden === false && resumeState.disabled === true, JSON.stringify(resumeState));
+  check('AC-UI-2: header Stop hidden while idle', await ev(cdp, stopBtn + ' ? getComputedStyle(' + stopBtn + ').display : null') === 'none',
+    'stop=' + await ev(cdp, stopBtn + ' ? getComputedStyle(' + stopBtn + ').display : \'missing\''));
+  const resumeState = await ev(cdp, `(() => { const b = [...document.querySelectorAll('#xft-panel .xft-head button')].find((x) => x.textContent.includes('Resume')); return b ? { display: getComputedStyle(b).display, disabled: b.disabled } : null; })()`);
+  check('AC-UI-2: Resume hidden on a complete thread', resumeState && resumeState.display === 'none', JSON.stringify(resumeState));
   await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-subtab')].find((b) => /^Video/.test(b.textContent)).click(); true`);
   await sleep(250);
   check('AC-UI-1: Download disabled on an empty sub-tab', await ev(cdp, `document.querySelector('.xft-dlbtn').disabled`) === true, '');
@@ -276,17 +278,17 @@ async function main() {
   await ev(cdp, refreshBtn + '.click(); true');
   let stopEnabledSeen = false;
   for (let i = 0; i < 30; i++) {
-    if (await ev(cdp, stopBtn + ' ? !' + stopBtn + '.disabled : false') === true) { stopEnabledSeen = true; break; }
+    if (await ev(cdp, stopBtn + ' ? getComputedStyle(' + stopBtn + ').display !== \'none\' : false') === true) { stopEnabledSeen = true; break; }
     await sleep(40);
   }
-  check('AC-UI-2: header Stop enabled while a thread fetch is running', stopEnabledSeen, '');
+  check('AC-UI-2: header Stop visible while a thread fetch is running', stopEnabledSeen, '');
 
   // the forced Refresh cleared records and is refetching. The count text
   // can be stale (no render between clear and repopulate), so wait on the
-  // fetch-END edge — Stop re-disables exactly when the run finishes — then
+  // fetch-END edge — Stop hides exactly when the run finishes — then
   // confirm the count.
   for (let i = 0; i < 80; i++) {
-    if (await ev(cdp, stopBtn + ' ? ' + stopBtn + '.disabled : false') === true) break;
+    if (await ev(cdp, stopBtn + ' ? getComputedStyle(' + stopBtn + ').display === \'none\' : false') === true) break;
     await sleep(200);
   }
   for (let i = 0; i < 60; i++) {
@@ -299,8 +301,8 @@ async function main() {
   await ev(cdp, `document.querySelector('.xft-dlbtn').click(); true`);
   await sleep(400); // download fetch phase is live: the Download button IS the stop
   // control (must stay clickable); header Stop targets the THREAD fetch, which
-  // is idle here — it stays disabled (nothing for it to act on)
-  check('AC-UI-2: header Stop stays disabled with no thread fetch running', await ev(cdp, stopBtn + ' ? ' + stopBtn + '.disabled : null') === true, '');
+  // is idle here — it stays hidden (nothing for it to act on)
+  check('AC-UI-2: header Stop stays hidden with no thread fetch running', await ev(cdp, stopBtn + ' ? getComputedStyle(' + stopBtn + ').display : null') === 'none', '');
   check('AC-UI-1: Download button stays clickable mid-run (stop affordance)', await ev(cdp, `document.querySelector('.xft-dlbtn').disabled`) === false, '');
   const texts2 = [];
   const preStats2 = (run2Pre && run2Pre.stats) || '';

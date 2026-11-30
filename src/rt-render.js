@@ -125,6 +125,36 @@
     // (collectMediaItems is pure CPU ~1-2ms at 1500 items; the mount +
     // replaceChildren + cell-build work is what the gate exists to defer)
     let countsQueued = false;
+    // clipboard write with a visible receipt: GM first (no permission
+    // prompt), the async Clipboard API second. The button shows the result
+    // for a moment, then returns to its label.
+    function copyToClipboard(text, btn) {
+      return () => {
+        const done = (ok) => {
+          const old = btn.textContent;
+          btn.textContent = ok ? 'Copied' : 'Copy failed';
+          btn.disabled = true;
+          setTimeout(() => { btn.textContent = old; btn.disabled = false; }, 1200);
+        };
+        try {
+          if (typeof GM_setClipboard === 'function') { GM_setClipboard(text, 'text'); done(true); return; }
+        } catch (e) { /* fall through to the Clipboard API */ }
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(() => done(true), () => done(false));
+            return;
+          }
+        } catch (e) { /* fall through */ }
+        done(false);
+      };
+    }
+
+    // empty-state sentence per sub-tab ('No alls in this thread' leaked the id)
+    function emptyMediaText(sub) {
+      const w = SUB_TAB_WORDS[sub];
+      return w ? w.empty : 'Nothing found yet.';
+    }
+
     function scheduleCountsOnly() {
       if (countsQueued || !panelIsOpen() || panelTab !== 'media') return;
       countsQueued = true;
@@ -132,8 +162,7 @@
         countsQueued = false;
         if (!panelIsOpen() || panelTab !== 'media') return;
         const m = collectMediaItems(panelData());
-        updateSubTabCounts(m.mediaCounts);
-        updateCountOnly(m.items.length);
+        if (m.mediaCounts) updateSubTabCounts(m.mediaCounts, m.items.length); // null on the Links tab
       });
     }
 
@@ -148,7 +177,12 @@
       if (panelTab === 'media') {
         const m = collectMediaItems(pd);
         mediaCounts = m.mediaCounts;
-        updateSubTabCounts(mediaCounts);
+        // a retired or re-filtered item leaves the selection with its URL:
+        // the count label and the job list never carry a stale one
+        if (selectedUrls.size) {
+          const live = new Set(m.all.map((it) => it.url));
+          for (const u of Array.from(selectedUrls)) if (!live.has(u)) selectedUrls.delete(u);
+        }
         items = m.items;
         // the Album tab lists CHILDREN — no album tile renders here to
         // trigger expansion, so ask directly (ensureAlbum's inflight and
@@ -158,6 +192,7 @@
         }
         // album tiles open the host page in a tab, not the viewer — the
         // viewer walks media only; children are ordinary viewer items
+        updateSubTabCounts(mediaCounts, items.length); // count text needs the final item list
         viewerItems = items.filter((it) => it.kind !== 'album').map((it) => ({ kind: it.kind, url: it.url, postId: it.r.postId, pos: it.pos, author: it.r.author, page: (it.r.imgPages || {})[it.url] || '', album: it.album || '', thumb: it.thumb || '', poster: it.poster || '' }));
       } else {
         let lord = 0; // explicit raw-stream position: orderItems' tie-break stays total here too (no NaN→+0 reliance on sort stability)
@@ -186,7 +221,7 @@
         items.length,
         panelTab === 'media' ? 0 : items.length ? items[items.length - 1].r.postId : 0
       ]);
-      if (sig === lastPanelSignature) { updateCountOnly(items.length); return; }
+      if (sig === lastPanelSignature) { if (mediaCounts) updateSubTabCounts(mediaCounts, items.length); return; }
       lastPanelSignature = sig;
       // clearVRows stashed the pre-collapse position — prefer it over the
       // now-clamped live scrollTop. A VIEW switch (tab/sub-tab/group) instead
@@ -218,9 +253,11 @@
           }
         }
       }
-      panelCountEl.textContent = panelTab === 'links' && filtered.length !== items.length
-        ? filtered.length + '/' + items.length + ' items'
-        : items.length + ' items';
+      if (panelTab !== 'media') { // media count text is written by updateSubTabCounts (album wording)
+        panelCountEl.textContent = panelTab === 'links' && filtered.length !== items.length
+          ? filtered.length + '/' + items.length + ' items'
+          : items.length + ' items';
+      }
       // build the new body OFF to the side — the old content must stay
       // mounted while building: wiping first (`textContent=''`) collapses the
       // height to 0 for a frame, the browser clamps scrollTop, and the
@@ -269,7 +306,14 @@
             a.rel = 'noopener noreferrer';
             a.textContent = g.urls[i];
             a.title = g.urls[i];
-            c2.appendChild(a);
+            // per-row decoration (0.31): the site's favicon (nothing when it
+            // fails — the row reads fine without it) and a copy button
+            const fav = faviconFor(g.urls[i], 14); // null for an unparsable link
+            if (fav) fav.className = 'xft-lico';
+            const copy = mkBtn('Copy', () => {}, 'xft-btn xft-lcopy');
+            copy.addEventListener('click', copyToClipboard(g.urls[i], copy)); // the handler needs the button itself
+            if (fav) c2.appendChild(fav);
+            c2.append(a, copy);
             row.append(c1, c2);
             frag.appendChild(row);
           }
@@ -277,7 +321,7 @@
         if (!filtered.length && items.length) {
           const none = document.createElement('div');
           none.className = 'xft-empty';
-          none.textContent = 'No links match your search/filters.';
+          none.textContent = 'No links match your search or filters.';
           frag.appendChild(none);
         }
       }
@@ -286,7 +330,7 @@
         empty.className = 'xft-empty';
         empty.textContent = hub.fetchRunning
           ? 'Fetching…'
-          : (mediaCounts && mediaCounts.all > 0 ? 'No ' + panelSubTab + 's in this thread.' : 'Nothing found yet.');
+          : (mediaCounts && mediaCounts.all > 0 ? emptyMediaText(panelSubTab) : 'Nothing found yet.');
         frag.appendChild(empty);
       }
       panelBodyEl.replaceChildren(frag);

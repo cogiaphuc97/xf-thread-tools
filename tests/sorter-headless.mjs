@@ -164,7 +164,7 @@ async function main() {
     const restLabel = await ev(cdp, `(document.getElementById('xft-sort-btn')||{textContent:''}).textContent`);
     const restOrder = await ev(cdp, `[...document.querySelectorAll('article.message--post')].map((a) => a.getAttribute('data-content') || '').join(',')`);
     const clonesLeft = await ev(cdp, `document.querySelectorAll('article.xf-fetched').length`);
-    check('second click restores chronological view + label', restLabel.indexOf('Sort by reactions') !== -1 && restOrder === 'post-1,post-2,post-3,post-4' && clonesLeft === 0, 'label=' + JSON.stringify(restLabel) + ' order=' + restOrder + ' clones=' + clonesLeft);
+    check('second click restores chronological view + label', restLabel.indexOf('Sort by Reactions') !== -1 && restOrder === 'post-1,post-2,post-3,post-4' && clonesLeft === 0, 'label=' + JSON.stringify(restLabel) + ' order=' + restOrder + ' clones=' + clonesLeft);
 
     const fails = results.filter((r) => !r.ok).length;
     console.log(fails ? '\n' + fails + ' FAIL' : '\nALL PASS');

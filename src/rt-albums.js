@@ -319,7 +319,10 @@
     // title, falling back to the /a/<slug> identifier from the URL
     function albumLabelFor(url) {
       const s = String(url || '');
-      return '[' + (extractDomain(s) || '?') + '] - ' + albumDisplayName(s, albumMeta.get(s));
+      // '<host> · <name>' (0.31; was '[<host>] - <name>'): the parsed title,
+      // else the /a/<slug> id, and only when neither exists 'Unnamed album'
+      const nm = albumDisplayName(s, albumMeta.get(s));
+      return (extractDomain(s) || '?') + ' · ' + (!s || nm === '?' ? 'Unnamed album' : nm);
     }
     // 0.26: an album whose expansion RESOLVED to zero children (not a fetch
     // failure) is removed from the grid — collectMediaItems skips it.

@@ -1,7 +1,7 @@
 // Unit tests for the layout module (src/layout.mjs). Regrouped to mirror the src/ split.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildMediaLayout, fmtEta, fmtSpeed, layoutMetrics, probeHeightsValid, scrollIdleHeld, windowRange } from '../src/layout.mjs';
+import { buildMediaLayout, fmtEta, fmtSpeed, layoutMetrics, probeHeightsValid, scrollIdleHeld, windowRange, captionFor } from '../src/layout.mjs';
 
 const row = (...idxs) => ({ idxs: idxs });
 const head = (label) => ({ hdr: 'main', label: label, postId: 'p1' });
@@ -194,4 +194,17 @@ test('probeHeightsValid: generation + non-empty heights gate reuse', () => {
   assert.equal(probeHeightsValid({ rowH: 146, headH: 30, subH: 24, gen: 3 }, 4), false); // resize bumped
   assert.equal(probeHeightsValid({ rowH: 0, headH: 30, subH: 24, gen: 3 }, 3), false);   // never probed
   assert.equal(probeHeightsValid(null, 1), false);
+});
+
+// ---- 0.31 tile captions ----
+test('captionFor: readable file stem wins, short/odd stems fall back to #pos', () => {
+  assert.equal(captionFor('https://h.invalid/data/attachments/77/clip one.mp4', 12), 'clip one');
+  assert.equal(captionFor('https://h.invalid/a/photo-2024(1).JPG?hash=_ab', 3), 'photo-2024(1)');
+  assert.equal(captionFor('https://h.invalid/img/12.png', 7), '#7');            // 2-char stem
+  assert.equal(captionFor('https://h.invalid/img/1.png', 7), '#7');
+  assert.equal(captionFor('https://h.invalid/%E2%9C%93%20weird%20name.png', 9), '#9'); // symbol stem
+  assert.equal(captionFor('https://h.invalid/x/' + 'a'.repeat(41) + '.png', 5), '#5'); // 41 chars
+  assert.equal(captionFor('https://h.invalid/x/' + 'a'.repeat(40) + '.png', 5), 'a'.repeat(40));
+  assert.equal(captionFor('', 0), '#0');
+  assert.equal(captionFor('/v/clip1.mp4', 2), 'clip1');
 });
