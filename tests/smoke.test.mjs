@@ -34,7 +34,7 @@ test('bundle copy lock: no leaked ids, no lowercase settings labels', () => {
 test('bundle is a userscript with current version header', () => {
   const text = readFileSync(bundlePath, 'utf8');
   assert.ok(text.startsWith('// ==UserScript=='), 'meta header first');
-  assert.match(text, /@version\s+0\.33\.1/);
+  assert.match(text, /@version\s+0\.34\.0/);
   // 0.28.2: gofile albums default-on — the shipped default must carry the host
   assert.match(text, /albumHosts:\s*\['gofile\.io'\]/);
   assert.match(text, /@grant\s+GM_xmlhttpRequest/);
@@ -68,4 +68,48 @@ test('bundle embeds Inter as data URIs and names it XFT Inter', () => {
   assert.ok(!/fonts\.g(?:oogleapis|static)\.com/.test(text), 'bundle must not reference a font CDN');
   assert.ok(text.includes('SIL Open Font License'), 'OFL notice must travel with the font');
   assert.ok(!text.includes("font-family:'Inter'") && !text.includes(',"Inter"'), 'host-defined Inter must not be picked up');
+});
+
+// ---- component folder (0.34): src/ui/CLAUDE.md describes the contract ----
+const SRC = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src');
+const read = (p) => readFileSync(path.join(SRC, p), 'utf8');
+const listFragments = () => {
+  const dir = path.join(SRC);
+  return require('fs').readdirSync(dir).filter((f) => /^rt-.*\.js$/.test(f)).map((f) => [f, read(f)])
+    .concat([['ui/rt-ui.js', read('ui/rt-ui.js')], ['ui/rt-uicss.js', read('ui/rt-uicss.js')]]);
+};
+
+test('component contract: the seven primitives are hoisted functions in src/ui/rt-ui.js, registered after rt-icons', () => {
+  const ui = read('ui/rt-ui.js');
+  for (const name of ['uiEl', 'uiIcon', 'uiSpinner', 'uiText', 'uiBadge', 'uiButton', 'uiLayout']) {
+    assert.match(ui, new RegExp('^\\s*function ' + name + '\\(', 'm'), name + ' must be a hoisted function');
+  }
+  // no const arrow helpers: sibling fragments only see hoisted functions
+  assert.ok(!/^\s*const ui\w+\s*=\s*\(/m.test(ui), 'no const-arrow ui helpers');
+  const M = JSON.parse(readFileSync(path.join(SRC, '..', 'scripts', 'modules.json'), 'utf8')).runtimeFragments.map((m) => m.name);
+  const icons = M.indexOf('rt-icons'), uiAt = M.indexOf('rt-ui'), css = M.indexOf('rt-uicss');
+  assert.ok(icons >= 0 && uiAt === icons + 1, 'rt-ui comes right after rt-icons');
+  assert.ok(css > uiAt, 'rt-uicss registered after rt-ui');
+  assert.equal(M.indexOf('rt-viewstate') > uiAt, true, 'consumers come after rt-ui');
+  const bundle = readFileSync(bundlePath, 'utf8');
+  assert.ok(!bundle.includes('function mkBtn'), 'bundle must not contain mkBtn (AC-1)');
+});
+
+test('every button is a uiButton: createElement(\'button\') only in src/ui/rt-ui.js; no mkBtn left (AC-1, AC-2)', () => {
+  for (const [f, text] of listFragments()) {
+    assert.ok(!/\bmkBtn\b/.test(text), f + ' still mentions mkBtn');
+    if (f !== 'ui/rt-ui.js') assert.ok(!/createElement\(\s*['"]button['"]\s*\)/.test(text), f + ' creates a <button> outside rt-ui.js');
+  }
+});
+
+test('stylesheet lives in src/ui/rt-uicss.js with the three host-defence rules verbatim (AC-0c)', () => {
+  const css = read('ui/rt-uicss.js'), boot = read('rt-boot.js');
+  assert.match(css, /function uiCss\(\)\s*\{\s*return \[/);
+  for (const rule of [
+    'svg.xft-i,svg.xft-i *{fill:none!important;stroke:currentColor!important;stroke-width:2!important;stroke-linecap:round!important;stroke-linejoin:round!important;vector-effect:none!important}',
+    '#xft-panel button,#xft-panel input,#xft-panel select,#xft-panel textarea,#xft-viewer button,#xft-viewer select{font-family:inherit !important}',
+    '#xft-panel [hidden],#xft-viewer [hidden],#xft-edge-btn[hidden],[class^="xft-"][hidden],[class*=" xft-"][hidden]{display:none!important}'
+  ]) assert.ok(css.includes(rule), 'defensive rule changed or missing: ' + rule.slice(0, 40));
+  assert.ok(!/\.xft-[a-z-]+[{,:\[\s]/.test(boot), 'rt-boot.js must hold no .xft- class selector');
+  assert.ok(!css.includes("'.xft-jumps"), 'the .xft-jumps wrapper rules are gone');
 });

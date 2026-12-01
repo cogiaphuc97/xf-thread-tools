@@ -74,18 +74,22 @@
     function updateDlBtn() {
       if (!dlBtnEl) return;
       const selN = selectedUrls.size;
-      dlBtnEl.textContent = dlRun.running ? 'Stop' : (selN ? 'Download (' + selN + ')' : 'Download');
-      dlBtnEl.classList.toggle('xft-dl-run', !!dlRun.running);
-      // disabled when there is neither a selection nor an active-list item
-      // to download; enabled while running (second click = stop)
-      dlBtnEl.disabled = !dlRun.running && selN === 0 && !(dlLastCounts[panelSubTab] > 0);
-      dlBtnEl.title = dlRun.running
+      // every later write goes through the component's patch: the icon span
+      // and the label node survive (the old textContent write flattened them)
+      dlBtnEl.ui({
+        label: dlRun.running ? 'Stop' : (selN ? 'Download (' + selN + ')' : 'Download'),
+        active: !!dlRun.running, // xft-dl-run look while a zip is building
+        // disabled when there is neither a selection nor an active-list item
+        // to download; enabled while running (second click = stop)
+        disabled: !dlRun.running && selN === 0 && !(dlLastCounts[panelSubTab] > 0),
+        title: dlRun.running
         ? 'Stop the bulk download'
         : 'Download the ' + subTabLabel(panelSubTab) + ' list as a zip named after the thread. '
           + 'Mixed lists get Pics/ + Videos/ folders; single-type lists skip the folder '
           + 'and say (Images) or (Videos) in the zip name. Player embeds are resolved '
           + 'to their direct stream and included. Very large lists split into ~1 GB '
-          + 'zip parts, each saved as it fills.';
+          + 'zip parts, each saved as it fills.'
+      });
     }
     function dlSpeed() {
       const now = performance.now();
@@ -163,8 +167,8 @@
         dlSpdEl.textContent = '';
         dlListEl.hidden = true;
       }
-      dlStopEl.hidden = ph !== 'fetch';
-      dlCloseEl.hidden = ph === 'fetch' || ph === 'zip';
+      if (dlStopEl) dlStopEl.ui({ hidden: ph !== 'fetch' });
+      if (dlCloseEl) dlCloseEl.ui({ hidden: ph === 'fetch' || ph === 'zip' });
     }
     // One list row per job, created lazily and reconciled in place — rows
     // never churn DOM, only text/width. Name column flexes+ellipsizes so a
@@ -971,8 +975,8 @@
           dlFillEl.style.width = '0%';
           setStat(dlPctEl, '');
           dlListEl.hidden = true;
-          dlStopEl.hidden = true;
-          dlCloseEl.hidden = false;
+          if (dlStopEl) dlStopEl.ui({ hidden: true });
+          if (dlCloseEl) dlCloseEl.ui({ hidden: false });
           dlSpdEl.textContent = '';
           dlStatsEl.textContent = 'Nothing to download on this tab.';
           setTimeout(() => { if (dlRun.phase === 'idle') dlBarEl.hidden = true; }, 2500);

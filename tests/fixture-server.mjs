@@ -150,7 +150,7 @@ function searchHtml(k, ids) {
   </body></html>`;
 }
 
-export function startFixtureServer({ pages = 30, perPage = 50, port = 0, imgUrl = null, reactCounts = null, richPosts = null, attachPosts = null } = {}) {
+export function startFixtureServer({ pages = 30, perPage = 50, port = 0, portAlbum = 0, imgUrl = null, reactCounts = null, richPosts = null, attachPosts = null } = {}) {
   const png = tinyPng();
   const bmp = bigBmp();
   const gif = animGif();
@@ -482,7 +482,8 @@ export function startFixtureServer({ pages = 30, perPage = 50, port = 0, imgUrl 
     res.statusCode = 404; res.end('nope');
   });
   const listen = (srv, p) => new Promise((r) => srv.listen(p, '127.0.0.1', () => r(srv.address().port)));
-  return Promise.all([listen(server, port), listen(albumHost, 0)]).then(([mp, ap]) => {
+  // portAlbum: pin the album host's port (layout probe) when an origin string leaks into rendered text
+  return Promise.all([listen(server, port), listen(albumHost, portAlbum)]).then(([mp, ap]) => {
     mainPort = mp;
     albumPort = ap;
     page = threadHtml(pages, perPage, (n, p) => (imgUrl || mixImg)(n, p, 'http://127.0.0.1:' + albumPort), reactCounts, richPosts ? (n) => richPosts(n, 'http://127.0.0.1:' + albumPort) : null, attachPosts);

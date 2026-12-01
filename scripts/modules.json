@@ -204,6 +204,18 @@
       "desc": "Lucide icon path table (ISC) + builders: inline SVG element, CSS mask data URI."
     },
     {
+      "name": "rt-ui",
+      "file": "src/ui/rt-ui.js",
+      "anchor": "uiEl",
+      "desc": "UI components (0.34): uiEl (the only createElement site), uiIcon, uiSpinner, uiText, uiBadge, uiButton (float prop included), uiLayout. Every element carries el.ui(patch); updates never rebuild nodes. Registered before every consumer. Guide: src/ui/CLAUDE.md."
+    },
+    {
+      "name": "rt-uicss",
+      "file": "src/ui/rt-uicss.js",
+      "anchor": "uiCss",
+      "desc": "The whole embedded stylesheet as uiCss() (rule array, one labelled block per component, tokens only); injectStyles() in rt-boot.js concatenates tokens + font faces + uiCss()."
+    },
+    {
       "name": "rt-settings",
       "file": "src/rt-settings.js",
       "anchor": "readStore",
@@ -285,7 +297,7 @@
       "name": "rt-viewstate",
       "file": "src/rt-viewstate.js",
       "anchor": "settingsView",
-      "desc": "View state (tab/subtab/scroll memory per view), viewer state vars, render queue flag, mkBtn button helper."
+      "desc": "View state (tab/subtab/scroll memory per view), viewer state vars, render queue flag."
     },
     {
       "name": "rt-failpolicy",
@@ -339,7 +351,7 @@
       "name": "rt-boot",
       "file": "src/rt-boot.js",
       "anchor": "injectToolbar",
-      "desc": "Toolbar injection, embedded CSS (token system), boot IIFE (progress init, autoFetch kick)."
+      "desc": "Toolbar injection, style injection (tokens + font faces + uiCss()), boot IIFE (progress init, autoFetch kick)."
     }
   ]
 }

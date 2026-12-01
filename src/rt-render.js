@@ -131,10 +131,9 @@
     function copyToClipboard(text, btn) {
       return () => {
         const done = (ok) => {
-          const old = btn.textContent;
-          btn.textContent = ok ? 'Copied' : 'Copy failed';
-          btn.disabled = true;
-          setTimeout(() => { btn.textContent = old; btn.disabled = false; }, 1200);
+          const old = btn.ui().label; // the component's current label
+          btn.ui({ label: ok ? 'Copied' : 'Copy failed', disabled: true });
+          setTimeout(() => { btn.ui({ label: old, disabled: false }); }, 1200);
         };
         try {
           if (typeof GM_setClipboard === 'function') { GM_setClipboard(text, 'text'); done(true); return; }
@@ -310,7 +309,7 @@
             // fails — the row reads fine without it) and a copy button
             const fav = faviconFor(g.urls[i], 14); // null for an unparsable link
             if (fav) fav.className = 'xft-lico';
-            const copy = mkBtn('Copy', () => {}, 'xft-btn xft-lcopy');
+            const copy = uiButton({ label: 'Copy', className: 'xft-btn xft-lcopy', onClick: () => {} });
             copy.addEventListener('click', copyToClipboard(g.urls[i], copy)); // the handler needs the button itself
             if (fav) c2.appendChild(fav);
             c2.append(a, copy);

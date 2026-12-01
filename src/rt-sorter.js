@@ -17,8 +17,7 @@
     function setSortBtn(label, busy, icon) {
       const b = document.getElementById('xft-sort-btn');
       if (!b) return;
-      b.replaceChildren(iconEl(icon || 'zap'), document.createTextNode(label));
-      b.disabled = !!busy;
+      b.ui({ label, icon: icon || 'zap', disabled: !!busy });
     }
 
     function buildClone(rec) {
@@ -83,11 +82,7 @@
         this.marker = document.createElement('div');
         this.marker.className = 'xft-sort-marker';
         this.container.insertBefore(this.marker, this.anchor);
-        this.moreBtn = document.createElement('button');
-        this.moreBtn.type = 'button';
-        this.moreBtn.className = 'button xft-show-more';
-        this.moreBtn.textContent = 'Show more';
-        this.moreBtn.addEventListener('click', () => this.renderChunk());
+        this.moreBtn = uiButton({ label: 'Show more', variant: 'host', className: 'button xft-show-more', onClick: () => this.renderChunk() });
         this.container.insertBefore(this.moreBtn, this.anchor);
         this.sorted = sortPosts(orderedRecords());
         this.rendered = 0;
@@ -125,7 +120,7 @@
           if (this.moreBtn) { this.moreBtn.remove(); this.moreBtn = null; }
           if (this.marker) { this.marker.remove(); this.marker = null; }
         } else if (this.moreBtn) {
-          this.moreBtn.hidden = false;
+          this.moreBtn.ui({ hidden: false });
         }
       },
 

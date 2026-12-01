@@ -4,7 +4,8 @@
     let panel = null;
     let progressEl = null;
     let panelBodyEl = null;
-    let panelJumpsEl = null;
+    let panelJumpsHidden = false; // AI tab: both jump buttons hide (its chat keeps its own scroll)
+    let panelJumpTopHide = true, panelJumpBottomHide = false; // 400px rule, as last computed on scroll
     let panelJumpTop = null;   // 'Go to top' — hidden until the body has scrolled
     let panelJumpBottom = null; // 'Go to bottom' — hidden within 400px of the list end
     let panelCountEl = null;
@@ -288,8 +289,7 @@
         const cnt = document.createElement('span');
         cnt.className = 'xft-gcount';
         cnt.textContent = parts[2];
-        const db = mkBtn('Download album', () => startAlbumDownload(en.album), 'xft-btn xft-dlhead');
-        db.title = 'Download this album as a zip';
+        const db = uiButton({ label: 'Download album', title: 'Download this album as a zip', className: 'xft-btn xft-dlhead', onClick: () => startAlbumDownload(en.album) });
         hEl.prepend(icon);
         hEl.insertBefore(name, line);
         hEl.insertBefore(cnt, line);

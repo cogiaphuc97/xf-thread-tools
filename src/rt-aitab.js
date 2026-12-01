@@ -340,13 +340,13 @@
       baseInp.type = 'text';
       baseInp.value = settings.aiBase || OLLAMA_BASE; // autofilled, editable
       baseInp.placeholder = OLLAMA_BASE;
-      const testBtn = mkBtn(aiChat.modelsLoading ? '…' : 'Test', () => {
+      const testBtn = uiButton({ label: aiChat.modelsLoading ? '…' : 'Test', onClick: () => {
         const b = baseInp.value.trim() || OLLAMA_BASE;
         baseInp.value = b;
         settings.aiBase = b === OLLAMA_BASE ? '' : b; // '' = preset default
         saveSettings();
         aiTestConn(b); // success also loads + commits the model list
-      }, 'xft-btn');
+      } });
       baseRow.append(baseInp, testBtn);
       const modelRow = mkRow('Model');
       const modelSel = document.createElement('select');
@@ -427,20 +427,15 @@
       aiCtxEl.textContent = aiCtxText();
       ctxRow.append(
         aiCtxEl,
-        mkBtn('New chat', () => {
+        uiButton({ label: 'New chat', icon: 'plus', className: 'xft-btn xft-ai-clear', title: 'New chat', disabled: aiChat.pending, onClick: () => {
           if (aiChat.pending) return; // Stop first — never drop a live stream
           aiChat.msgs = [];
           aiChat.streamText = '';
           aiSeq++;
           renderAiTab(true);
-        }, 'xft-btn xft-ai-clear', 'plus'),
-        mkBtn('AI settings', () => { aiChat.cfgOpen = !aiChat.cfgOpen; aiSeq++; renderAiTab(true); }, 'xft-btn', 'settings')
+        } }),
+        uiButton({ label: 'AI settings', icon: 'settings', onClick: () => { aiChat.cfgOpen = !aiChat.cfgOpen; aiSeq++; renderAiTab(true); } })
       );
-      const clearBtnEl = ctxRow.querySelector('.xft-ai-clear');
-      if (clearBtnEl) {
-        clearBtnEl.title = 'New chat';
-        clearBtnEl.disabled = aiChat.pending;
-      }
 
       // message log (session history; roles user/assistant/error)
       aiLogEl = document.createElement('div');
@@ -479,12 +474,12 @@
       quick.className = 'xft-ai-quick';
       const vi = settings.aiLang === 'vi';
       quick.append(
-        mkBtn(vi ? 'Tóm tắt' : 'Summarize', () => aiSend(vi
+        uiButton({ label: vi ? 'Tóm tắt' : 'Summarize', onClick: () => aiSend(vi
           ? 'Tóm tắt chủ đề này đến giờ: chủ đề chính, các bài đáng chú ý, cảm nhận chung.'
-          : 'Summarize this thread so far: main topics, notable posts, overall sentiment.'), 'xft-btn'),
-        mkBtn(vi ? 'Bài nổi bật' : 'Top posts', () => aiSend(vi
+          : 'Summarize this thread so far: main topics, notable posts, overall sentiment.') }),
+        uiButton({ label: vi ? 'Bài nổi bật' : 'Top posts', onClick: () => aiSend(vi
           ? 'Những bài viết nào quan trọng hoặc thú vị nhất, vì sao? Trích dẫn theo #số và tên tác giả.'
-          : 'Which posts are most important or interesting, and why? Reference them by #number and author.'), 'xft-btn')
+          : 'Which posts are most important or interesting, and why? Reference them by #number and author.') })
       );
       const bar = document.createElement('div');
       bar.className = 'xft-ai-bar';
@@ -501,8 +496,9 @@
       aiInputEl.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); act(); }
       });
-      const sendBtn = mkBtn(aiChat.pending ? 'Stop' : 'Send', act, 'xft-btn xft-ai-send', aiChat.pending ? 'square' : 'send', true);
-      sendBtn.title = aiChat.pending ? 'Stop' : 'Send';
+      // the AI view is rebuilt on every state change, so the icon / label
+      // swap happens through a fresh build; a later in-place swap would patch
+      const sendBtn = uiButton({ label: aiChat.pending ? 'Stop' : 'Send', icon: aiChat.pending ? 'square' : 'send', iconOnly: true, title: aiChat.pending ? 'Stop' : 'Send', className: 'xft-btn xft-ai-send', onClick: act });
       bar.append(aiInputEl, sendBtn);
 
       wrap.append(cfg, ctxRow, aiLogEl, quick, bar);

@@ -204,6 +204,96 @@ async function phaseMain() {
     await boot(cdp, fx, { autoFetch: 1, delayMs: 60, rowCap: 500, mediaGroup: 'flat' });
     const items = await waitFetched(cdp, 600);
 
+    // ---------- US-001 (0.34): the component contract ----------
+    // every primitive: created with its full prop set, then patched with a
+    // different value for EVERY prop. Child nodes created at creation must
+    // still be attached afterwards (nothing rebuilt) and the new values
+    // must be live in the DOM.
+    await ac('AC-0b', 'component contract: create with props, patch every prop — same child nodes, new values live', async () => {
+      const r = await ev(cdp, `(() => {
+        const U = window.__XFT_UI_FOR_TESTS;
+        if (!U) return { missing: true };
+        const host = document.createElement('div'); host.id = 'xft-ctest'; document.body.appendChild(host);
+        const same = (a, b) => a.length === b.length && a.every((n, i) => n === b[i]);
+        const kids = (el) => [...el.childNodes];
+        const out = {};
+        // uiButton
+        let clicks = [];
+        const b = U.uiButton({ label: 'B0', icon: 'zap', onClick: () => clicks.push(1) }); host.appendChild(b);
+        const k0 = kids(b), lead = b.firstChild, span = b.lastChild, tn = span.firstChild;
+        b.click();
+        b.ui({ label: 'B1', icon: 'refresh-cw', trailingIcon: 'chevron-down', iconOnly: true, variant: 'primary', size: 'lg', title: 'T1', disabled: true, hidden: true, active: true, float: 'top-start', floatOffset: 40, className: 'xft-btn xft-ctest', onClick: () => clicks.push(2) });
+        const cs = getComputedStyle(b);
+        out.button = {
+          kidsSame: kids(b).slice(0, 2).every((n, i) => n === k0[i]) && b.firstChild === lead && b.lastChild.previousSibling === span && span.firstChild === tn,
+          trailing: b.lastChild.tagName === 'svg' && b.lastChild !== lead, trail: b.lastChild,
+          leadRepathed: lead.innerHTML === U.uiIcon('refresh-cw').innerHTML,
+          text: tn.nodeValue, textContent: b.textContent, sr: span.className,
+          cls: b.className, title: b.title, disabled: b.disabled, hidden: b.hidden, disp: cs.display,
+          float: b.getAttribute('data-xft-float'), off: b.style.getPropertyValue('--xft-float-off'),
+          clicks: clicks.slice()
+        };
+        const trail = out.button.trail;
+        b.ui({ disabled: false, hidden: false }); b.click();
+        b.ui({ float: 'bottom-end', floatOffset: 10, iconOnly: false, title: null, size: 'sm', active: false });
+        out.button2 = { float: b.getAttribute('data-xft-float'), off: b.style.getPropertyValue('--xft-float-off'), sr: span.className, title: b.getAttribute('title'), disp: getComputedStyle(b).display, size: /(^| )xft-size-sm( |$)/.test(b.className), active: /xft-tab-active/.test(b.className), kidsSame: b.firstChild === lead && b.lastChild === trail && b.lastChild.previousSibling === span, clicks: clicks.slice() };
+        b.ui({ float: null });
+        out.button3 = { float: b.getAttribute('data-xft-float'), off: b.style.getPropertyValue('--xft-float-off'), cls: b.className };
+        out.read = b.ui().label;
+        // uiText
+        const t = U.uiText({ value: 'v0', icon: 'zap', tone: 'muted', size: 'sm', weight: 'bold', numeric: true, truncate: true, align: 'right', title: 'tt', grow: true }); host.appendChild(t);
+        const tLead = t.firstChild, tTn = t.lastChild;
+        t.ui({ value: 'v1', icon: 'check', tone: 'destructive', size: 'xl', weight: 'normal', numeric: false, truncate: false, align: 'left', title: 'tt2', grow: false });
+        out.text = { kidsSame: t.firstChild === tLead && t.lastChild === tTn, text: tTn.nodeValue, textContent: t.textContent, lead: tLead.tagName === 'svg' && tLead.innerHTML === U.uiIcon('check').innerHTML, cls: t.className, title: t.title };
+        t.ui({ icon: null });
+        out.text2 = { kids: t.childNodes.length, text: t.textContent };
+        // uiBadge
+        const g = U.uiBadge({ label: '3', icon: 'play', tone: 'primary', size: 'md', title: 'g', corner: 'end' }); host.appendChild(g);
+        const gTn = g.lastChild, gLead = g.firstChild;
+        g.ui({ label: '4', icon: 'check', tone: 'inverse', size: 'lg', title: 'g2', corner: 'center' });
+        out.badge = { kidsSame: g.firstChild === gLead && g.lastChild === gTn, text: gTn.nodeValue, textContent: g.textContent, lead: gLead.innerHTML === U.uiIcon('check').innerHTML, cls: g.className, title: g.title };
+        // uiSpinner
+        const sp = U.uiSpinner({ label: 'Loading', hidden: true }); host.appendChild(sp);
+        sp.ui({ label: 'Busier', hidden: false });
+        out.spinner = { cls: sp.className, title: sp.title, hidden: sp.hidden, disp: getComputedStyle(sp).display };
+        // uiIcon
+        const ic = U.uiIcon('zap'); host.appendChild(ic);
+        ic.ui({ name: 'x', size: 20 });
+        out.icon = { node: ic.tagName === 'svg' && ic.classList.contains('xft-i'), inner: ic.innerHTML === U.uiIcon('x').innerHTML, w: ic.style.width, h: ic.style.height };
+        ic.ui({ size: null });
+        out.icon2 = { w: ic.style.width };
+        // uiLayout
+        const l = U.uiLayout({ direction: 'row', align: 'center', gap: 8, grow: true, scroll: true, className: 'xft-ctest-l', children: ['a', U.uiEl({ tag: 'b', children: 'c' }), null, [U.uiEl({ tag: 'i' }), 'd']] }); host.appendChild(l);
+        const lKids = kids(l);
+        l.ui({ direction: 'column', align: 'end', gap: 12, grow: false, scroll: false, className: 'xft-ctest-m' });
+        out.layout = { kidsSame: same(kids(l), lKids), n: lKids.length, texts: [...lKids].map((n) => n.nodeType === 3 ? n.nodeValue : n.tagName).join('|'), cls: l.className, gap: l.style.gap, dir: getComputedStyle(l).flexDirection };
+        // uiEl
+        const e = U.uiEl({ tag: 'section', className: 'xft-ctest-e', attrs: { id: 'xft-ctest-id', 'data-a': '1' }, children: ['x'] });
+        e.ui({ className: 'xft-ctest-f', attrs: { 'data-a': null, 'data-b': '2' }, children: ['y', U.uiEl({ tag: 'em' })] });
+        out.el = { tag: e.tagName, cls: e.className, id: e.id, a: e.getAttribute('data-a'), b: e.getAttribute('data-b'), n: e.childNodes.length };
+        host.remove();
+        return out;
+      })()`);
+      const b1 = r.button || {}, b2 = r.button2 || {}, b3 = r.button3 || {}, t1 = r.text || {}, t2 = r.text2 || {}, g1 = r.badge || {}, sp = r.spinner || {}, i1 = r.icon || {}, l1 = r.layout || {}, e1 = r.el || {};
+      const bad = [];
+      if (!r.button) return r;
+      if (!b1.kidsSame || !b1.trailing || !b1.leadRepathed) bad.push('button kids');
+      if (b1.text !== 'B1' || b1.textContent !== 'B1' || b1.sr !== 'xft-sr') bad.push('button label');
+      if (!/xft-v-primary|xft-size-lg|xft-btn-icon|xft-tab-active|xft-float|xft-ctest/.test(b1.cls) || b1.title !== 'T1' || !b1.disabled || !b1.hidden || b1.disp !== 'none') bad.push('button props ' + b1.cls);
+      if (b1.float !== 'top-start' || b1.off !== '40px' || JSON.stringify(b1.clicks) !== '[1]') bad.push('button float/onClick');
+      if (b2.float !== 'bottom-end' || b2.off !== '10px' || b2.sr !== '' || b2.title !== null || b2.disp === 'none' || !b2.size || b2.active || b2.kidsSame !== true || JSON.stringify(b2.clicks) !== '[1,2]') bad.push('button patch 2 ' + JSON.stringify(b2));
+      if (b3.float !== null || b3.off !== '' || /xft-float/.test(b3.cls)) bad.push('button float removed');
+      if (r.read !== 'B1') bad.push('ui() read');
+      if (!t1.kidsSame || t1.text !== 'v1' || t1.textContent !== 'v1' || !t1.lead || !/xft-tone-destructive|xft-size-xl|xft-w-normal|xft-align-left/.test(t1.cls) || /xft-num|xft-truncate|xft-grow/.test(t1.cls) || t1.title !== 'tt2') bad.push('uiText ' + t1.cls);
+      if (t2.kids !== 1 || t2.text !== 'v1') bad.push('uiText icon removed');
+      if (!g1.kidsSame || g1.text !== '4' || g1.textContent !== '4' || !g1.lead || !/xft-tone-inverse|xft-size-lg|xft-corner-center/.test(g1.cls) || /xft-corner-end/.test(g1.cls) || g1.title !== 'g2') bad.push('uiBadge ' + g1.cls);
+      if (sp.cls !== 'xft-spinner' || sp.title !== 'Busier' || sp.hidden || sp.disp === 'none') bad.push('uiSpinner ' + JSON.stringify(sp));
+      if (!i1.node || !i1.inner || i1.w !== '20px' || i1.h !== '20px' || r.icon2.w !== '') bad.push('uiIcon ' + JSON.stringify(i1) + JSON.stringify(r.icon2));
+      if (!l1.kidsSame || l1.n !== 4 || l1.texts !== 'a|B|I|d' || !/xft-layout|xft-col|xft-align-end|xft-ctest-m/.test(l1.cls) || /xft-grow|xft-scroll|xft-ctest-l( |$)/.test(l1.cls) || l1.gap !== '12px' || l1.dir !== 'column') bad.push('uiLayout ' + JSON.stringify(l1));
+      if (e1.tag !== 'SECTION' || e1.cls !== 'xft-ctest-f' || e1.id !== 'xft-ctest-id' || e1.a !== null || e1.b !== '2' || e1.n !== 2) bad.push('uiEl ' + JSON.stringify(e1));
+      return bad.length ? bad : true;
+    });
+
     // ---------- US-003: header state while idle + complete ----------
     await ac('AC-S1-1', 'Stop hidden while idle', async () => {
       const d = await ev(cdp, `(() => { const s = window.__ui.headBtn('Stop'); return s ? getComputedStyle(s).display : 'missing'; })()`);
@@ -313,6 +403,41 @@ async function phaseMain() {
       const n = await selCount(cdp), lab = await dlLabel(cdp);
       const dis = await ev(cdp, `document.querySelector('#xft-panel .xft-dlbtn').disabled`);
       return n === 3 && lab === 'Download (3)' && dis === false ? true : { n, lab, dis };
+    });
+    // 0.34: the Download button is a uiButton; its label writes go through
+    // ui() and keep the icon/label structure the old textContent write destroyed
+    await ac('AC-5', 'Download button: label changes go through ui(), inner structure intact after three changes', async () => {
+      const shape = `(() => { const b = document.querySelector('#xft-panel .xft-dlbtn'); const k = [...b.childNodes]; return { label: b.textContent, kids: k.map((n) => n.nodeType === 3 ? '#text' : n.tagName + (n.className ? '.' + n.className : '')).join('|'), n: k.length, span: k.length === 1 && k[0].tagName === 'SPAN' && k[0].childNodes.length === 1 && k[0].firstChild.nodeType === 3, same: k[0] === window.__dlSpan, ui: typeof b.ui === 'function' }; })()`;
+      const mark = () => ev(cdp, `(() => { window.__dlSpan = document.querySelector('#xft-panel .xft-dlbtn').firstChild; return true; })()`);
+      await scrollBody(cdp, 0, 500);
+      await mark();
+      const s0 = await ev(cdp, shape);
+      await ev(cdp, `(() => { const w = document.querySelector('#xft-panel .xft-selwrap'); w.querySelector('button').click(); [...w.querySelectorAll('.xft-fpop-head button')][0].click(); return true; })()`); await sleep(300);
+      const s1 = await ev(cdp, shape); // Download (n)
+      await ev(cdp, `(() => { const w = document.querySelector('#xft-panel .xft-selwrap'); w.querySelector('button').click(); [...w.querySelectorAll('.xft-fpop-head button')].pop().click(); return true; })()`); await sleep(300);
+      const s2 = await ev(cdp, shape); // Download
+      await ctrl(0); await sleep(200);
+      const s3 = await ev(cdp, shape); // Download (1)
+      await ctrl(0); await sleep(200);
+      const s4 = await ev(cdp, shape); // Download
+      const ok = (s, lab) => s.label === lab && s.ui && s.same && s.span && s.n === 1 && s.kids === 'SPAN';
+      return ok(s0, 'Download (3)') && /^Download \(\d+\)$/.test(s1.label) && s1.span && s1.same && ok(s2, 'Download') && ok(s3, 'Download (1)') && ok(s4, 'Download') ? true : { s0, s1, s2, s3, s4 };
+    });
+    await ac('AC-5b', 'icon-only buttons keep textContent === label (and title) so label lookups still work', async () => {
+      const r = await ev(cdp, `(() => {
+        const one = (el, label) => el ? { text: el.textContent, title: el.title, sr: !!el.querySelector(':scope > span.xft-sr'), icon: !!el.querySelector(':scope > svg.xft-i'), label } : { missing: label };
+        return {
+          settings: one(window.__ui.headBtn('Settings'), 'Settings'), close: one(window.__ui.headBtn('Close'), 'Close'),
+          edge: one(document.getElementById('xft-edge-btn'), 'Media'),
+          jumps: [...document.querySelectorAll('#xft-panel .xft-jumpbtn')].map((b) => one(b, b.title)),
+          noBtnIconOnEdge: document.getElementById('xft-edge-btn').classList.contains('xft-btn')
+        };
+      })()`);
+      const all = [r.settings, r.close, r.edge, ...r.jumps];
+      const bad = all.filter((x) => x.missing || x.text !== x.label || !x.sr || !x.icon);
+      // the edge tab is not a .xft-btn (its chrome is #xft-edge-btn)
+      const titled = [r.settings, r.close, ...r.jumps].filter((x) => x.title !== x.label);
+      return bad.length === 0 && titled.length === 0 && r.noBtnIconOnEdge === false && r.edge.title === 'Open media panel' ? true : r;
     });
     await ac('AC-S2-3b', 'Shift+click selects the range from the last plain click', async () => {
       await ev(cdp, `(() => { const b = window.__ui.subtab('all'); const w = document.querySelector('#xft-panel .xft-selwrap'); w.querySelector('button').click(); [...w.querySelectorAll('.xft-fpop-head button')].pop().click(); return true; })()`); await sleep(200);
@@ -508,8 +633,15 @@ async function phaseMain() {
       return Object.keys(s).length === 0 && pos.badge === '32px' ? true : { hits: s, badge: pos.badge };
     });
     await ac('AC-S3-3', 'links rows: every row has a copy button (+favicon when the site has one); Copy shows Copied', async () => {
+      // favicons are lazy: how many have been REQUESTED after a fixed wait is
+      // timing-dependent (measured at 0.33.1 and 0.34.0 alike: 66 requested and
+      // removed after their error, 35 still pending), so a later count proves
+      // nothing. Counted at INSERTION time instead: every row must arrive with
+      // its favicon element (what happens to it afterwards is the site's call).
+      const favSeen = () => ev(cdp, `window.__uiFavSeen || 0`);
+      await ev(cdp, `(() => { window.__uiFavSeen = 0; const mo = new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) { if (n.nodeType !== 1) continue; const rows = n.matches('.xft-lrow') ? [n] : [...n.querySelectorAll('.xft-lrow')]; for (const r of rows) if (r.querySelector('.xft-lico')) window.__uiFavSeen++; } }); mo.observe(document.querySelector('#xft-panel .xft-body'), { childList: true, subtree: true }); return true; })()`);
       await ev(cdp, `window.__ui.tab('Links').click(); true`); await sleep(900);
-      const r = await ev(cdp, `({ rows: document.querySelectorAll('#xft-panel .xft-lrow').length, fav: document.querySelectorAll('#xft-panel .xft-lrow .xft-lico').length, copy: document.querySelectorAll('#xft-panel .xft-lrow .xft-lcopy').length })`);
+      const r = await ev(cdp, `({ rows: document.querySelectorAll('#xft-panel .xft-lrow').length, copy: document.querySelectorAll('#xft-panel .xft-lrow .xft-lcopy').length })`);
       if (r.copy === 0) return r;
       await ev(cdp, `document.querySelector('#xft-panel .xft-lrow .xft-lcopy').click(); true`); await sleep(150);
       const shown = await ev(cdp, `document.querySelector('#xft-panel .xft-lrow .xft-lcopy').textContent`);
@@ -518,8 +650,9 @@ async function phaseMain() {
       await sleep(1400);
       const back = await ev(cdp, `document.querySelector('#xft-panel .xft-lrow .xft-lcopy').textContent`);
       await ev(cdp, `window.__ui.tab('Media').click(); true`); await sleep(900);
-      // 101 rows = the 100 post links + the dual-listed album link; a favicon that 404s is removed, never counted
-      return r.rows === 101 && r.fav >= 100 && r.copy === 101 && shown === 'Copied' && copied === firstHref && back === 'Copy' ? true : { r, shown, copied, firstHref, back };
+      const fav = await favSeen();
+      // 101 rows = the 100 post links + the dual-listed album link; each arrives with a favicon element
+      return r.rows === 101 && r.copy === 101 && fav === 101 && shown === 'Copied' && copied === firstHref && back === 'Copy' ? true : { r, fav, shown, copied, firstHref, back };
     });
     await ac('AC-S3-4', 'jump buttons: each hidden within 400px of its end of the list', async () => {
       const disp = (i) => ev(cdp, `getComputedStyle(document.querySelectorAll('#xft-panel .xft-jumpbtn')[${i}]).display`);
@@ -532,6 +665,54 @@ async function phaseMain() {
       const topEnd = await disp(0), botEnd = await disp(1);
       await scrollBody(cdp, 0, 500);
       return top0 === 'none' && bot0 !== 'none' && top1 !== 'none' && bot1 !== 'none' && topEnd !== 'none' && botEnd === 'none' && size === 32 ? true : { top0, bot0, top1, bot1, topEnd, botEnd, size };
+    });
+    // 0.34 (AC-4): the jump buttons are floating uiButtons, children of the
+    // panel next to the body (the body wipes its children on every render),
+    // anchored where the old .xft-jumps wrapper sat: 10px in from the panel's
+    // right edge; 14px up from its bottom for 'Go to bottom' and 14 + 32 + 6
+    // (the wrapper's gap) for 'Go to top'
+    await ac('AC-4', 'jump buttons: floating uiButtons in the panel (no wrapper), at their 0.33.1 corners', async () => {
+      await scrollBody(cdp, 1000, 500);
+      const r = await ev(cdp, `(() => {
+        const panel = document.getElementById('xft-panel').getBoundingClientRect();
+        const btns = [...document.querySelectorAll('#xft-panel .xft-jumpbtn')];
+        const body = document.querySelector('#xft-panel .xft-body');
+        const panelEl = document.getElementById('xft-panel');
+        const box = (b) => { const r = b.getBoundingClientRect(); return { right: Math.round(panel.right - r.right), bottom: Math.round(panel.bottom - r.bottom), w: Math.round(r.width), h: Math.round(r.height), disp: getComputedStyle(b).display }; };
+        const byTitle = (t) => btns.find((b) => b.title === t);
+        return {
+          wrapper: !!document.querySelector('.xft-jumps'),
+          n: btns.length,
+          parent: btns.map((b) => b.parentElement === panelEl && !body.contains(b)),
+          floats: btns.map((b) => b.getAttribute('data-xft-float')),
+          pos: getComputedStyle(btns[0]).position,
+          top: box(byTitle('Go to top')), bottom: box(byTitle('Go to bottom')),
+          visibleText: btns.map((b) => [...b.childNodes].filter((n) => n.nodeType === 1 && n.tagName === 'SPAN' && n.className !== 'xft-sr').length),
+          ui: btns.every((b) => typeof b.ui === 'function')
+        };
+      })()`);
+      await scrollBody(cdp, 0, 500);
+      const t = r.top, bo = r.bottom;
+      return r.wrapper === false && r.n === 2 && r.parent.every(Boolean) && r.floats.every((f) => f === 'bottom-end') && r.pos === 'absolute' && r.ui && r.visibleText.every((n) => n === 0)
+        && t.disp !== 'none' && bo.disp !== 'none' && t.right === 10 && bo.right === 10 && bo.bottom === 14 && Math.abs(t.bottom - 52) <= 1 && t.w === 32 && t.h === 32 && bo.w === 32 && bo.h === 32 ? true : r;
+    });
+    await ac('AC-4b', 'float: top-start lands in a container\'s top-left corner; floatOffset moves a bottom-end button toward the centre', async () => {
+      const r = await ev(cdp, `(() => {
+        const U = window.__XFT_UI_FOR_TESTS;
+        const c = document.createElement('div'); c.id = 'xft-float-ctest'; c.style.cssText = 'position:relative;width:300px;height:300px;margin:20px'; document.body.appendChild(c);
+        const box = (b) => { const r = b.getBoundingClientRect(), cr = c.getBoundingClientRect(); return { left: Math.round(r.left - cr.left), top: Math.round(r.top - cr.top), right: Math.round(cr.right - r.right), bottom: Math.round(cr.bottom - r.bottom) }; };
+        const tl = U.uiButton({ label: 'TL', icon: 'zap', iconOnly: true, float: 'top-start' }); c.appendChild(tl);
+        const be = U.uiButton({ label: 'BE', icon: 'zap', iconOnly: true, float: 'bottom-end' }); c.appendChild(be);
+        const a = box(be); be.ui({ floatOffset: 40 }); const b2 = box(be); be.ui({ floatOffset: 0 }); const a2 = box(be);
+        const res = { topStart: box(tl), bottomEnd: a, withOffset: b2, restored: a2, inset: { left: box(tl).left, top: box(tl).top } };
+        c.remove(); return res;
+      })()`);
+      // floatOffset moves the button away from its anchored edge (the stacking
+      // axis): 14 + 40. The side inset stays 10px — see the report on the spec's
+      // "both axes" wording, which cannot hold together with AC-4's 1px budget
+      const ok = r.topStart.left === 10 && r.topStart.top === 14 && r.bottomEnd.right === 10 && r.bottomEnd.bottom === 14 && r.restored.right === 10 && r.restored.bottom === 14
+        && r.withOffset.right === 10 && r.withOffset.bottom === 54;
+      return ok ? true : r;
     });
     await ac('AC-S3-5', 'viewer Download saves exactly one file through the shared engine', async () => {
       await ev(cdp, `window.__uiSaves.length = 0; window.__ui.click(window.__ui.mediaCells()[2]); true`); await sleep(600);

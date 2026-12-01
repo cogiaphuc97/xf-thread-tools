@@ -47,7 +47,7 @@
       const inAlbumHosts = mkField(advBody, 'Album hosts (/d/ links, comma-separated; blank = defaults, none = off)', (settings.albumHosts || []).join(', '));
       const inGfileSalt = mkField(advBody, 'Gofile salt (website-token override)', settings.gofileSalt);
 
-      const save = mkBtn('Save', () => {
+      const save = uiButton({ label: 'Save', onClick: () => {
         const num = (v, def) => {
           const n = parseInt(v, 10);
           return isFinite(n) && n > 0 ? n : def;
@@ -64,10 +64,10 @@
         saveSettings();
         wrap.hidden = true;
         setTab(panelTab);
-      });
+      } });
       // Reset only fills the form with the defaults — nothing is stored
       // until Save, so it needs no confirmation dialog
-      const reset = mkBtn('Reset to defaults', () => {
+      const reset = uiButton({ label: 'Reset to defaults', onClick: () => {
         inAuto.checked = !!DEFAULT_SETTINGS.autoFetch;
         inAnim.checked = !!DEFAULT_SETTINGS.forceAnimations;
         inDelay.value = String(DEFAULT_SETTINGS.delayMs);
@@ -76,7 +76,7 @@
         inBase.value = DEFAULT_SETTINGS.basePath;
         inAlbumHosts.value = (DEFAULT_SETTINGS.albumHosts || []).join(', ');
         inGfileSalt.value = DEFAULT_SETTINGS.gofileSalt;
-      });
+      } });
       const foot = document.createElement('div');
       foot.className = 'xft-set-foot';
       foot.append(save, reset);

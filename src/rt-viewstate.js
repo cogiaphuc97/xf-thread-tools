@@ -1,4 +1,4 @@
-// rt-viewstate: View state (tab/subtab/scroll memory per view), viewer state vars, render queue flag, mkBtn button helper.
+// rt-viewstate: View state (tab/subtab/scroll memory per view), viewer state vars, render queue flag.
 // Order-preserving slice of main()'s body — shares main() scope; no imports.
     let settingsView = null;
     let panelTab = 'files';
@@ -52,24 +52,4 @@
     let viewerKeyHandler = null;
     let rowLimit = settings.rowCap;
     let renderQueued = false;
-
-    // `icon` (optional Lucide name) goes before the label. `iconOnly` shows
-    // the icon alone: the label becomes screen-reader text + the tooltip, but
-    // textContent still carries it, so label-based lookups keep working.
-    function mkBtn(label, fn, cls, icon, iconOnly) {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = cls || 'xft-btn';
-      if (iconOnly) {
-        b.className += ' xft-btn-icon';
-        b.title = label;
-      }
-      if (icon) b.appendChild(iconEl(icon));
-      const t = document.createElement('span');
-      if (iconOnly) t.className = 'xft-sr';
-      t.textContent = label;
-      b.appendChild(t);
-      b.addEventListener('click', fn);
-      return b;
-    }
 

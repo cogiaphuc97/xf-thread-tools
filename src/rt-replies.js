@@ -16,11 +16,10 @@ function attachRepliesButtons() {
     const dc = art.getAttribute('data-content') || '';
     if (dc.indexOf('post-') !== 0) continue;
     const pid = dc.slice(5);
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'xft-rbtn';
-    btn.dataset.xftPid = pid;
-    btn.textContent = 'View replies';
+    // host-styled: inherits the forum's colours. The handler needs the button
+    // itself, so it is attached after creation (a closure over `btn` inside
+    // its own creation would hit the TDZ)
+    const btn = uiButton({ label: 'View replies', variant: 'host', className: 'xft-rbtn', attrs: { 'data-xft-pid': pid } });
     btn.addEventListener('click', () => onRepliesToggle(btn, host, pid));
     host.appendChild(btn);
   }
@@ -31,7 +30,7 @@ function onRepliesToggle(btn, host, pid) {
   if (wrap) {
     const hidden = wrap.hasAttribute('hidden');
     if (hidden) wrap.removeAttribute('hidden'); else wrap.setAttribute('hidden', '');
-    btn.textContent = hidden ? 'Hide replies' : 'View replies';
+    btn.ui({ label: hidden ? 'Hide replies' : 'View replies' });
     return;
   }
   wrap = document.createElement('div');
@@ -42,7 +41,7 @@ function onRepliesToggle(btn, host, pid) {
   load.textContent = 'Loading replies…';
   wrap.appendChild(load);
   host.appendChild(wrap);
-  btn.textContent = 'Hide replies';
+  btn.ui({ label: 'Hide replies' });
   if (repliesCache.has(pid)) { renderReplies(wrap, repliesCache.get(pid), false, ''); return; }
   if (Date.now() - (repliesCool.get(pid) || 0) < REPLIES_COOL_MS) { renderRepliesError(wrap); return; }
   const url = repliesSearchUrl(location.origin, pid, threadId);

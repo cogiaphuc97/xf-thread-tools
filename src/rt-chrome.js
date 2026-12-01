@@ -15,15 +15,11 @@
       // with autoFetch off — exactly the states the partial note
       // describes). Since 0.31 a button that cannot act is HIDDEN, not
       // disabled-and-greyed: an idle header shows Refresh / gear / close.
-      if (panelCancelBtn) {
-        panelCancelBtn.disabled = !busy;
-        panelCancelBtn.hidden = !busy;
-      }
-      if (panelRefreshBtn) panelRefreshBtn.disabled = busy;
+      if (panelCancelBtn) panelCancelBtn.ui({ disabled: !busy, hidden: !busy });
+      if (panelRefreshBtn) panelRefreshBtn.ui({ disabled: busy });
       if (panelResumeBtn) {
         const partial = hub.records.size > 0 && !hub.meta.complete;
-        panelResumeBtn.hidden = busy || !partial;
-        panelResumeBtn.disabled = !partial;
+        panelResumeBtn.ui({ hidden: busy || !partial, disabled: !partial });
       }
       // NOT disabled while pending: the second click cancels + sorts partial
       if (sorterPending) setSortBtn(t ? t + '…' : 'Sorting…', false, 'zap');
@@ -43,13 +39,14 @@
       panelTab = t;
       rowLimit = settings.rowCap;
       clearVRows(); // row indices no longer map to the same items
-      if (tabFilesBtn) tabFilesBtn.classList.toggle('xft-tab-active', t === 'media');
-      if (tabLinksBtn) tabLinksBtn.classList.toggle('xft-tab-active', t === 'links');
-      if (tabAiBtn) tabAiBtn.classList.toggle('xft-tab-active', t === 'ai');
+      if (tabFilesBtn) tabFilesBtn.ui({ active: t === 'media' });
+      if (tabLinksBtn) tabLinksBtn.ui({ active: t === 'links' });
+      if (tabAiBtn) tabAiBtn.ui({ active: t === 'ai' });
       if (subtabsEl) subtabsEl.hidden = t !== 'media';
       if (selWrapEl) selWrapEl.hidden = t !== 'media';
       if (panelOrdSel) panelOrdSel.hidden = t === 'ai'; // sorting orders nothing on the AI tab
-      if (panelJumpsEl) panelJumpsEl.hidden = t === 'ai'; // AI chat keeps its own scroll
+      panelJumpsHidden = t === 'ai'; // AI chat keeps its own scroll
+      paintJumpBtns();
       if (linksBarEl) linksBarEl.hidden = t !== 'links';
       renderPanelBody();
     }
@@ -61,7 +58,7 @@
       paintSelection();
       clearVRows(); // different kind filter -> different item list
       for (const k of ['all', 'image', 'video', 'album']) {
-        if (subTabBtns[k]) subTabBtns[k].classList.toggle('xft-tab-active', k === t);
+        if (subTabBtns[k]) subTabBtns[k].ui({ active: k === t });
       }
       // the group-by select has no effect on the Album sub-tab (grouping is
       // forced to album there) — hide it instead of leaving a dead control
@@ -88,13 +85,13 @@
       // other badges and the download gate.
       const badge = (k, n) => {
         if (!subTabBtns[k]) return;
-        subTabBtns[k].textContent = subTabLabel(k) + ' ' + n;
+        subTabBtns[k].ui({ label: subTabLabel(k) + ' ' + n });
       };
       const exact = itemCount !== undefined ? itemCount : null;
       badge('all', panelSubTab === 'all' && exact !== null ? exact : c.all);
       badge('image', panelSubTab === 'image' && exact !== null ? exact : c.image);
       badge('video', panelSubTab === 'video' && exact !== null ? exact : c.video);
-      if (subTabBtns.album) subTabBtns.album.textContent = 'Album ' + (c.albums || 0); // badge = album count, not child items (0.26.3)
+      if (subTabBtns.album) subTabBtns.album.ui({ label: 'Album ' + (c.albums || 0) }); // badge = album count, not child items (0.26.3)
       if (panelCountEl && exact !== null) {
         panelCountEl.textContent = panelSubTab === 'album'
           ? c.album + ' items in ' + (c.albums || 0) + ((c.albums || 0) === 1 ? ' album' : ' albums')
@@ -152,29 +149,22 @@
       bar.title = 'Arrow keys to browse';
       const info = document.createElement('span');
       info.textContent = (viewerIndex + 1) + '/' + viewerItems.length + ' · [#' + it.pos + '] ' + (it.author || '?');
-      const prev = mkBtn('Prev', () => openViewerAt(viewerIndex - 1), null, 'chevron-left');
-      const next = mkBtn('Next', () => openViewerAt(viewerIndex + 1), null, 'chevron-right');
-      prev.disabled = viewerIndex === 0;
-      next.disabled = viewerIndex === viewerItems.length - 1;
-      const go = mkBtn('Go to comment', () => { jumpTo(it.postId); }); // viewer stays open — user request
+      const prev = uiButton({ label: 'Prev', icon: 'chevron-left', disabled: viewerIndex === 0, onClick: () => openViewerAt(viewerIndex - 1) });
+      const next = uiButton({ label: 'Next', icon: 'chevron-right', disabled: viewerIndex === viewerItems.length - 1, onClick: () => openViewerAt(viewerIndex + 1) });
+      const go = uiButton({ label: 'Go to comment', onClick: () => { jumpTo(it.postId); } }); // viewer stays open — user request
       // per-item actions (0.31): one-file download through the shared
       // engine + dashboard, the original in a new tab, natural-size toggle
       const full = gridItems.find((x) => x.url === it.url) || null; // job builder wants the record-backed item
-      const dlOne = mkBtn('Download', () => { if (!dlRun.running && full) dlBegin(buildDlJobs([full]).jobs, null); });
-      dlOne.disabled = !full || it.kind === 'album';
-      dlOne.title = 'Download this file';
-      const openOrig = mkBtn('Open original', () => { try { window.open(it.url, '_blank', 'noopener'); } catch (e) {} });
-      openOrig.title = 'Open the file in a new tab';
+      const dlOne = uiButton({ label: 'Download', title: 'Download this file', disabled: !full || it.kind === 'album', onClick: () => { if (!dlRun.running && full) dlBegin(buildDlJobs([full]).jobs, null); } });
+      const openOrig = uiButton({ label: 'Open original', title: 'Open the file in a new tab', onClick: () => { try { window.open(it.url, '_blank', 'noopener'); } catch (e) {} } });
       // the label names the CURRENT mode; aria-pressed carries the state
-      const fit = mkBtn('Fit', () => {
+      const fit = uiButton({ label: 'Fit', title: 'Switch between fit-to-stage and natural size', hidden: it.kind !== 'image', onClick: () => {
         const on = v.classList.toggle('xft-vfit');
-        fit.textContent = on ? '1:1' : 'Fit';
+        fit.ui({ label: on ? '1:1' : 'Fit' });
         fit.setAttribute('aria-pressed', on ? 'true' : 'false');
-      });
-      fit.setAttribute('aria-pressed', 'false');
-      fit.title = 'Switch between fit-to-stage and natural size';
-      fit.hidden = it.kind !== 'image'; // 1:1 has no meaning for an embed player
-      const close = mkBtn('Close', closeViewer, null, 'x', true);
+      } });
+      fit.setAttribute('aria-pressed', 'false'); // 1:1 has no meaning for an embed player
+      const close = uiButton({ label: 'Close', icon: 'x', iconOnly: true, onClick: closeViewer });
       bar.append(info, prev, next, go, dlOne, openOrig, fit, close);
       v.append(bar, stage || mediaBox);
       if (viewerItems.length > 1) {
