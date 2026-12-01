@@ -122,30 +122,24 @@
       viewerIndex = i;
       const it = viewerItems[i];
       closeViewer(true); // navigation swaps instantly — no close animation
-      const v = document.createElement('div');
-      v.id = 'xft-viewer';
+      const v = uiEl({ tag: 'div', attrs: { id: 'xft-viewer' } });
       if (!nav) v.classList.add('xft-vwin'); // animate only a fresh open
-      const media = buildMediaEl(it.kind, it.url, false, it.page || '', it.poster || '');
+      const media = uiMedia({ kind: it.kind, url: it.url, thumb: false, pageUrl: it.page || '', poster: it.poster || '' });
       // every viewer media sits in a FIXED-HEIGHT stage so paging next/prev
       // never shifts the bar/filmstrip; the slot inside is sized to the
       // image's own aspect once loaded (small images upscale to fill)
       let mediaBox = media;
       let stage = null;
       if (it.kind === 'image' || it.kind === 'video') {
-        stage = document.createElement('div');
-        stage.className = 'xft-vstage';
-        mediaBox = document.createElement('div');
+        stage = uiEl({ tag: 'div', className: 'xft-vstage' });
         // image slots shrink to the image's own aspect once loaded (no
-        // black side gaps on vertical photos); video keeps the 16:9 box
-        mediaBox.className = 'xft-vslot xft-loading' + (it.kind === 'image' ? ' xft-vimg' : '');
-        mediaBox.appendChild(media);
+        // black side gaps on vertical photos); video keeps the 16:9 box;
+        // the slot is a uiMediaFrame (0.37.0) — loading / broken are patches
+        mediaBox = uiMediaFrame({ className: 'xft-vslot' + (it.kind === 'image' ? ' xft-vimg' : ''), state: 'loading', children: media });
         stage.appendChild(mediaBox);
       }
-      const bar = document.createElement('div');
-      bar.className = 'xft-viewer-bar';
-      bar.title = 'Arrow keys to browse';
-      const info = document.createElement('span');
-      info.textContent = (viewerIndex + 1) + '/' + viewerItems.length + ' · [#' + it.pos + '] ' + (it.author || '?');
+      const bar = uiEl({ tag: 'div', className: 'xft-viewer-bar', attrs: { title: 'Arrow keys to browse' } });
+      const info = uiEl({ tag: 'span', children: (viewerIndex + 1) + '/' + viewerItems.length + ' · [#' + it.pos + '] ' + (it.author || '?') });
       const prev = uiButton({ label: 'Prev', icon: 'chevron-left', disabled: viewerIndex === 0, onClick: () => openViewerAt(viewerIndex - 1) });
       const next = uiButton({ label: 'Next', icon: 'chevron-right', disabled: viewerIndex === viewerItems.length - 1, onClick: () => openViewerAt(viewerIndex + 1) });
       const go = uiButton({ label: 'Go to comment', onClick: () => { jumpTo(it.postId); } }); // viewer stays open — user request
@@ -165,16 +159,17 @@
       bar.append(info, prev, next, go, dlOne, openOrig, fit, close);
       v.append(bar, stage || mediaBox);
       if (viewerItems.length > 1) {
-        const strip = document.createElement('div');
-        strip.className = 'xft-viewer-strip';
+        const strip = uiEl({ tag: 'div', className: 'xft-viewer-strip' });
         const from = Math.max(0, viewerIndex - 15);
         const to = Math.min(viewerItems.length, viewerIndex + 16);
         for (let k = from; k < to; k++) {
           const t = viewerItems[k];
-          const th = document.createElement('div');
-          th.className = 'xft-vthumb' + (k === viewerIndex ? ' xft-vthumb-active' : '');
-          if (k === viewerIndex) th.setAttribute('aria-current', 'true');
-          th.appendChild(buildMediaEl(t.kind, t.url, true, '', t.poster || ''));
+          // a filmstrip thumb is a uiMediaFrame (0.37.0): broken is a patch
+          const th = uiMediaFrame({
+            className: 'xft-vthumb' + (k === viewerIndex ? ' xft-vthumb-active' : ''),
+            attrs: k === viewerIndex ? { 'aria-current': 'true' } : {},
+            children: uiMedia({ kind: t.kind, url: t.url, thumb: true, poster: t.poster || '' })
+          });
           const idx = k;
           th.addEventListener('click', () => openViewerAt(idx));
           strip.appendChild(th);
@@ -195,7 +190,7 @@
       // cached-complete images never fire load — size their slot now
       if (it.kind === 'image' && media.complete && media.naturalWidth) {
         sizeVImgSlot(mediaBox, media);
-        mediaBox.classList.remove('xft-loading');
+        mediaBox.ui({ state: 'ok' });
       }
       viewerKeyHandler = (e) => {
         if (e.key === 'ArrowLeft') openViewerAt(viewerIndex - 1);

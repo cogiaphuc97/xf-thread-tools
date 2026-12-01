@@ -34,7 +34,7 @@ test('bundle copy lock: no leaked ids, no lowercase settings labels', () => {
 test('bundle is a userscript with current version header', () => {
   const text = readFileSync(bundlePath, 'utf8');
   assert.ok(text.startsWith('// ==UserScript=='), 'meta header first');
-  assert.match(text, /@version\s+0\.36\.0/);
+  assert.match(text, /@version\s+0\.37\.0/);
   // 0.28.2: gofile albums default-on — the shipped default must carry the host
   assert.match(text, /albumHosts:\s*\['gofile\.io'\]/);
   assert.match(text, /@grant\s+GM_xmlhttpRequest/);
@@ -131,7 +131,34 @@ test('every input, textarea, label, details, summary and button comes from src/u
   assert.ok(!/createElement\(\s*['"]option['"]\s*\)/.test(bundle), 'bundle creates an <option>');
 });
 
-// 0.35.0 (R19 / L6): every component function in src/ui/rt-ui.js has a row
+// 0.37.0 (AC-23b): the content migration — cells, headers, link rows, the
+// media builders, the viewer media and the replies widget create nothing
+// outside src/ui/rt-ui.js. The stage-5 / stage-6 files (surfaces, AI tab,
+// page widgets, the download save anchor, the thumb canvas) still create
+// elements and are listed here until their stage; stage 6 (L1) drops the list
+test('content migration: no document.createElement outside src/ui/rt-ui.js in the migrated files (AC-23b)', () => {
+  const PENDING = { 'rt-panel.js': 'stage 5 (uiSurface)', 'rt-aitab.js': 'stage 5 (uiMessage / uiRichText)', 'rt-sorter.js': 'stage 6 (page widgets)', 'rt-download.js': 'stage 6 (the save anchor)', 'rt-thumbcache.js': 'the OffscreenCanvas fallback canvas (media, not UI)' };
+  const seen = {};
+  for (const [f, text] of listFragments()) {
+    const n = (text.match(/document\.createElement\b/g) || []).length;
+    if (n) seen[f] = n;
+    if (f === 'ui/rt-ui.js') { assert.ok(n >= 1, 'rt-ui.js is the creation site'); continue; }
+    if (f === 'rt-boot.js') { assert.equal(n, 1, 'rt-boot.js creates the one <style> element'); assert.match(text, /createElement\('style'\)/); continue; }
+    if (PENDING[f]) continue;
+    assert.equal(n, 0, f + ' still calls document.createElement');
+  }
+  for (const f of Object.keys(PENDING)) assert.ok(seen[f], 'pending list is stale: ' + f + ' no longer creates elements — drop it');
+  // the one named exception: the SVG namespace call in the icon builder
+  const icons = read('rt-icons.js');
+  assert.equal((icons.match(/createElementNS\(/g) || []).length, 1, 'rt-icons.js builds its svg with createElementNS');
+  // the builders this story moved are gone from the fragments (rt-ui.js
+  // only names the old one in a comment)
+  for (const [f, text] of listFragments()) if (f !== 'ui/rt-ui.js') assert.ok(!/\bbuildMediaEl\b|\bfaviconFor\b/.test(text), f + ' still names a builder that moved into rt-ui.js');
+  const bundle = readFileSync(bundlePath, 'utf8');
+  assert.ok(!/function buildMediaEl|\bfaviconFor\b/.test(bundle), 'bundle still holds buildMediaEl / faviconFor');
+});
+
+// 0.37.0 (R19 / L6): every component function in src/ui/rt-ui.js has a row
 // in src/ui/CLAUDE.md (props exactly as built); the probes reach each one
 // through the test hook
 test('every component in src/ui/rt-ui.js is documented in src/ui/CLAUDE.md and exposed on the test hook (R19)', () => {

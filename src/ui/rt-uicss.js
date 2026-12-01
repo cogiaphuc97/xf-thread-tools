@@ -184,9 +184,10 @@
       '.xft-cell-label{position:absolute;left:0;right:0;bottom:0;background:hsl(240 10% 3.9%/.86);color:hsl(0 0% 98%);font-size:10px;padding:2px 5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}',
       // shadcn Badge (secondary) for the play marker
       // the play chip is centred (0.31): the top-right corner belongs to
-      // the selection checkbox
-      '.xft-cell-badge{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:32px;height:32px;display:flex;align-items:center;justify-content:center;background:hsl(240 10% 3.9%/.72);color:hsl(0 0% 98%);border-radius:9999px;font-size:16px;pointer-events:none}',
-      '.xft-cell-badge.xft-badge-album{top:4px;left:4px;transform:none;width:auto;height:auto;display:block;padding:1px 7px;font-size:10px;font-weight:500}',
+      // the selection checkbox. Scoped under .xft-cell since 0.37.0: the
+      // badges are uiBadge (xft-badge chip chrome) and these rules must win
+      '.xft-cell .xft-cell-badge{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:32px;height:32px;padding:0;line-height:normal;display:flex;align-items:center;justify-content:center;background:hsl(240 10% 3.9%/.72);color:hsl(0 0% 98%);border-radius:9999px;font-size:16px;pointer-events:none}',
+      '.xft-cell .xft-cell-badge.xft-badge-album{top:4px;left:4px;transform:none;width:auto;height:auto;display:block;padding:1px 7px;font-size:10px;font-weight:500;line-height:inherit}',
       '.xft-selbox{position:absolute;top:4px;right:4px;z-index:2;width:16px;height:16px;margin:0;cursor:pointer;opacity:0;transition:opacity .12s}',
       '.xft-cell:hover .xft-selbox,.xft-cell.xft-sel .xft-selbox{opacity:1}',
       '.xft-cell.xft-sel{box-shadow:inset 0 0 0 2px hsl(var(--xft-primary)),0 0 0 2px hsl(var(--xft-primary))}',
@@ -199,11 +200,15 @@
       // (loading) and the broken-link placeholder (gone): muted, breathing, retry hint
       '.xft-cell.xft-stalled{opacity:.45;animation:xft-skel-pulse 1.6s ease-in-out infinite}',
       '.xft-cell.xft-stalled::before{content:"";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-right:48px;pointer-events:none;background:hsl(var(--xft-muted-fg)) calc(50% - 24px) center/14px no-repeat;-webkit-mask:var(--xft-i-refresh) calc(50% - 24px) center/14px no-repeat;mask:var(--xft-i-refresh) calc(50% - 24px) center/14px no-repeat}',
-      '.xft-cell.xft-stalled::after{content:"retrying";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-left:48px;font-size:11px;font-weight:500;white-space:nowrap;color:hsl(var(--xft-muted-fg));pointer-events:none}',
+      // the caption is a real uiText in a .xft-frame-note overlay (0.37.0,
+      // uiMediaFrame creates it on entering stalled / broken and removes it
+      // on leaving) — not CSS content; the rules below keep the old ::after box
+      '.xft-frame-note{display:none}',
+      '.xft-cell .xft-frame-note{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-left:48px;font-size:11px;font-weight:500;white-space:nowrap;color:hsl(var(--xft-muted-fg));pointer-events:none}',
+      '.xft-cell.xft-broken .xft-frame-note{padding-left:56px}',
       // a dead link renders as an explicit placeholder, never a black void
       '.xft-cell.xft-broken,.xft-vthumb.xft-broken{background:hsl(var(--xft-muted))}',
       '.xft-cell.xft-broken::before{content:"";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-right:56px;pointer-events:none;background:hsl(var(--xft-muted-fg)) calc(50% - 28px) center/14px no-repeat;-webkit-mask:var(--xft-i-alert) calc(50% - 28px) center/14px no-repeat;mask:var(--xft-i-alert) calc(50% - 28px) center/14px no-repeat}',
-      '.xft-cell.xft-broken::after{content:"broken link";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-left:56px;font-size:11px;font-weight:500;white-space:nowrap;color:hsl(var(--xft-muted-fg));pointer-events:none}',
       '.xft-vthumb.xft-broken::after{content:"";position:absolute;inset:0;background:hsl(0 0% 98%/.7) center/16px no-repeat;-webkit-mask:var(--xft-i-alert) center/16px no-repeat;mask:var(--xft-i-alert) center/16px no-repeat}',
       // ---- links table ----
       '.xft-lrow{display:grid;grid-template-columns:170px 1fr;gap:8px;align-items:baseline;padding:3px 0;border-bottom:1px solid hsl(var(--xft-border)/.5)}',
@@ -414,7 +419,11 @@
       '.xft-progress.xft-dlprog,.xft-progress.xft-dlrowbar{margin-right:0}',
       '.xft-progress.xft-tone-destructive>.xft-progress-fill{background:hsl(var(--xft-destructive))}',
       '.xft-note.xft-tone-info{color:hsl(var(--xft-primary));background:hsl(var(--xft-primary)/.14)}',
-      '.xft-note.xft-tone-error{color:hsl(var(--xft-destructive));background:hsl(var(--xft-destructive)/.14)}'
+      '.xft-note.xft-tone-error{color:hsl(var(--xft-destructive));background:hsl(var(--xft-destructive)/.14)}',
+      // ---- uiTable (0.37.0): a host table has no colours of its own — the
+      // forum's text colour flows in. The legacy rules above (xft-rrow,
+      // xft-rhead, xft-rdate, xft-rsnip) style the replies widget
+      '.xft-table.xft-table-host,.xft-table-host .xft-trow,.xft-table-host .xft-tcell{color:inherit}'
       ];
     }
 

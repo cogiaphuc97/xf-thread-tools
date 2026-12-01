@@ -141,6 +141,12 @@ async function main() {
     check('row links absolutized to /threads/777/post-N/', !!rows && rows[0].num === fxOrigin + '/threads/777/post-2/' && rows[1].num.indexOf('/post-3/') !== -1 && rows[0].txt === '#2', JSON.stringify(rows));
     check('snippet URL linkified (DOM-safe)', !!rows && rows[0].link === 'https://example.net/x' && rows[1].link === '', JSON.stringify(rows));
 
+    // 0.37.0 (AC-23): the table is a uiTable in host mode — the table, its
+    // rows and cells compute to the colour they inherit (no palette of
+    // their own), the head row and cell classes are the legacy ones
+    const hostColours = await ev(cdp, `(() => { const w = document.querySelector('.xft-rwrap[data-xft-pid="1"]'); const t = w.querySelector('.xft-rtable'); if (!t) return null; const inc = getComputedStyle(w).color; const parts = [...t.querySelectorAll('.xft-rrow, .xft-rrow > span')]; /* the post link keeps the page's link colour, as before */ return { inc, table: getComputedStyle(t).color, bad: parts.filter((e) => getComputedStyle(e).color !== inc).map((e) => e.className), cls: t.className, head: (t.querySelector('.xft-rhead') || {}).className, headText: [...t.querySelectorAll('.xft-rhead span')].map((s) => s.textContent).join('|'), rowKids: [...t.querySelectorAll('.xft-rrow:not(.xft-rhead)')].every((r) => r.children.length === 3 && r.children[0].className === 'xft-rnum' && r.children[1].className === 'xft-rdate' && r.children[2].className === 'xft-rsnip') }; })()`);
+    check('table is a host uiTable: colour inherited by table, rows, cells (AC-23)', !!hostColours && hostColours.table === hostColours.inc && hostColours.bad.length === 0 && hostColours.cls === 'xft-rtable xft-table xft-table-host' && /xft-rrow xft-rhead/.test(hostColours.head) && hostColours.headText === 'Post #|Date|Reply' && hostColours.rowKids, JSON.stringify(hostColours));
+
     // exactly ONE search hit so far
     check('one search fetch', fx.searchHits() === 1, 'hits=' + fx.searchHits());
 

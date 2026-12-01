@@ -207,7 +207,7 @@
       "name": "rt-ui",
       "file": "src/ui/rt-ui.js",
       "anchor": "uiEl",
-      "desc": "UI components (0.34): uiEl (the only createElement site), uiIcon, uiSpinner, uiText, uiBadge, uiButton (float prop included), uiLayout. Every element carries el.ui(patch); updates never rebuild nodes. Registered before every consumer. Guide: src/ui/CLAUDE.md."
+      "desc": "UI components: uiEl (the only createElement site), uiIcon, uiSpinner, uiText, uiBadge, uiButton (float prop included), uiLayout, forms / navigation (uiTextInput ... uiEdgeTab), feedback (uiProgress ... uiEmpty), content (uiIconBox, uiMediaFrame, uiMedia, uiGroupHeader, uiLinkRow, uiTable). Every element carries el.ui(patch); updates never rebuild nodes. Registered before every consumer. Guide: src/ui/CLAUDE.md."
     },
     {
       "name": "rt-uicss",
@@ -315,7 +315,7 @@
       "name": "rt-media",
       "file": "src/rt-media.js",
       "anchor": "attachTilePoster",
-      "desc": "Media element builders: tile poster attach (event-time cell resolve), loadSwapImg (referer policy + cache-bust retry), buildMediaEl (loading gate, HQ swap, album thumbs)."
+      "desc": "Media loading helpers: tile poster attach (event-time cell resolve), loadSwapImg (referer policy + cache-bust retry), viewer video autoplay. The media element builder is uiMedia in rt-ui.js (0.37.0)."
     },
     {
       "name": "rt-chrome",

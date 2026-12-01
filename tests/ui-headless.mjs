@@ -515,6 +515,102 @@ async function phaseMain() {
       return bad.length ? bad : true;
     });
 
+    // ---------- US-004 (0.37.0): the content components ----------
+    // same contract: created with every prop, patched with a new value for
+    // EVERY prop; child nodes created at creation stay attached
+    await ac('AC-0g', 'component contract (content): create with props, patch every prop — same child nodes, new values live', async () => {
+      const r = await ev(cdp, `(async () => {
+        const U = window.__XFT_UI_FOR_TESTS;
+        const host = document.createElement('div'); host.id = 'xft-ctest4'; document.body.prepend(host); window.scrollTo(0, 0);
+        const out = {};
+        // uiIconBox: the root is the img; a failed load replaces it by the fallback letter
+        const ib = U.uiIconBox({ src: '/nope.ico', fallback: 'E', size: 16, title: 'T', className: 'xft-ctest-ib' }); host.appendChild(ib);
+        ib.ui({ src: '/nope2.ico', fallback: 'F', size: 20, title: 'T2', className: 'xft-ctest-ib2' });
+        out.iconbox = { tag: ib.tagName, w: ib.getAttribute('width'), h: ib.getAttribute('height'), title: ib.getAttribute('title'), cls: ib.className, src: ib.getAttribute('src'), ref: ib.getAttribute('referrerpolicy'), read: ib.ui().fallback };
+        await new Promise((res) => { const t = setTimeout(res, 4000); ib.addEventListener('error', () => { clearTimeout(t); res(); }); });
+        out.iconboxFallback = { attached: ib.isConnected, text: host.lastChild === ib ? null : host.lastChild.nodeValue, hostText: host.textContent, n: host.childNodes.length };
+        ib.ui({ src: '/nope3.ico' });
+        out.iconboxBack = { attached: ib.isConnected, last: host.lastChild === ib, src: ib.getAttribute('src') };
+        const ib2 = U.uiIconBox({ src: '/nope.ico', fallback: null, size: 14 }); host.appendChild(ib2);
+        await new Promise((res) => { const t = setTimeout(res, 4000); ib2.addEventListener('error', () => { clearTimeout(t); res(); }); });
+        out.iconboxRemoved = !ib2.isConnected;
+        // uiGroupHeader
+        let jumps = [];
+        const act0 = U.uiButton({ label: 'A0' }), act1 = U.uiButton({ label: 'A1' });
+        const gh = U.uiGroupHeader({ icon: 'https://example.test/a/abc', label: 'L0', href: 'https://example.test/a/abc', title: 'T0', count: '3', action: act0, sub: false, onJump: () => jumps.push(0) }); host.appendChild(gh);
+        const gLabel = gh.querySelector('.xft-glabel'), gIcon = gh.querySelector('.xft-gicon'), gCount = gh.querySelector('.xft-gcount'), gLine = gh.querySelector('.xft-gline');
+        gh.ui({ icon: 'https://other.test/a/def', label: 'L1', href: 'https://other.test/a/def', title: 'T1', count: '4', action: act1, sub: true, onJump: () => jumps.push(1) });
+        gh.click();
+        out.header = { labelSame: gh.querySelector('.xft-glabel') === gLabel, label: gLabel.textContent, href: gLabel.getAttribute('href'), linkTitle: gLabel.getAttribute('title'), target: gLabel.target, title: gh.getAttribute('title'), countSame: gh.querySelector('.xft-gcount') === gCount, count: gCount.textContent, action: gh.lastChild === act1 && act0.isConnected === false, iconSame: gh.querySelector('.xft-gicon') === gIcon, iconSrc: (gIcon.querySelector('img') || {}).getAttribute ? gIcon.querySelector('img').getAttribute('src') : null, order: [...gh.children].map((c) => c.className.split(' ')[0]).join('|'), cls: gh.className, jumps: jumps.slice(), read: gh.ui().label };
+        gh.ui({ count: null, action: null, onJump: null, sub: false }); gh.click();
+        out.header2 = { countGone: !gh.querySelector('.xft-gcount'), actionGone: gh.lastChild === gLine, cls: gh.className, jumps: jumps.slice() };
+        const gh2 = U.uiGroupHeader({ label: 'plain' }); host.appendChild(gh2);
+        out.headerPlain = { kids: gh2.childNodes.length, tag: gh2.firstChild.tagName, cls: gh2.className, text: gh2.textContent };
+        // uiLinkRow
+        let copies = [];
+        const lr = U.uiLinkRow({ icon: '/fav1.ico', href: 'https://example.test/1', label: 'https://example.test/1', note: 'n0', title: 't0', onCopy: (e) => copies.push(e.currentTarget.textContent + ':' + e.currentTarget.tagName) }); host.appendChild(lr);
+        const lNote = lr.firstChild, lImg = lr.querySelector('.xft-lico'), lA = lr.querySelector('a'), lBtn = lr.querySelector('button');
+        lr.ui({ icon: '/fav2.ico', href: 'https://example.test/2', label: 'https://example.test/2', note: 'n1', title: 't2', onCopy: (e) => copies.push('2:' + e.currentTarget.className) });
+        lBtn.click(); lBtn.click();
+        out.linkrow = { noteSame: lr.firstChild === lNote, note: lNote.textContent, noteTag: lNote.tagName, noteCls: lNote.className, imgSame: lr.querySelector('.xft-lico') === lImg, imgSrc: lImg.getAttribute('src'), imgSize: lImg.getAttribute('width'), aSame: lr.querySelector('a') === lA, text: lA.textContent, href: lA.getAttribute('href'), title: lA.getAttribute('title'), rel: lA.getAttribute('rel'), btnLabel: lBtn.textContent, btnCls: lBtn.className, cls: lr.className, order: [...lr.querySelector('.xft-lcell-link').children].map((c) => c.tagName).join('|'), copies: copies.slice(), read: lr.ui().href };
+        const noteNode = U.uiEl({ tag: 'div', children: 'node note' });
+        lr.ui({ note: noteNode }); out.linkrow2 = { first: lr.firstChild === noteNode, cls: lr.className };
+        lr.ui({ note: null, icon: null }); out.linkrow3 = { kids: lr.childNodes.length, imgGone: !lr.querySelector('.xft-lico'), cls: lr.className };
+        // uiMedia: the element is the img / video / tile itself; url and poster are live writes
+        const im = U.uiMedia({ kind: 'image', url: '/img/1.png', thumb: false, poster: '', pageUrl: '' }); host.appendChild(im);
+        im.ui({ url: '/img/2.png', poster: '/p.jpg', pageUrl: '/img/xyz', kind: 'video', thumb: true });
+        out.mediaImg = { tag: im.tagName, src: im.getAttribute('src'), read: [im.ui().kind, im.ui().thumb, im.ui().pageUrl, im.ui().poster].join('|'), cls: im.className };
+        const vt = U.uiMedia({ kind: 'video', url: '/v/clip.mp4', thumb: true, poster: '' });
+        const et = U.uiMedia({ kind: 'embed', url: '/ifr/rgtest1', thumb: true, poster: '' });
+        out.mediaTiles = [vt.tagName, vt.className, et.tagName, et.className].join('|');
+        // uiMediaFrame: the overlay is created on stalled / broken, removed on ok
+        const a = U.uiEl({ tag: 'i', children: 'a' }), b = U.uiEl({ tag: 'b', children: 'b' });
+        const fr = U.uiMediaFrame({ state: 'loading', fit: false, className: 'xft-cell', attrs: { 'data-xft-url': 'u' }, children: [a, b] }); host.appendChild(fr);
+        const k0 = [...fr.childNodes];
+        fr.ui({ state: 'stalled', fit: true });
+        const note1 = fr.lastChild;
+        out.frameStalled = { kids: [...fr.childNodes].slice(0, 2).every((n, i) => n === k0[i]), n: fr.childNodes.length, cls: fr.className, note: note1.className, text: note1.textContent, tn: note1.firstChild.firstChild.nodeType, fit: fr.classList.contains('xft-vfit'), url: fr.dataset.xftUrl };
+        fr.ui({ state: 'broken' });
+        out.frameBroken = { same: fr.lastChild === note1, text: note1.textContent, cls: fr.className };
+        fr.ui({ state: 'ok', fit: false });
+        out.frameOk = { n: fr.childNodes.length, kidsSame: [...fr.childNodes].every((n, i) => n === k0[i]), cls: fr.className, read: fr.ui().state };
+        const c2 = U.uiEl({ tag: 'i', children: 'c2' });
+        fr.ui({ children: [c2] }); out.frameChildren = [fr.childNodes.length, fr.firstChild === c2].join('|');
+        // uiTable
+        const cellNode = U.uiEl({ tag: 'b', children: 'N' });
+        const tb = U.uiTable({ columns: ['A', 'B'], rows: [['1', '2']], emptyText: 'none', host: false }); host.appendChild(tb);
+        tb.ui({ columns: ['X'], rows: [[cellNode], ['3']], emptyText: 'e2', host: true });
+        const rows = tb.querySelectorAll('.xft-rrow:not(.xft-rhead)');
+        out.table = { head: (tb.querySelector('.xft-rhead') || {}).textContent, n: rows.length, first: rows[0] ? rows[0].firstChild === cellNode : null, second: rows[1] ? rows[1].textContent : null, cls: tb.className, read: [tb.ui().host, tb.ui().emptyText].join('|') };
+        tb.ui({ rows: [] });
+        out.tableEmpty = { text: tb.textContent, head: !!tb.querySelector('.xft-rhead'), rows: tb.querySelectorAll('.xft-rrow').length };
+        host.remove();
+        return out;
+      })()`);
+      const bad = [];
+      const IB = r.iconbox || {}, IBF = r.iconboxFallback, IBB = r.iconboxBack, IBR = r.iconboxRemoved, H = r.header || {}, H2 = r.header2 || {}, HP = r.headerPlain, L = r.linkrow || {}, L2 = r.linkrow2, L3 = r.linkrow3, MI = r.mediaImg || {}, MT = r.mediaTiles, FS = r.frameStalled || {}, FB = r.frameBroken || {}, FO = r.frameOk || {}, FC = r.frameChildren, T = r.table || {}, TE = r.tableEmpty;
+      if (!r.iconbox) return r;
+      if (IB.tag !== 'IMG' || IB.w !== '20' || IB.h !== '20' || IB.title !== 'T2' || IB.cls !== 'xft-ctest-ib2' || IB.src !== '/nope2.ico' || IB.ref !== 'no-referrer' || IB.read !== 'F') bad.push('uiIconBox ' + JSON.stringify(IB));
+      if (!IBF || IBF.attached || IBF.text !== 'F' || IBF.n !== 1) bad.push('uiIconBox fallback ' + JSON.stringify(IBF));
+      if (!IBB || !IBB.attached || !IBB.last || IBB.src !== '/nope3.ico') bad.push('uiIconBox back ' + JSON.stringify(IBB));
+      if (!IBR) bad.push('uiIconBox without fallback must remove the img');
+      if (!H.labelSame || H.label !== 'L1' || H.href !== 'https://other.test/a/def' || H.linkTitle !== 'Open the album page' || H.target !== '_blank' || H.title !== 'T1' || !H.countSame || H.count !== '4' || !H.action || !H.iconSame || H.iconSrc !== 'https://other.test/favicon.ico' || H.order !== 'xft-gicon|xft-glabel|xft-gcount|xft-gline|xft-btn' || !/^xft-ghead xft-gsub xft-galbum xft-gjump$/.test(H.cls) || JSON.stringify(H.jumps) !== '[1]' || H.read !== 'L1') bad.push('uiGroupHeader ' + JSON.stringify(H));
+      if (!H2.countGone || !H2.actionGone || H2.cls !== 'xft-ghead xft-galbum' || JSON.stringify(H2.jumps) !== '[1]') bad.push('uiGroupHeader cleared ' + JSON.stringify(H2));
+      if (!HP || HP.kids !== 2 || HP.tag !== 'SPAN' || HP.cls !== 'xft-ghead' || HP.text !== 'plain') bad.push('uiGroupHeader plain ' + JSON.stringify(HP));
+      if (!L.noteSame || L.note !== 'n1' || L.noteTag !== 'DIV' || L.noteCls !== 'xft-lcell-label' || !L.imgSame || L.imgSrc !== '/fav2.ico' || L.imgSize !== '14' || !L.aSame || L.text !== 'https://example.test/2' || L.href !== 'https://example.test/2' || L.title !== 't2' || L.rel !== 'noopener noreferrer' || L.btnLabel !== 'Copy' || L.btnCls !== 'xft-btn xft-lcopy' || L.cls !== 'xft-lrow xft-lrow-first' || L.order !== 'IMG|A|BUTTON' || JSON.stringify(L.copies) !== '["2:xft-btn xft-lcopy","2:xft-btn xft-lcopy"]' || L.read !== 'https://example.test/2') bad.push('uiLinkRow ' + JSON.stringify(L));
+      if (!L2 || !L2.first || L2.cls !== 'xft-lrow xft-lrow-first') bad.push('uiLinkRow note node ' + JSON.stringify(L2));
+      if (!L3 || L3.kids !== 1 || !L3.imgGone || L3.cls !== 'xft-lrow') bad.push('uiLinkRow cleared ' + JSON.stringify(L3));
+      if (MI.tag !== 'IMG' || MI.src !== '/img/2.png' || MI.read !== 'video|true|/img/xyz|/p.jpg' || MI.cls !== '') bad.push('uiMedia ' + JSON.stringify(MI));
+      if (MT !== 'DIV|xft-vtile|DIV|xft-vtile') bad.push('uiMedia tiles ' + MT);
+      if (!FS.kids || FS.n !== 3 || FS.cls !== 'xft-cell xft-frame xft-vfit xft-stalled' || FS.note !== 'xft-frame-note' || FS.text !== 'retrying' || FS.tn !== 3 || !FS.fit || FS.url !== 'u') bad.push('uiMediaFrame stalled ' + JSON.stringify(FS));
+      if (!FB.same || FB.text !== 'broken link' || FB.cls !== 'xft-cell xft-frame xft-vfit xft-broken') bad.push('uiMediaFrame broken ' + JSON.stringify(FB));
+      if (!FO || FO.n !== 2 || !FO.kidsSame || FO.cls !== 'xft-cell xft-frame' || FO.read !== null) bad.push('uiMediaFrame ok ' + JSON.stringify(FO));
+      if (FC !== '1|true') bad.push('uiMediaFrame children ' + FC);
+      if (T.head !== 'X' || T.n !== 2 || !T.first || T.second !== '3' || T.cls !== 'xft-rtable xft-table xft-table-host' || T.read !== 'true|e2') bad.push('uiTable ' + JSON.stringify(T));
+      if (!TE || TE.text !== 'e2' || TE.head || TE.rows !== 0) bad.push('uiTable empty ' + JSON.stringify(TE));
+      return bad.length ? bad : true;
+    });
+
     // ---------- US-003: header state while idle + complete ----------
     await ac('AC-S1-1', 'Stop hidden while idle', async () => {
       const d = await ev(cdp, `(() => { const s = window.__ui.headBtn('Stop'); return s ? getComputedStyle(s).display : 'missing'; })()`);
@@ -983,8 +1079,74 @@ async function phaseMain() {
       const s = saves[0] || {};
       return /^127\.0\.0\.1_\d+ · album\.zip$/.test(s.name || '') && (s.entries || []).length === 3 ? true : s;
     });
+    // ---------- US-004 (0.37.0): the tile is a uiMediaFrame (AC-21) ----------
+    // a healthy tile keeps exactly the base child count; the stalled and
+    // broken captions are real text nodes in an overlay that comes and goes
+    // with the state, and their look is the one the CSS ::after had
+    const cellShape = (cdp, re) => ev(cdp, `(() => { const c = [...document.querySelectorAll('#xft-panel .xft-cell[data-xft-url]')].find((x) => ${re}.test(x.dataset.xftUrl)); return c ? { n: c.childNodes.length, kids: [...c.childNodes].map((k) => k.nodeType === 3 ? '#text' : k.tagName + (k.className ? '.' + k.className.split(' ').slice(0, 2).join('.') : '')).join('|'), frame: typeof c.ui === 'function', state: c.ui ? c.ui().state : null, cls: c.className, row: c.parentNode.className.split(' ')[0] } : null; })()`);
+    await ac('album-child tile', 'an album child is a frame with exactly the base child nodes (4: thumb, caption, checkbox, A badge) and no wrapper', async () => {
+      const r = await cellShape(cdp, '/\\/f\\/slug901$/');
+      return r && r.n === 4 && r.frame && r.state === null && r.row === 'xft-vrow' && r.kids === 'DIV.xft-vtile|SPAN.xft-cell-label.xft-text|INPUT.xft-selbox|SPAN.xft-cell-badge.xft-badge-album' ? true : r;
+    });
+    await scrollBody(cdp, 0, 500);
+    await ac('AC-22', 'the album header is a uiGroupHeader and its favicon box a uiIconBox with the letter fallback', async () => {
+      const h = await ev(cdp, `(() => { const h = document.querySelector('#xft-panel .xft-ghead.xft-galbum'); if (!h || typeof h.ui !== 'function') return { missing: true, heads: [...document.querySelectorAll('#xft-panel .xft-ghead')].map((x) => x.className) }; const ic = h.querySelector('.xft-gicon'); return { href: h.ui().href, label: h.querySelector('.xft-glabel').textContent, count: h.ui().count, icon: h.ui().icon, sub: h.ui().sub, fallback: ic.textContent, imgs: ic.querySelectorAll('img').length, jump: typeof h.ui().onJump === 'function', title: h.getAttribute('title'), btn: (h.querySelector('.xft-dlhead') || {}).textContent }; })()`);
+      return typeof h === 'object' && !h.missing && /^http.+\/a\/ab12$/.test(h.href) && h.icon === h.href && /· album$/.test(h.label) && h.count === '3' && h.sub === false && h.fallback === '1' && h.imgs === 0 && h.jump === false && h.title === null && h.btn === 'Download album' ? true : h;
+    });
     await ev(cdp, `window.__ui.subtab('all').click(); true`); await sleep(800);
     await scrollBody(cdp, 0, 500);
+
+    // ---------- US-004 (0.37.0): the tile is a uiMediaFrame (AC-21) ----------
+    // a healthy tile keeps exactly the base child count; the stalled and
+    // broken captions are real text nodes in an overlay that comes and goes
+    // with the state, and their look is the one the CSS ::after had
+    const overlayLook = (cdp, sel) => ev(cdp, `(() => {
+      const c = [...document.querySelectorAll('#xft-panel .xft-cell[data-xft-url]')].find((x) => ${sel}.test(x.dataset.xftUrl));
+      const note = c.querySelector('.xft-frame-note'); if (!note) return { note: null, n: c.childNodes.length };
+      const span = note.firstChild, cs = getComputedStyle(note), ss = getComputedStyle(span);
+      const ref = document.createElement('span'); ref.style.color = 'hsl(var(--xft-muted-fg))'; c.parentNode.appendChild(ref); const want = getComputedStyle(ref).color; ref.remove();
+      const cr = c.getBoundingClientRect(), tr = span.getBoundingClientRect();
+      return { text: note.textContent, tn: span.firstChild.nodeType, ownText: [...note.childNodes].filter((k) => k.nodeType === 3).length, n: c.childNodes.length, after: getComputedStyle(c, '::after').content, bg: cs.backgroundColor, color: ss.color, want, size: ss.fontSize, weight: ss.fontWeight, dx: Math.round((tr.left + tr.width / 2) - (cr.left + cr.width / 2)), dy: Math.round((tr.top + tr.height / 2) - (cr.top + cr.height / 2)), last: c.lastChild === note, disp: cs.display, cls: c.className, state: c.ui().state };
+    })()`);
+    await ac('AC-21a', 'healthy tiles keep the base child count (0.36.0: image 3, video 4) — no wrapper, frame on the cell', async () => {
+      const img = await cellShape(cdp, '/\\.png$/');
+      const vid = await cellShape(cdp, '/clip1\\.mp4$/');
+      const okImg = img && img.n === 3 && img.frame && img.state === null && img.row === 'xft-vrow' && img.kids === 'IMG.xft-ok|SPAN.xft-cell-label.xft-text|INPUT.xft-selbox';
+      const okVid = vid && vid.n === 4 && vid.frame && vid.row === 'xft-vrow' && vid.kids === 'DIV.xft-vtile|SPAN.xft-cell-label.xft-text|INPUT.xft-selbox|SPAN.xft-cell-badge.xft-badge';
+      return okImg && okVid ? true : { img, vid };
+    });
+    await ac('AC-21b', 'stalled and broken captions are text nodes in the frame overlay (not CSS content), look as the ::after did, and leave on recovery', async () => {
+      const sel = '/\\.png$/';
+      await ev(cdp, `(() => { const c = [...document.querySelectorAll('#xft-panel .xft-cell[data-xft-url]')].find((x) => ${sel}.test(x.dataset.xftUrl)); c.ui({ state: 'stalled' }); return true; })()`); await sleep(100);
+      const s = await overlayLook(cdp, sel);
+      await ev(cdp, `(() => { const c = [...document.querySelectorAll('#xft-panel .xft-cell[data-xft-url]')].find((x) => ${sel}.test(x.dataset.xftUrl)); c.ui({ state: 'broken' }); return true; })()`); await sleep(100);
+      const b = await overlayLook(cdp, sel);
+      await ev(cdp, `(() => { const c = [...document.querySelectorAll('#xft-panel .xft-cell[data-xft-url]')].find((x) => ${sel}.test(x.dataset.xftUrl)); c.ui({ state: 'ok' }); return true; })()`); await sleep(100);
+      const back = await cellShape(cdp, sel);
+      const bad = [];
+      if (!s.text) return { s, b, back };
+      for (const [o, text, dx] of [[s, 'retrying', 24], [b, 'broken link', 28]]) {
+        if (o.text !== text || o.tn !== 3 || o.ownText !== 0 || o.n !== 4 || o.after !== 'none' || o.bg !== 'rgba(0, 0, 0, 0)' || o.color !== o.want || o.size !== '11px' || o.weight !== '500' || o.disp !== 'flex' || !o.last || Math.abs(o.dx - dx) > 1 || Math.abs(o.dy) > 1) bad.push(JSON.stringify(o));
+      }
+      if (!/xft-stalled/.test(s.cls) || !/xft-broken/.test(b.cls) || /xft-stalled/.test(b.cls) || s.state !== 'stalled' || b.state !== 'broken') bad.push('state classes ' + s.cls + ' / ' + b.cls);
+      if (!back || back.n !== 3 || back.state !== null || back.cls !== 'xft-cell xft-frame') bad.push('recovery ' + JSON.stringify(back));
+      return bad.length ? bad : true;
+    });
+    await ac('AC-21c', 'a video tile too: the broken overlay sits over the play badge and leaves no node', async () => {
+      const sel = '/clip1\\.mp4$/';
+      await ev(cdp, `(() => { const c = [...document.querySelectorAll('#xft-panel .xft-cell[data-xft-url]')].find((x) => ${sel}.test(x.dataset.xftUrl)); c.ui({ state: 'broken' }); return true; })()`); await sleep(100);
+      const b = await overlayLook(cdp, sel);
+      await ev(cdp, `(() => { const c = [...document.querySelectorAll('#xft-panel .xft-cell[data-xft-url]')].find((x) => ${sel}.test(x.dataset.xftUrl)); c.ui({ state: 'ok' }); return true; })()`); await sleep(100);
+      const back = await cellShape(cdp, sel);
+      return b.text === 'broken link' && b.n === 5 && b.last && b.color === b.want && back.n === 4 && back.cls === 'xft-cell xft-frame' ? true : { b, back };
+    });
+    await ac('AC-22b', 'link rows are uiLinkRow: the anchor, its tooltip and the favicon slot come from the row; only a post\'s first row carries the label cell', async () => {
+      await ev(cdp, `window.__ui.tab('Links').click(); true`); await sleep(900);
+      const l = await ev(cdp, `(() => { const rows = [...document.querySelectorAll('#xft-panel .xft-lrow')]; const r = rows[0], a = r.querySelector('.xft-lcell-link a'); const li = r.querySelector('.xft-lico'); const anyImg = rows.map((x) => x.querySelector('.xft-lico')).find(Boolean); return { rows: rows.length, frames: rows.filter((x) => typeof x.ui === 'function').length, href: r.ui().href, label: r.ui().label, icon: r.ui().icon, aText: a.textContent, aHref: a.getAttribute('href'), title: a.getAttribute('title'), lico: li ? li.className + '|' + li.getAttribute('width') : null, anyImg: anyImg ? anyImg.className + '|' + anyImg.getAttribute('width') : null, note: r.firstChild.className, first: r.className, firstRows: rows.filter((x) => x.classList.contains('xft-lrow-first')).length, others: rows.filter((x) => !x.classList.contains('xft-lrow-first')), bad: rows.filter((x) => { const f = x.classList.contains('xft-lrow-first'); return f ? x.childNodes.length !== 2 || x.firstChild.className !== 'xft-lcell-label' || !x.ui().note || x.firstChild.getAttribute('title').indexOf('jump to post') < 0 : !/^xft-lrow( |$)/.test(x.className) || /xft-lrow-first/.test(x.className) || x.childNodes.length !== 2 || x.firstChild.className !== '' || x.firstChild.childNodes.length !== 0 || x.ui().note !== null || x.ui().spacer !== true; }).length }; })()`);
+      await ev(cdp, `window.__ui.tab('Media').click(); true`); await sleep(900);
+      await scrollBody(cdp, 0, 500);
+      return l.rows > 0 && l.frames === l.rows && l.bad === 0 && l.firstRows > 0 && l.href === l.aHref && l.label === l.aText && l.title === l.href && l.icon === new URL('/favicon.ico', l.aHref).href && (l.lico === null || l.lico === 'xft-lico xft-iconbox|14') && l.note === 'xft-lcell-label' && l.first === 'xft-lrow xft-lrow-first' && (l.anyImg === null || l.anyImg === 'xft-lico xft-iconbox|14') ? true : l;
+    });
 
     // ---------- US-006: readability ----------
     const contrast = async () => {

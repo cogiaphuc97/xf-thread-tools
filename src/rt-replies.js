@@ -29,17 +29,13 @@ function onRepliesToggle(btn, host, pid) {
   let wrap = host.querySelector('.xft-rwrap[data-xft-pid="' + pid + '"]');
   if (wrap) {
     const hidden = wrap.hasAttribute('hidden');
-    if (hidden) wrap.removeAttribute('hidden'); else wrap.setAttribute('hidden', '');
+    // the wrap is a uiEl: the attribute goes through ui() (attrs: null removes)
+    wrap.ui({ attrs: { hidden: hidden ? null : '' } });
     btn.ui({ label: hidden ? 'Hide replies' : 'View replies' });
     return;
   }
-  wrap = document.createElement('div');
-  wrap.className = 'xft-rwrap';
-  wrap.dataset.xftPid = pid;
-  const load = document.createElement('div');
-  load.className = 'xft-rload';
-  load.textContent = 'Loading replies…';
-  wrap.appendChild(load);
+  wrap = uiEl({ tag: 'div', className: 'xft-rwrap', attrs: { 'data-xft-pid': pid } });
+  wrap.appendChild(repliesLine('Loading replies…'));
   host.appendChild(wrap);
   btn.ui({ label: 'Hide replies' });
   if (repliesCache.has(pid)) { renderReplies(wrap, repliesCache.get(pid), false, ''); return; }
@@ -62,81 +58,45 @@ function onRepliesToggle(btn, host, pid) {
   gmGetText(url, done, fail);
 }
 
+// the loading / empty / error line: a uiText with the legacy class
+// (0.37.0); `grow` keeps it a block, as the old div was
+function repliesLine(text) {
+  return uiText({ className: 'xft-rload', value: text, grow: true });
+}
+
 function renderReplies(wrap, rows, more, searchUrl) {
   wrap.replaceChildren();
   if (!rows.length) {
-    const empty = document.createElement('div');
-    empty.className = 'xft-rload';
-    empty.textContent = 'No replies found.';
-    wrap.appendChild(empty);
+    wrap.appendChild(repliesLine('No replies found.'));
     return;
   }
-  const table = document.createElement('div');
-  table.className = 'xft-rtable';
-  const head = document.createElement('div');
-  head.className = 'xft-rrow xft-rhead';
-  for (const t of ['Post #', 'Date', 'Reply']) {
-    const c = document.createElement('span');
-    c.textContent = t;
-    head.appendChild(c);
-  }
-  table.appendChild(head);
-  for (const r of rows) {
-    const row = document.createElement('div');
-    row.className = 'xft-rrow';
-    const num = document.createElement('span');
-    num.className = 'xft-rnum';
-    const a = document.createElement('a');
-    try { a.href = new URL(r.href, location.origin).href; } catch (e) { a.href = r.href; }
-    a.textContent = '#' + r.postId;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    num.appendChild(a);
-    const dt = document.createElement('span');
-    dt.className = 'xft-rdate';
-    dt.textContent = r.date || '';
-    if (r.dateIso) dt.title = r.dateIso;
-    const sn = document.createElement('span');
-    sn.className = 'xft-rsnip';
-    appendLinkedText(sn, r.snippet);
-    row.append(num, dt, sn);
-    table.appendChild(row);
-  }
+  // the table is a uiTable in host mode (0.37.0): no colours of its own,
+  // the forum's text colour is inherited. Cells are plain structural spans
+  const abs = (href) => { try { return new URL(href, location.origin).href; } catch (e) { return href; } };
+  const table = uiTable({
+    columns: ['Post #', 'Date', 'Reply'],
+    rows: rows.map((r) => [
+      uiEl({ tag: 'span', className: 'xft-rnum', children: uiEl({ tag: 'a', attrs: { href: abs(r.href), target: '_blank', rel: 'noopener noreferrer' }, children: '#' + r.postId }) }),
+      uiEl({ tag: 'span', className: 'xft-rdate', attrs: r.dateIso ? { title: r.dateIso } : {}, children: r.date || '' }),
+      snippetCell(r.snippet)
+    ]),
+    host: true
+  });
   wrap.appendChild(table);
   if (more && searchUrl) {
-    const m = document.createElement('a');
-    m.className = 'xft-rmore';
-    m.href = searchUrl;
-    m.target = '_blank';
-    m.rel = 'noopener noreferrer';
-    m.textContent = 'Older replies may exist — open search';
-    wrap.appendChild(m);
+    wrap.appendChild(uiEl({ tag: 'a', className: 'xft-rmore', attrs: { href: searchUrl, target: '_blank', rel: 'noopener noreferrer' }, children: 'Older replies may exist — open search' }));
   }
 }
 
-// text + http(s) links only — model output-style discipline: raw text never
-// touches innerHTML, link hrefs locked to http(s) at parse time
-function appendLinkedText(el, text) {
-  const URL_RE = /(https?:\/\/[^\s<>"']+)/g;
-  const s = String(text || '');
-  let last = 0, m;
-  while ((m = URL_RE.exec(s))) {
-    if (m.index > last) el.appendChild(document.createTextNode(s.slice(last, m.index)));
-    const a = document.createElement('a');
-    a.href = m[1];
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
-    a.textContent = m[1];
-    el.appendChild(a);
-    last = m.index + m[1].length;
-  }
-  if (last < s.length) el.appendChild(document.createTextNode(s.slice(last)));
+// a reply snippet cell: text with its http(s) links (appendLinkedText lives
+// in the component folder)
+function snippetCell(text) {
+  const el = uiEl({ tag: 'span', className: 'xft-rsnip' });
+  appendLinkedText(el, text);
+  return el;
 }
 
 function renderRepliesError(wrap) {
   wrap.replaceChildren();
-  const err = document.createElement('div');
-  err.className = 'xft-rload';
-  err.textContent = 'Replies unavailable — try again shortly.';
-  wrap.appendChild(err);
+  wrap.appendChild(repliesLine('Replies unavailable — try again shortly.'));
 }

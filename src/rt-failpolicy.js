@@ -5,7 +5,9 @@
     function markMediaBroken(el, url) {
       if (url) noteOriginResult(url, false);
       const host = el.closest('.xft-cell, .xft-vthumb, .xft-vslot');
-      (host || el).classList.add('xft-broken');
+      // the host is a uiMediaFrame (0.37.0): the state is a patch; a bare
+      // img / video outside any frame keeps the class
+      if (host && host.ui) host.ui({ state: 'broken' }); else (host || el).classList.add('xft-broken');
       if (url) {
         brokenMediaUrls.add(url);
         animateOutCells(url);
@@ -37,7 +39,7 @@
     function stalledCountFor(o) { let n = 0; for (const u of stallState.keys()) if (originOf(u) === o) n++; return n; }
     function enterStall(el, url) {
       const host = el.closest ? el.closest('.xft-cell, .xft-vthumb') : null;
-      if (host) { host.classList.remove('xft-loading'); host.classList.add('xft-stalled'); }
+      if (host && host.ui) host.ui({ state: 'stalled' }); // a uiMediaFrame (0.37.0)
       // strip the failed src: the 800ms cached-failure probe (checkDead)
       // would otherwise reap the stalled img as dead while the ladder runs
       if (el.tagName === 'IMG' && el.getAttribute('src')) el.removeAttribute('src');
@@ -78,7 +80,7 @@
           for (const c of Array.from(document.querySelectorAll(sel))) {
             const it = gridItems.find((x) => x.url === u);
             if (it && c.isConnected) c.replaceWith(buildMediaCell(it));
-            else c.classList.remove('xft-stalled');
+            else c.ui({ state: 'ok' }); // a detached tile: clear the stall in place
           }
         }
       }, 250);
@@ -112,7 +114,7 @@
       el.classList.add('xft-ok');
       const host = el.closest('.xft-cell, .xft-vslot, .xft-embed-host');
       if (host) {
-        host.classList.remove('xft-loading');
+        if (host.ui) host.ui({ state: 'ok' }); else host.classList.remove('xft-loading'); // a uiMediaFrame (0.37.0)
         // image viewer slot: size the box to the image's own aspect so
         // vertical photos don't sit in a fixed-width box with black gaps
         if (el.tagName === 'IMG' && host.classList.contains('xft-vimg')) sizeVImgSlot(host, el);

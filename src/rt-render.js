@@ -273,8 +273,7 @@
       }
       if (panelTab === 'media') {
         gridItems = items;
-        const vrows = document.createElement('div');
-        vrows.className = 'xft-vrows';
+        const vrows = uiEl({ tag: 'div', className: 'xft-vrows' });
         frag.appendChild(vrows);
         // the mount runs AFTER replaceChildren — the spacer must be in the
         // live DOM to probe real row/header heights (one synchronous pass)
@@ -288,33 +287,28 @@
         for (const g of groups) {
           if (n >= max) break;
           for (let i = 0; i < g.urls.length && n < max; i++, n++) {
-            const row = document.createElement('div');
-            row.className = 'xft-lrow' + (i === 0 ? ' xft-lrow-first' : '');
-            const c1 = document.createElement('div');
+            // the first row of a post carries the post label cell (its click
+            // jumps to the post); every row is a uiLinkRow (0.37.0): the
+            // site's favicon (nothing when it fails — the row reads fine
+            // without it) and a copy button whose handler needs the button
+            // itself (the event's currentTarget)
+            let note = null, spacer = true; // not the post's first row: an empty label cell keeps the grid's first column
             if (i === 0) {
-              c1.className = 'xft-lcell-label';
-              c1.textContent = '[#' + g.pos + '] ' + (g.r.author || '?');
-              c1.title = c1.textContent + ' — ' + g.urls.length + ' link(s) — jump to post';
-              c1.addEventListener('click', () => jumpTo(g.r.postId));
+              spacer = false;
+              const labelText = '[#' + g.pos + '] ' + (g.r.author || '?');
+              note = uiEl({ tag: 'div', className: 'xft-lcell-label', attrs: { title: labelText + ' — ' + g.urls.length + ' link(s) — jump to post' }, children: labelText });
+              note.addEventListener('click', () => jumpTo(g.r.postId));
             }
-            const c2 = document.createElement('div');
-            c2.className = 'xft-lcell-link';
-            const a = document.createElement('a');
-            a.href = g.urls[i];
-            a.target = '_blank';
-            a.rel = 'noopener noreferrer';
-            a.textContent = g.urls[i];
-            a.title = g.urls[i];
-            // per-row decoration (0.31): the site's favicon (nothing when it
-            // fails — the row reads fine without it) and a copy button
-            const fav = faviconFor(g.urls[i], 14); // null for an unparsable link
-            if (fav) fav.className = 'xft-lico';
-            const copy = uiButton({ label: 'Copy', className: 'xft-btn xft-lcopy', onClick: () => {} });
-            copy.addEventListener('click', copyToClipboard(g.urls[i], copy)); // the handler needs the button itself
-            if (fav) c2.appendChild(fav);
-            c2.append(a, copy);
-            row.append(c1, c2);
-            frag.appendChild(row);
+            const href = g.urls[i];
+            frag.appendChild(uiLinkRow({
+              icon: faviconSrcFor(href), // null for an unparsable link
+              href: href,
+              label: href,
+              note: note,
+              spacer: spacer,
+              title: href,
+              onCopy: (e) => copyToClipboard(href, e.currentTarget)()
+            }));
           }
         }
         if (!filtered.length && items.length) frag.appendChild(uiEmpty({ message: 'No links match your search or filters.' }));
@@ -349,8 +343,7 @@
           }, { root: panelBodyEl, rootMargin: '600px' });
         }
         if (!linksSentinel || !linksSentinel.isConnected) {
-          linksSentinel = document.createElement('div');
-          linksSentinel.className = 'xft-sentinel';
+          linksSentinel = uiEl({ tag: 'div', className: 'xft-sentinel' });
         }
         panelBodyEl.appendChild(linksSentinel);
         linksObserver.observe(linksSentinel);

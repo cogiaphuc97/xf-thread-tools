@@ -1,4 +1,4 @@
-// rt-ui: UI components: uiEl, uiIcon, uiSpinner, uiText, uiBadge, uiButton, uiLayout, uiProgress, uiProgressRow, uiNote, uiEmpty, uiTextInput, uiTextArea, uiCheckbox, uiField, uiCollapsible, uiTabs, uiMenu, uiEdgeTab — the only element-creation site; el.ui(patch) updates never rebuild nodes.
+// rt-ui: UI components: uiEl, uiIcon, uiSpinner, uiText, uiBadge, uiButton, uiLayout, uiProgress, uiProgressRow, uiNote, uiEmpty, uiTextInput, uiTextArea, uiCheckbox, uiField, uiCollapsible, uiTabs, uiMenu, uiEdgeTab, uiIconBox, uiMediaFrame, uiMedia, uiGroupHeader, uiLinkRow, uiTable — the only element-creation site; el.ui(patch) updates never rebuild nodes.
 // Order-preserving slice of main()'s body — shares main() scope; no imports.
     // Contract (src/ui/CLAUDE.md): uiX(props) returns ONE element that
     // carries el.ui(patch). A patch names only the props that changed and
@@ -132,19 +132,21 @@
     }
 
     // ---- uiBadge: count / status chip; `corner` places it on a media frame ----
-    // label, icon, tone, size, title, corner (center | start | end)
+    // label, icon, tone, size, title, corner (center | start | end), className
+    // (a legacy class a migrated badge keeps: xft-cell-badge; the cell rules
+    // are scoped .xft-cell .xft-cell-badge so they win over the chip chrome)
     function uiBadge(props) {
       const p = props || {};
       const tn = document.createTextNode('');
       const el = uiEl({ tag: 'span', className: 'xft-badge', children: tn });
       const state = { anchor: tn, tn, icon: null, iconNode: null };
-      const st = { label: '', icon: null, tone: null, size: null, title: null, corner: null };
+      const st = { label: '', icon: null, tone: null, size: null, title: null, corner: null, className: '' };
       let last = null;
       el.ui = (patch) => {
         if (patch === undefined) return st;
         Object.assign(st, patch || {});
         uiIconText(state, { value: st.label, icon: st.icon });
-        const cls = ['xft-badge'].concat(uiToneClasses(st, ['tone', 'size', 'corner'])).join(' ');
+        const cls = [st.className, 'xft-badge'].concat(uiToneClasses(st, ['tone', 'size', 'corner'])).filter(Boolean).join(' ');
         const title = st.title === null || st.title === undefined ? null : String(st.title);
         if (last && last.cls === cls && last.title === title) return;
         last = { cls, title };
@@ -665,6 +667,537 @@
       return b;
     }
 
+    // ---- uiIconBox: a site favicon with a letter fallback (0.37.0) ----
+    // src (the favicon href), fallback (the letter shown when the load
+    // fails; none = the image is removed, as the link rows always did),
+    // size (px), title, className (a legacy class: xft-lico). The ROOT is
+    // the <img> (a link row keeps its image slot); on error the img is
+    // replaced by a text node carrying the fallback, or removed
+    function faviconSrcFor(url) {
+      try { return new URL('/favicon.ico', String(url)).href; } catch (e) { return null; } // unparsable link: no icon at all
+    }
+    // the letter a failed favicon leaves behind: the host's first letter
+    function hostLetterFor(url) {
+      let host = '?';
+      try { host = new URL(String(url)).hostname; } catch (e) {}
+      return String(host).replace(/^www\./, '').charAt(0).toUpperCase();
+    }
+    function uiIconBox(props) {
+      const p = props || {};
+      const el = uiEl({ tag: 'img', className: p.className || 'xft-iconbox', attrs: { alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' } });
+      const st = { src: null, fallback: null, size: null, title: null, className: p.className || 'xft-iconbox' };
+      let tn = null; // the fallback text node, once the img was replaced
+      el.addEventListener('error', () => {
+        if (!st.fallback) { el.remove(); return; }
+        if (tn) { tn.nodeValue = st.fallback; return; }
+        tn = document.createTextNode(st.fallback);
+        el.replaceWith(tn);
+      });
+      el.ui = (patch) => {
+        if (patch === undefined) return st;
+        const q = patch || {};
+        Object.assign(st, q);
+        // a new src brings the image back in place of a shown fallback
+        if ('src' in q && tn && tn.parentNode) { tn.replaceWith(el); tn = null; }
+        if ('src' in q) { if (st.src === null) el.removeAttribute('src'); else el.setAttribute('src', st.src); }
+        if ('fallback' in q && tn) { if (st.fallback) tn.nodeValue = st.fallback; else { tn.remove(); tn = null; } }
+        if ('size' in q) { if (st.size === null) { el.removeAttribute('width'); el.removeAttribute('height'); } else { el.setAttribute('width', st.size); el.setAttribute('height', st.size); } }
+        if ('title' in q) { if (st.title === null || st.title === undefined) el.removeAttribute('title'); else el.setAttribute('title', String(st.title)); }
+        if ('className' in q && el.className !== st.className) el.className = st.className;
+      };
+      el.ui(p);
+      return el;
+    }
+
+    // ---- uiMediaFrame: a media frame with ONE state (0.37.0) ----
+    // state (loading | ok | stalled | broken | null), fit, className (the
+    // legacy class the stylesheet keys on: xft-cell, xft-vslot, xft-vthumb,
+    // xft-embed-host), attrs (at creation: data-xft-url, title), children.
+    // The state classes stay on the frame itself. The stalled / broken
+    // caption is a real uiText in an overlay (.xft-frame-note, styled by the
+    // .xft-cell rules only — a filmstrip thumb keeps its icon-only ::after)
+    // that is CREATED on entering those states and REMOVED on leaving them,
+    // so a healthy tile keeps exactly its child nodes (R15). Only the
+    // frame's own classes are touched: xft-sel / xft-out / xft-album on a
+    // tile belong to the grid.
+    const UI_FRAME_CLASS = { loading: 'xft-loading', stalled: 'xft-stalled', broken: 'xft-broken' };
+    const UI_FRAME_NOTE = { stalled: 'retrying', broken: 'broken link' };
+    function uiMediaFrame(props) {
+      const p = props || {};
+      const st = { state: null, fit: false, className: p.className || '' };
+      const el = uiEl({ tag: 'div', className: ((p.className || '') + ' xft-frame').trim(), attrs: p.attrs || {}, children: p.children });
+      let note = null;
+      const paintState = () => {
+        const s = UI_FRAME_CLASS[st.state] ? st.state : null;
+        for (const k of ['loading', 'stalled', 'broken']) el.classList.toggle(UI_FRAME_CLASS[k], k === s);
+        const want = s ? UI_FRAME_NOTE[s] : null;
+        if (want && !note) { note = uiEl({ tag: 'div', className: 'xft-frame-note', children: uiText({ value: want }) }); el.appendChild(note); }
+        else if (want && note && note.firstChild.ui().value !== want) note.firstChild.ui({ value: want }); // stalled -> broken: same node, new caption
+        else if (!want && note) { note.remove(); note = null; }
+        st.state = s;
+      };
+      el.ui = (patch) => {
+        if (patch === undefined) return st;
+        const q = patch || {};
+        Object.assign(st, q);
+        if ('children' in q) { el.replaceChildren(); uiAppend(el, q.children); }
+        if ('className' in q) el.className = ((st.className || '') + ' xft-frame').trim();
+        if ('fit' in q) el.classList.toggle('xft-vfit', !!st.fit);
+        if ('state' in q || 'className' in q) paintState();
+      };
+      el.ui(p);
+      return el;
+    }
+
+    // ---- uiMedia: the media element of a tile, the viewer or a filmstrip ----
+    // thumb (0.37.0; was buildMediaEl in rt-media.js). kind (image | video |
+    // embed), url, thumb (true = the capped thumb-cache lane a cell uses),
+    // poster, pageUrl (the landing page of an embedded image). The ROOT is
+    // the <img> / <video> / tile div / embed host itself, so the loading
+    // code below (src ladders, poster swapping, hover swap, the stall and
+    // broken writes) is unchanged in effect; only element creation moved
+    // here. A patch writes url (the src of an img / video) and poster (a
+    // video's poster attribute); kind / thumb / pageUrl are creation-only.
+    function uiMedia(props) {
+      const p = props || {};
+      const kind = p.kind, url = p.url, thumb = !!p.thumb, pageUrl = p.pageUrl || '', poster = p.poster || '';
+      const st = { kind: kind, url: url, thumb: thumb, poster: poster || null, pageUrl: pageUrl };
+      if (kind === 'embed') {
+        // Embed thumbs: base no-fetch tile (hosts rate-limit, some embeds
+        // autostart); the poster — parsed from the embed page's og:image —
+        // fills it in async when it arrives. The viewer mounts the live
+        // iframe on click.
+        if (thumb) {
+          const tile = uiEl({ tag: 'div', className: 'xft-vtile' });
+          // deferred a tick: the cached path resolves synchronously, before
+          // renderRange has inserted the row into the document
+          ensureEmbedPoster(url, (pp) => setTimeout(() => attachTilePoster(tile, pp), 0));
+          return tile; // a plain uiEl: keep its own ui
+        }
+        // native <video> first: hosts exposing a sign endpoint serve the
+        // raw mp4 — no third-party player UI. Any failure (no endpoint,
+        // sign error, stream error) falls back to the embed iframe.
+        const host = uiMediaFrame({ className: 'xft-embed-host', state: 'loading' });
+        let mode = 'none';
+        const mountIframe = () => {
+          if (mode === 'iframe') return;
+          mode = 'iframe';
+          const f = uiEl({ tag: 'iframe', attrs: { src: url, allow: 'fullscreen', allowfullscreen: true } });
+          f.addEventListener('error', () => markMediaBroken(f));
+          host.ui({ children: [f], state: 'ok' });
+        };
+        const mountVideo = (src) => {
+          if (mode !== 'none' || !src) return;
+          mode = 'video';
+          const v = uiEl({ tag: 'video', attrs: { controls: true, autoplay: true } });
+          // the CDN rejects foreign Referers — media requests must go out
+          // with none, or playback 403s
+          v.referrerPolicy = 'no-referrer';
+          armVideoAutoplay(v);
+          v.src = src;
+          v.addEventListener('error', () => { mode = 'none'; mountIframe(); }, { once: true });
+          v.addEventListener('loadeddata', () => markMediaLoaded(v), { once: true });
+          host.ui({ children: [v], state: 'ok' });
+        };
+        resolveEmbedStream(url, (src) => { if (src) mountVideo(src); else mountIframe(); });
+        // the host IS a uiMediaFrame: keep its own ui (children + state). Wrapping
+        // it in mediaWire would replace that method and mount nothing.
+        return host;
+      }
+      if (kind === 'video') {
+        if (thumb) {
+          // Video thumbs: a styled tile + the cell's play badge is instant and
+          // safe (media hosts rate-limit; a video-heavy thread = hundreds of
+          // queued metadata requests stuck LOADING). PAGE-BACKED videos get
+          // one landing-page GET through the shared poster queue — its
+          // og:image is the preview (bunkr /f/ pages, filester /d/ pages,
+          // moved-CDN directs). Same-host files never hit this.
+          const tile = uiEl({ tag: 'div', className: 'xft-vtile' });
+          if (poster) {
+            // unfurl-card poster captured at extraction (video-file hosts
+            // with no og:image) — no per-video page fetch needed
+            attachTilePoster(tile, poster);
+          } else if (isVideoPageUrl(url) || (VID_EXT_RE.test(url) && extractDomain(url) !== hostKey(location.host))) {
+            ensureEmbedPoster(url, (pp) => setTimeout(() => attachTilePoster(tile, pp), 0));
+          }
+          return tile; // a plain uiEl: keep its own ui
+        }
+        const v = uiEl({ tag: 'video', attrs: { controls: true, autoplay: true } });
+        if (poster) v.setAttribute('poster', poster);
+        armVideoAutoplay(v);
+        // file-PAGE urls (host /v/ or /f/ pages carrying the media behind a
+        // sign endpoint or page parse) resolve to the direct src first; the
+        // raw page URL is never playable as bytes. Resolution failure falls
+        // back to the raw URL — same broken-tile behavior as before.
+        if (isVideoPageUrl(url)) {
+          resolveEmbedStream(url, (src) => {
+            if (!src) { v.src = url; return; }
+            // resolved CDNs reject foreign Referers — request with none
+            v.referrerPolicy = 'no-referrer';
+            v.src = src;
+          });
+        } else {
+          v.src = url;
+        }
+        v.addEventListener('error', function onErr() {
+          // a direct CDN file that 301'd to an HTML page (bunkr cdn -> /f/)
+          // errors on first load — resolve through the page carrier once,
+          // then give up as broken. xftMoved doubles as the PENDING flag: the
+          // resolve walk (fetch + sign) can outlast the dead-probe below,
+          // which must not retire a slot that is about to play.
+          if (!v.dataset.xftMoved) {
+            v.dataset.xftMoved = '1';
+            resolveEmbedStream(url, (src) => {
+              v.dataset.xftMoved = '';
+              if (src) {
+                // undo any dead-probe misfire, then swap — load clears the rest
+                brokenMediaUrls.delete(url);
+                const host = v.closest('.xft-cell, .xft-vslot');
+                if (host && host.ui) host.ui({ state: 'ok' });
+                v.referrerPolicy = 'no-referrer';
+                v.src = src;
+                return;
+              }
+              markMediaBroken(v, url);
+            });
+            return;
+          }
+          markMediaBroken(v, url);
+        });
+        v.addEventListener('loadeddata', () => markMediaLoaded(v), { once: true });
+        // cached failures never fire events — probe after a moment; NEVER
+        // while a moved-page resolve is pending (the real-host walk takes
+        // longer than this timer)
+        setTimeout(() => {
+          if (v.readyState === 0 && v.networkState === 3 && !v.dataset.xftMoved) markMediaBroken(v, url); // NETWORK_NO_SOURCE
+        }, 800);
+        return mediaWire(v, st);
+      }
+      // ---------- CELLS (thumb=true): cached capped thumbs only ----------
+      // One fetch per URL through the byte cache, decode bounded at
+      // THUMB_MAX_SIDE, instant re-entry after pool eviction (memory layer
+      // hit fires synchronously — src set before the element is even
+      // attached, no shimmer flash). The legacy direct-URL path below runs
+      // ONLY as the failure fallback: a URL the thumb fetch cannot serve
+      // keeps today's error policy (HQ chain, moved-page resolve, stall,
+      // video retry) minus the in-cell landing-page HQ swap — cells never
+      // pull full-res originals anymore; the viewer and downloads do.
+      if (thumb) {
+        const im = uiEl({ tag: 'img', attrs: { alt: '', loading: 'lazy', decoding: 'async' } });
+        let still = null;            // the cached still's objectURL (hover restores it)
+        let settled = false;         // thumb lane finished (either way)
+        const wireFallback = () => {
+          if (settled) return;
+          settled = true;
+          const cands = hqCandidates(url);
+          let ci = Math.min(hqStage.get(url) || 0, cands.length - 1);
+          const isHqStage = (i) => cands.length > 1 && i < cands.length - 1;
+          const setStage = (i) => {
+            ci = i;
+            hqStage.set(url, i);
+            im.src = cands[i];
+          };
+          im.addEventListener('error', function onErr() {
+            noteOriginResult(cands[ci], false);
+            if (isHqStage(ci)) {
+              if (ci === 0 && !hqTriedRetry.has(url) && originBursting(cands[ci])) {
+                hqTriedRetry.add(url);
+                im.removeAttribute('src');
+                setTimeout(() => { if (ci === 0) setStage(0); }, 1500);
+                return;
+              }
+              setStage(ci + 1);
+              return;
+            }
+            im.removeEventListener('error', onErr);
+            if (!im.dataset.xftMoved) {
+              im.dataset.xftMoved = '1';
+              resolveEmbedStream(url, (src) => {
+                im.dataset.xftMoved = '';
+                if (src) {
+                  brokenMediaUrls.delete(url);
+                  const host = im.closest('.xft-cell, .xft-vslot, .xft-vthumb');
+                  if (host && host.ui) host.ui({ state: 'ok' });
+                  im.referrerPolicy = 'no-referrer';
+                  im.src = src;
+                  return;
+                }
+                markMediaBroken(im, url);
+              });
+              return;
+            }
+            if (originBursting(url)) { enterStall(im, url); return; }
+            const v = uiEl({ tag: 'video', attrs: { preload: 'metadata', muted: true } });
+            v.src = url;
+            v.addEventListener('error', () => markMediaBroken(v, url));
+            v.addEventListener('loadedmetadata', () => { if (im.parentNode) im.replaceWith(v); markMediaLoaded(v); });
+            v.load();
+            setTimeout(() => { if (v.readyState === 0) markMediaBroken(v, url); }, 6000);
+          });
+          setStage(ci);
+          const checkDead = () => { if (!im.dataset.xftMoved && im.getAttribute('src') && im.complete && im.naturalWidth <= 1 && !stallState.has(url)) markMediaBroken(im, url); };
+          if (im.getAttribute('src') && im.complete) { checkDead(); checkTinyMedia(im, url); if (im.naturalWidth > 1) markMediaLoaded(im); }
+          else {
+            im.addEventListener('load', () => { checkDead(); checkTinyMedia(im, url); markMediaLoaded(im); });
+            setTimeout(() => { checkDead(); checkTinyMedia(im, url); }, 800);
+          }
+        };
+        const applyStill = (u, sync) => {
+          if (settled || !u) return;
+          settled = true;
+          still = u;
+          im.src = u;
+          // reveal gate: sync hits pass it pre-attach (nothing painted yet);
+          // async arrivals pass it on load, after decode
+          if (sync) im.classList.add('xft-ok');
+          im.addEventListener('load', () => { im.classList.add('xft-ok'); checkTinyMedia(im, url); markMediaLoaded(im); }, { once: true });
+        };
+        const hit = thumbFor(url, (u) => { if (u) applyStill(u, false); else wireFallback(); }, im);
+        if (hit) applyStill(hit, true);
+        // animated gifs: the cell holds the still frame; hover swaps in the
+        // original bytes (memory LRU), leaving restores the still
+        if (isGifUrl(url) || thumbIsGif(url)) {
+          const play = () => {
+            const u = gifOriginalUrl(url, (u2) => { if (u2 && im.matches(':hover') && still) im.src = u2; });
+            if (u && still) im.src = u;
+          };
+          const stop = () => { if (still && im.src !== still) im.src = still; };
+          im.addEventListener('pointerenter', play);
+          im.addEventListener('pointerleave', stop);
+        }
+        return mediaWire(im, st);
+      }
+      // ---------- VIEWER / filmstrip (thumb=false): full-res, unchanged ----------
+      const im = uiEl({ tag: 'img', attrs: { alt: '', loading: 'lazy', decoding: 'async' } });
+      const cands = hqCandidates(url);
+      let ci = Math.min(hqStage.get(url) || 0, cands.length - 1);
+      const setStage = (i) => {
+        ci = i;
+        hqStage.set(url, i);
+        im.src = cands[i];
+      };
+      im.addEventListener('error', function onErr() {
+        noteOriginResult(cands[ci], false);
+        if (cands.length > 1 && ci < cands.length - 1) { setStage(ci + 1); return; }
+        im.removeEventListener('error', onErr);
+        if (!im.dataset.xftMoved) {
+          im.dataset.xftMoved = '1';
+          resolveEmbedStream(url, (src) => {
+            im.dataset.xftMoved = '';
+            if (src) {
+              brokenMediaUrls.delete(url);
+              const host = im.closest('.xft-cell, .xft-vslot, .xft-vthumb');
+              if (host && host.ui) host.ui({ state: 'ok' });
+              im.referrerPolicy = 'no-referrer';
+              im.src = src;
+              return;
+            }
+            markMediaBroken(im, url);
+          });
+          return;
+        }
+        markMediaBroken(im, url);
+      });
+      setStage(ci);
+      if (pageUrl && cands.length === 1) {
+        let retriedHq = false;
+        const wantHq = (force2) => resolveImagePage(pageUrl, url, (full) => {
+          if (!full) {
+            if (!retriedHq && im.isConnected) { retriedHq = true; setTimeout(() => wantHq(true), 31000); }
+            return;
+          }
+          if (im.src === full) return;
+          loadSwapImg(full, (top, noRef) => {
+            const host = im.parentNode;
+            const src2 = top.src;
+            if (!host || im.src === src2) return;
+            top.alt = '';
+            top.className = 'xft-hq-top xft-ok';
+            if (noRef) im.referrerPolicy = 'no-referrer';
+            host.appendChild(top);
+            requestAnimationFrame(() => top.classList.add('xft-hq-on'));
+            setTimeout(() => { im.src = src2; top.remove(); }, 450);
+          }, () => {});
+        }, force2 || !thumb);
+        wantHq();
+      }
+      const checkDeadV = () => { if (!im.dataset.xftMoved && im.getAttribute('src') && im.complete && im.naturalWidth <= 1 && !stallState.has(url)) markMediaBroken(im, url); };
+      if (im.getAttribute('src') && im.complete) { checkDeadV(); checkTinyMedia(im, url); if (im.naturalWidth > 1) markMediaLoaded(im); }
+      else {
+        im.addEventListener('load', () => { checkDeadV(); checkTinyMedia(im, url); markMediaLoaded(im); });
+        setTimeout(() => { checkDeadV(); checkTinyMedia(im, url); }, 800);
+      }
+      return mediaWire(im, st);
+    }
+    // the media element's ui(): url / poster are live writes on an img or
+    // video; the rest is a read
+    function mediaWire(el, st) {
+      el.ui = (patch) => {
+        if (patch === undefined) return st;
+        const q = patch || {};
+        Object.assign(st, q);
+        if ('url' in q && (el.tagName === 'IMG' || el.tagName === 'VIDEO')) { if (st.url === null) el.removeAttribute('src'); else el.src = st.url; }
+        if ('poster' in q && el.tagName === 'VIDEO') { if (!st.poster) el.removeAttribute('poster'); else el.setAttribute('poster', st.poster); }
+      };
+      return el;
+    }
+
+    // ---- uiGroupHeader: a grid group or album header (0.37.0) ----
+    // icon (the album URL the favicon comes from), label, href (the album
+    // page: the label becomes a link), title (the jump tooltip), count,
+    // action (a node: the per-album download button), sub (the sub-header
+    // look), onJump (click handler; its presence is the xft-gjump cursor).
+    // Structure [icon][label][count] line [action], each part present only
+    // when given, never rebuilt on a patch
+    function uiGroupHeader(props) {
+      const p = props || {};
+      const st = { icon: null, label: '', href: null, title: null, count: null, action: null, sub: false, onJump: null };
+      const line = uiEl({ tag: 'span', className: 'xft-gline' });
+      const el = uiEl({ tag: 'div', className: 'xft-ghead xft-grouphead', children: line });
+      let iconBox = null, labelEl = null, labelTn = null, countEl = null, countTn = null, actionEl = null;
+      el.addEventListener('click', (e) => { if (st.onJump) st.onJump(e); });
+      el.ui = (patch) => {
+        if (patch === undefined) return st;
+        const q = patch || {};
+        Object.assign(st, q);
+        if ('icon' in q) {
+          if (st.icon && !iconBox) { iconBox = uiEl({ tag: 'span', className: 'xft-gicon' }); el.insertBefore(iconBox, el.firstChild); }
+          if (iconBox) {
+            iconBox.replaceChildren();
+            if (st.icon) {
+              const src = faviconSrcFor(st.icon);
+              iconBox.appendChild(src ? uiIconBox({ src: src, size: 16, fallback: hostLetterFor(st.icon) }) : document.createTextNode(hostLetterFor(st.icon)));
+            } else { iconBox.remove(); iconBox = null; }
+          }
+        }
+        if (!labelEl) {
+          labelEl = st.href ? uiEl({ tag: 'a', attrs: { target: '_blank', rel: 'noopener noreferrer', title: 'Open the album page' } }) : uiEl({ tag: 'span' });
+          labelTn = document.createTextNode('');
+          labelEl.appendChild(labelTn);
+          el.insertBefore(labelEl, line);
+        }
+        const label = st.label === null || st.label === undefined ? '' : String(st.label);
+        if (labelTn.nodeValue !== label) labelTn.nodeValue = label;
+        const lcls = 'xft-glabel';
+        if (labelEl.className !== lcls) labelEl.className = lcls;
+        if ('href' in q && labelEl.tagName === 'A') { if (st.href) labelEl.setAttribute('href', st.href); else labelEl.removeAttribute('href'); }
+        if ('count' in q) {
+          if (st.count === null || st.count === undefined || st.count === '') { if (countEl) { countEl.remove(); countEl = null; countTn = null; } }
+          else if (!countEl) { countTn = document.createTextNode(''); countEl = uiEl({ tag: 'span', className: 'xft-gcount', children: countTn }); el.insertBefore(countEl, line); }
+          if (countEl) { const c = String(st.count); if (countTn.nodeValue !== c) countTn.nodeValue = c; }
+        }
+        if ('action' in q) { if (actionEl) actionEl.remove(); actionEl = st.action || null; if (actionEl) el.appendChild(actionEl); }
+        const cls = ['xft-ghead', st.sub ? 'xft-gsub' : '', st.href ? 'xft-galbum' : '', st.onJump ? 'xft-gjump' : ''].filter(Boolean).join(' ');
+        if (el.className !== cls) el.className = cls;
+        if (st.title === null || st.title === undefined) el.removeAttribute('title'); else if (el.getAttribute('title') !== String(st.title)) el.setAttribute('title', String(st.title));
+      };
+      el.ui(p);
+      return el;
+    }
+
+    // ---- uiLinkRow: one Links-tab row (0.37.0) ----
+    // icon (the favicon href of the link; null = none), href, label (the
+    // link text), note (the first-column post label: a string, or a node the
+    // caller wired — its presence is the xft-lrow-first look), title (the
+    // anchor's tooltip), onCopy (the Copy button's click handler; the event's
+    // currentTarget is the button). Structure [note] [favicon] a [Copy]
+    function uiLinkRow(props) {
+      const p = props || {};
+      const st = { icon: null, href: null, label: '', note: null, spacer: false, title: null, onCopy: null };
+      const tn = document.createTextNode('');
+      const link = uiEl({ tag: 'a', attrs: { target: '_blank', rel: 'noopener noreferrer' }, children: tn });
+      const copy = uiButton({ label: 'Copy', className: 'xft-btn xft-lcopy', onClick: (e) => { if (st.onCopy) st.onCopy(e); } });
+      const cell = uiEl({ tag: 'div', className: 'xft-lcell-link', children: [link, copy] });
+      const row = uiEl({ tag: 'div', className: 'xft-lrow xft-linkrow', children: cell });
+      let favicon = null, noteEl = null, noteTn = null, spacerEl = null;
+      row.ui = (patch) => {
+        if (patch === undefined) return st;
+        const q = patch || {};
+        Object.assign(st, q);
+        if ('icon' in q) {
+          if (!st.icon) { if (favicon) { favicon.remove(); favicon = null; } }
+          else if (!favicon) { favicon = uiIconBox({ src: st.icon, size: 14, className: 'xft-lico xft-iconbox' }); cell.insertBefore(favicon, link); }
+          else favicon.ui({ src: st.icon });
+        }
+        if ('href' in q) { if (st.href) link.setAttribute('href', st.href); else link.removeAttribute('href'); }
+        const label = st.label === null || st.label === undefined ? '' : String(st.label);
+        if (tn.nodeValue !== label) tn.nodeValue = label;
+        if ('title' in q) { if (st.title === null || st.title === undefined) link.removeAttribute('title'); else link.setAttribute('title', String(st.title)); }
+        if ('note' in q) {
+          // a string note is written into the existing label cell; a node
+          // note (or null) replaces whatever was there
+          if (noteTn && typeof st.note === 'string') { if (noteTn.nodeValue !== st.note) noteTn.nodeValue = st.note; }
+          else {
+            if (noteEl) { noteEl.remove(); noteEl = null; noteTn = null; }
+            if (st.note !== null && st.note !== undefined && st.note !== '') {
+              if (typeof st.note === 'string') { noteTn = document.createTextNode(st.note); noteEl = uiEl({ tag: 'div', className: 'xft-lcell-label', children: noteTn }); }
+              else noteEl = st.note;
+              row.insertBefore(noteEl, cell);
+            }
+          }
+        }
+        // spacer: an empty first cell (a row that is not its post's first keeps
+        // the grid's label column without getting the first-row padding)
+        if (st.spacer && !spacerEl && !noteEl) { spacerEl = uiEl({ tag: 'div' }); row.insertBefore(spacerEl, cell); }
+        else if (!st.spacer && spacerEl) { spacerEl.remove(); spacerEl = null; }
+        const cls = ['xft-lrow', noteEl ? 'xft-lrow-first' : ''].filter(Boolean).join(' ');
+        if (row.className !== cls) row.className = cls;
+      };
+      row.ui(p);
+      return row;
+    }
+
+    // ---- uiTable: a host-styled table (0.37.0; the replies widget) ----
+    // columns (head labels), rows (arrays of cells: strings become spans,
+    // nodes are appended as they are), emptyText (shown instead of the head
+    // when there are no rows), host (no colours of its own: the forum's
+    // text colour is inherited). A rows patch rebuilds the body rows only;
+    // the head stays
+    function uiTable(props) {
+      const p = props || {};
+      const st = { columns: [], rows: [], emptyText: null, host: false };
+      const el = uiEl({ tag: 'div', className: 'xft-rtable xft-table' });
+      let head = null, body = [];
+      const render = () => {
+        for (const n of body) n.remove();
+        body = [];
+        if (head) { head.remove(); head = null; }
+        if (!st.rows.length && st.emptyText) { head = uiText({ value: st.emptyText, className: 'xft-table-empty', grow: true }); el.appendChild(head); return; }
+        head = uiEl({ tag: 'div', className: 'xft-rrow xft-rhead xft-thead', children: st.columns.map((c) => uiEl({ tag: 'span', className: 'xft-tcell', children: c === null || c === undefined ? '' : String(c) })) });
+        el.appendChild(head);
+        for (const r of st.rows) {
+          const cells = (Array.isArray(r) ? r : [r]).map((c) => (typeof c === 'string' || typeof c === 'number') ? uiEl({ tag: 'span', className: 'xft-tcell', children: String(c) }) : c).filter(Boolean);
+          const row = uiEl({ tag: 'div', className: 'xft-rrow xft-trow', children: cells });
+          el.appendChild(row);
+          body.push(row);
+        }
+      };
+      el.ui = (patch) => {
+        if (patch === undefined) return st;
+        const q = patch || {};
+        Object.assign(st, q);
+        if ('columns' in q || 'rows' in q || 'emptyText' in q) render();
+        const cls = ['xft-rtable', 'xft-table', st.host ? 'xft-table-host' : ''].filter(Boolean).join(' ');
+        if (el.className !== cls) el.className = cls;
+      };
+      el.ui(p);
+      return el;
+    }
+    // text + http(s) links only (a reply snippet) — model output-style
+    // discipline: raw text never touches innerHTML, link hrefs locked to
+    // http(s) at parse time. Was appendLinkedText in rt-replies.js
+    function appendLinkedText(el, text) {
+      const URL_RE = /(https?:\/\/[^\s<>"']+)/g;
+      const s = String(text || '');
+      let last = 0, m;
+      while ((m = URL_RE.exec(s))) {
+        if (m.index > last) el.appendChild(document.createTextNode(s.slice(last, m.index)));
+        el.appendChild(uiEl({ tag: 'a', attrs: { href: m[1], target: '_blank', rel: 'noopener noreferrer' }, children: m[1] }));
+        last = m.index + m[1].length;
+      }
+      if (last < s.length) el.appendChild(document.createTextNode(s.slice(last)));
+    }
+
     // test hook (the probes' only way to reach main()-scope functions):
     // the component constructors, for the contract checks in tests/ui-headless.mjs
-    window.__XFT_UI_FOR_TESTS = { uiEl, uiIcon, uiSpinner, uiText, uiBadge, uiButton, uiLayout, uiProgress, uiProgressRow, uiNote, uiEmpty, uiTextInput, uiTextArea, uiCheckbox, uiField, uiCollapsible, uiTabs, uiMenu, uiEdgeTab };
+    window.__XFT_UI_FOR_TESTS = { uiEl, uiIcon, uiSpinner, uiText, uiBadge, uiButton, uiLayout, uiProgress, uiProgressRow, uiNote, uiEmpty, uiTextInput, uiTextArea, uiCheckbox, uiField, uiCollapsible, uiTabs, uiMenu, uiEdgeTab, uiIconBox, uiGroupHeader, uiLinkRow, uiMedia, uiMediaFrame, uiTable };

@@ -80,29 +80,24 @@
     // one grid cell (media el + label + badge + click-to-view). Used by both
     // the lazy fill and the removal reconciler.
     function buildMediaCell(it) {
-      const cell = document.createElement('div');
-      cell.className = 'xft-cell';
-      cell.dataset.xftUrl = it.url;
-      cell.title = '[#' + it.pos + '] ' + (it.r.author || '?') + ' — open';
+      // the tile is a uiMediaFrame (0.37.0): its loading / stalled / broken
+      // state is patched through ui(), the class stays on the cell itself
+      const cell = uiMediaFrame({
+        className: 'xft-cell' + (it.kind === 'album' ? ' xft-album' : ''),
+        attrs: { 'data-xft-url': it.url, title: '[#' + it.pos + '] ' + (it.r.author || '?') + ' — open' }
+      });
       // album tile: the link itself, not a viewer item — click opens the
       // album page; the count label fills in once expansion lands
       if (it.kind === 'album') {
-        cell.classList.add('xft-album');
-        const tile = document.createElement('div');
-        tile.className = 'xft-vtile xft-album-tile';
-        const cnt = document.createElement('span');
-        cnt.className = 'xft-album-count';
-        const kids = albumChildren.get(it.url);
-        cnt.textContent = kids && kids.length ? kids.length + ' files' : 'album…';
-        tile.appendChild(cnt);
-        const label = document.createElement('span');
-        label.className = 'xft-cell-label';
-        label.textContent = '#' + it.pos + ' ' + (it.r.author || '?');
+        const kids0 = albumChildren.get(it.url);
+        const cnt = uiText({ className: 'xft-album-count', value: kids0 && kids0.length ? kids0.length + ' files' : 'album…' });
+        const tile = uiEl({ tag: 'div', className: 'xft-vtile xft-album-tile', children: cnt });
+        const label = uiText({ className: 'xft-cell-label', value: '#' + it.pos + ' ' + (it.r.author || '?') });
         cell.append(tile, label);
         const url0 = it.url;
         cell.addEventListener('click', () => { try { window.open(url0, '_blank', 'noopener'); } catch (e) {} });
         ensureAlbum(url0, (ch) => {
-          if (ch && ch.length && cell.isConnected) cnt.textContent = ch.length + ' files';
+          if (ch && ch.length && cell.isConnected) cnt.ui({ value: ch.length + ' files' });
         });
         return cell;
       }
@@ -111,8 +106,7 @@
       // file page fetch for the tile (the album page already carried it)
       let thumb = null;
       if (it.album && it.thumb) {
-        thumb = document.createElement('div');
-        thumb.className = 'xft-vtile';
+        thumb = uiEl({ tag: 'div', className: 'xft-vtile' });
         attachTilePoster(thumb, it.thumb);
       } else if (it.album && !IMG_EXT_RE.test(it.url) && !VID_EXT_RE.test(it.url)) {
         // page-shaped album child with NO thumb (0.27 bunkr window.albumFiles
@@ -122,31 +116,28 @@
         // of an <img> whose src is HTML (doomed thumb-cache fetch, error
         // dance, then a full-res swap). Viewer/downloads keep their own /f/
         // resolution paths.
-        thumb = document.createElement('div');
-        thumb.className = 'xft-vtile';
+        thumb = uiEl({ tag: 'div', className: 'xft-vtile' });
         ensureEmbedPoster(it.url, (p) => setTimeout(() => attachTilePoster(thumb, p), 0));
       } else {
-        thumb = buildMediaEl(it.kind, it.url, true, (it.r.imgPages || {})[it.url] || '', it.poster || '');
+        thumb = uiMedia({ kind: it.kind, url: it.url, thumb: true, pageUrl: (it.r.imgPages || {})[it.url] || '', poster: it.poster || '' });
       }
       // shimmer while the media loads (cached-complete images come back
       // already ok'd — no flash for them)
-      if ((it.kind === 'image' || it.kind === 'embed')
-        && !(thumb.tagName === 'IMG' && thumb.classList.contains('xft-ok'))) cell.classList.add('xft-loading');
+      let state0 = (it.kind === 'image' || it.kind === 'embed')
+        && !(thumb.tagName === 'IMG' && thumb.classList.contains('xft-ok')) ? 'loading' : null;
       // a URL under stall-recheck starts life stalled: no src (a fresh fetch
       // would just error again), the ladder probe owns its recovery
       if (it.kind === 'image' && stallState.has(it.url)) {
-        cell.classList.remove('xft-loading');
-        cell.classList.add('xft-stalled');
+        state0 = 'stalled';
         if (thumb.tagName === 'IMG') thumb.removeAttribute('src');
       }
+      if (state0) cell.ui({ state: state0 });
       // caption: file name when the URL has a readable one, else '#<pos>';
       // the author moves to the tooltip. Album children read 'n / total'
       // (same file names recur across albums, the position does not).
       const kids = it.album ? albumChildren.get(it.album) : null;
       const k = kids ? kids.findIndex((c) => c && c.url === it.url) : -1;
-      const label = document.createElement('span');
-      label.className = 'xft-cell-label';
-      label.textContent = k >= 0 ? (k + 1) + ' / ' + kids.length : captionFor(it.url, it.pos);
+      const label = uiText({ className: 'xft-cell-label', value: k >= 0 ? (k + 1) + ' / ' + kids.length : captionFor(it.url, it.pos) });
       cell.append(thumb, label);
       // selection checkbox: a bare input (a <label> wrapper would let the
       // first click bubble to the cell and open the viewer). State renders
@@ -156,21 +147,10 @@
       box.addEventListener('click', (e) => { e.stopPropagation(); });
       box.addEventListener('change', () => { toggleSelected(it.url); selAnchorUrl = ''; paintSelection(); });
       cell.appendChild(box);
-      if (isVideo) {
-        const badge = document.createElement('span');
-        badge.className = 'xft-cell-badge';
-        badge.appendChild(iconEl('play'));
-        cell.appendChild(badge);
-      }
+      if (isVideo) cell.appendChild(uiBadge({ icon: 'play', className: 'xft-cell-badge' }));
       // album children carry an A marker so they read as album members, not
       // direct post media (top-LEFT — the play badge owns top-right)
-      if (it.album) {
-        const ab = document.createElement('span');
-        ab.className = 'xft-cell-badge xft-badge-album';
-        ab.textContent = 'A';
-        ab.title = 'From an album';
-        cell.appendChild(ab);
-      }
+      if (it.album) cell.appendChild(uiBadge({ label: 'A', title: 'From an album', className: 'xft-cell-badge xft-badge-album' }));
       const url0 = it.url;
       // index resolved AT CLICK TIME: retirement waves and re-renders shift
       // indexes, a fill-time closure would open the wrong item. Same rule
@@ -218,26 +198,11 @@
     }
     // build a fresh entry element (pool miss + no URL-overlap recycle):
     // a media row with its real cells (uniform height via aspect-ratio
-    // cells — no shells), or a group header.
-    // site favicon for a link/album URL: no referrer (the forum origin is
-    // not the linked site's business) and removed on failure — the row or
-    // header reads fine without it
-    function faviconFor(url, size) {
-      const img = document.createElement('img');
-      img.alt = '';
-      img.width = size;
-      img.height = size;
-      img.loading = 'lazy';
-      img.referrerPolicy = 'no-referrer';
-      try { img.src = new URL('/favicon.ico', String(url)).href; } catch (e) { return null; } // unparsable link: no icon at all
-      img.addEventListener('error', () => img.remove(), { once: true });
-      return img;
-    }
-
+    // cells — no shells), or a group header (uiGroupHeader, 0.37.0: the
+    // favicon with its letter fallback is the header's uiIconBox)
     function buildRowElement(en) {
       if (en.idxs) {
-        const rowEl = document.createElement('div');
-        rowEl.className = 'xft-vrow';
+        const rowEl = uiEl({ tag: 'div', className: 'xft-vrow' });
         for (const i of en.idxs) {
           const it = gridItems[i];
           if (it) rowEl.appendChild(buildMediaCell(it));
@@ -246,53 +211,20 @@
         if (performance.now() < popSuppressUntil) rowEl.classList.add('xft-nopop');
         return rowEl;
       }
-      const hEl = document.createElement('div');
-      hEl.className = 'xft-ghead' + (en.hdr === 'sub' ? ' xft-gsub' : '');
-      const lab = document.createElement('span');
-      lab.className = 'xft-glabel';
-      lab.textContent = en.label;
-      const line = document.createElement('span');
-      line.className = 'xft-gline';
-      hEl.append(lab, line);
+      const sub = en.hdr === 'sub';
+      const jump = en.postId ? () => jumpTo(en.postId) : null;
+      const title = en.postId ? en.label + ' — jump to post' : null;
       // album groups carry their identity and their own download (0.31):
       // host favicon (first letter when it fails to load), the album name
       // as a link to the album page, the file count, and a labelled button
       // that zips exactly this album (Pics/ + Videos/ inside)
       if (en.album) {
-        hEl.classList.add('xft-galbum');
-        hEl.removeChild(lab);
-        const icon = document.createElement('span');
-        icon.className = 'xft-gicon';
         // the layout hands down '<host> · <name>  ·  <n>' — split it back
         const parts = /^(.*?)\s+·\s+(\d+)$/.exec(en.label) || [null, en.label, '0'];
-        const host = String(parts[1].split(' · ')[0] || '?').replace(/^www\./, '');
-        const fav = faviconFor(en.album, 16);
-        if (fav) {
-          fav.addEventListener('error', () => { icon.textContent = host.charAt(0).toUpperCase(); }, { once: true });
-          icon.appendChild(fav);
-        } else icon.textContent = host.charAt(0).toUpperCase();
-        const name = document.createElement('a');
-        name.className = 'xft-glabel';
-        name.href = en.album;
-        name.target = '_blank';
-        name.rel = 'noopener noreferrer';
-        name.title = 'Open the album page';
-        name.textContent = parts[1];
-        const cnt = document.createElement('span');
-        cnt.className = 'xft-gcount';
-        cnt.textContent = parts[2];
         const db = uiButton({ label: 'Download album', title: 'Download this album as a zip', className: 'xft-btn xft-dlhead', onClick: () => startAlbumDownload(en.album) });
-        hEl.prepend(icon);
-        hEl.insertBefore(name, line);
-        hEl.insertBefore(cnt, line);
-        hEl.appendChild(db);
+        return uiGroupHeader({ icon: en.album, label: parts[1], href: en.album, title: title, count: parts[2], action: db, sub: sub, onJump: jump });
       }
-      if (en.postId) {
-        hEl.classList.add('xft-gjump');
-        hEl.title = en.label + ' — jump to post';
-        hEl.addEventListener('click', () => jumpTo(en.postId));
-      }
-      return hEl;
+      return uiGroupHeader({ label: en.label, title: title, sub: sub, onJump: jump });
     }
     // removal waves re-chunk rows (items re-flow into new 4-packs), so a
     // row's identity cannot survive by index OR by first-url. Instead:
@@ -408,17 +340,13 @@
         // and the scroll range overshoots the real content bottom by hundreds
         // of px. Force the scrollbar FIRST, then measure.
         vrows.style.height = (panelBodyEl.clientHeight + 1) + 'px';
-        const probe = document.createElement('div');
-        probe.className = 'xft-vrow';
+        const probe = uiEl({ tag: 'div', className: 'xft-vrow' });
         for (let k = 0; k < 4; k++) {
-          const c = document.createElement('div');
-          c.className = 'xft-cell';
+          const c = uiEl({ tag: 'div', className: 'xft-cell' });
           probe.appendChild(c);
         }
-        const ph = document.createElement('div');
-        ph.className = 'xft-ghead';
-        const ps = document.createElement('div');
-        ps.className = 'xft-ghead xft-gsub';
+        const ph = uiEl({ tag: 'div', className: 'xft-ghead' });
+        const ps = uiEl({ tag: 'div', className: 'xft-ghead xft-gsub' });
         vrows.append(probe, ph, ps);
         vRowH = probe.getBoundingClientRect().height || 140;
         vHeadH = ph.getBoundingClientRect().height || 30;

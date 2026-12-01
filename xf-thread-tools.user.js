@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.36.0
+// @version      0.37.0
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -2066,19 +2066,21 @@
       }
 
       // ---- uiBadge: count / status chip; `corner` places it on a media frame ----
-      // label, icon, tone, size, title, corner (center | start | end)
+      // label, icon, tone, size, title, corner (center | start | end), className
+      // (a legacy class a migrated badge keeps: xft-cell-badge; the cell rules
+      // are scoped .xft-cell .xft-cell-badge so they win over the chip chrome)
       function uiBadge(props) {
         const p = props || {};
         const tn = document.createTextNode('');
         const el = uiEl({ tag: 'span', className: 'xft-badge', children: tn });
         const state = { anchor: tn, tn, icon: null, iconNode: null };
-        const st = { label: '', icon: null, tone: null, size: null, title: null, corner: null };
+        const st = { label: '', icon: null, tone: null, size: null, title: null, corner: null, className: '' };
         let last = null;
         el.ui = (patch) => {
           if (patch === undefined) return st;
           Object.assign(st, patch || {});
           uiIconText(state, { value: st.label, icon: st.icon });
-          const cls = ['xft-badge'].concat(uiToneClasses(st, ['tone', 'size', 'corner'])).join(' ');
+          const cls = [st.className, 'xft-badge'].concat(uiToneClasses(st, ['tone', 'size', 'corner'])).filter(Boolean).join(' ');
           const title = st.title === null || st.title === undefined ? null : String(st.title);
           if (last && last.cls === cls && last.title === title) return;
           last = { cls, title };
@@ -2599,9 +2601,540 @@
         return b;
       }
 
+      // ---- uiIconBox: a site favicon with a letter fallback (0.37.0) ----
+      // src (the favicon href), fallback (the letter shown when the load
+      // fails; none = the image is removed, as the link rows always did),
+      // size (px), title, className (a legacy class: xft-lico). The ROOT is
+      // the <img> (a link row keeps its image slot); on error the img is
+      // replaced by a text node carrying the fallback, or removed
+      function faviconSrcFor(url) {
+        try { return new URL('/favicon.ico', String(url)).href; } catch (e) { return null; } // unparsable link: no icon at all
+      }
+      // the letter a failed favicon leaves behind: the host's first letter
+      function hostLetterFor(url) {
+        let host = '?';
+        try { host = new URL(String(url)).hostname; } catch (e) {}
+        return String(host).replace(/^www\./, '').charAt(0).toUpperCase();
+      }
+      function uiIconBox(props) {
+        const p = props || {};
+        const el = uiEl({ tag: 'img', className: p.className || 'xft-iconbox', attrs: { alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' } });
+        const st = { src: null, fallback: null, size: null, title: null, className: p.className || 'xft-iconbox' };
+        let tn = null; // the fallback text node, once the img was replaced
+        el.addEventListener('error', () => {
+          if (!st.fallback) { el.remove(); return; }
+          if (tn) { tn.nodeValue = st.fallback; return; }
+          tn = document.createTextNode(st.fallback);
+          el.replaceWith(tn);
+        });
+        el.ui = (patch) => {
+          if (patch === undefined) return st;
+          const q = patch || {};
+          Object.assign(st, q);
+          // a new src brings the image back in place of a shown fallback
+          if ('src' in q && tn && tn.parentNode) { tn.replaceWith(el); tn = null; }
+          if ('src' in q) { if (st.src === null) el.removeAttribute('src'); else el.setAttribute('src', st.src); }
+          if ('fallback' in q && tn) { if (st.fallback) tn.nodeValue = st.fallback; else { tn.remove(); tn = null; } }
+          if ('size' in q) { if (st.size === null) { el.removeAttribute('width'); el.removeAttribute('height'); } else { el.setAttribute('width', st.size); el.setAttribute('height', st.size); } }
+          if ('title' in q) { if (st.title === null || st.title === undefined) el.removeAttribute('title'); else el.setAttribute('title', String(st.title)); }
+          if ('className' in q && el.className !== st.className) el.className = st.className;
+        };
+        el.ui(p);
+        return el;
+      }
+
+      // ---- uiMediaFrame: a media frame with ONE state (0.37.0) ----
+      // state (loading | ok | stalled | broken | null), fit, className (the
+      // legacy class the stylesheet keys on: xft-cell, xft-vslot, xft-vthumb,
+      // xft-embed-host), attrs (at creation: data-xft-url, title), children.
+      // The state classes stay on the frame itself. The stalled / broken
+      // caption is a real uiText in an overlay (.xft-frame-note, styled by the
+      // .xft-cell rules only — a filmstrip thumb keeps its icon-only ::after)
+      // that is CREATED on entering those states and REMOVED on leaving them,
+      // so a healthy tile keeps exactly its child nodes (R15). Only the
+      // frame's own classes are touched: xft-sel / xft-out / xft-album on a
+      // tile belong to the grid.
+      const UI_FRAME_CLASS = { loading: 'xft-loading', stalled: 'xft-stalled', broken: 'xft-broken' };
+      const UI_FRAME_NOTE = { stalled: 'retrying', broken: 'broken link' };
+      function uiMediaFrame(props) {
+        const p = props || {};
+        const st = { state: null, fit: false, className: p.className || '' };
+        const el = uiEl({ tag: 'div', className: ((p.className || '') + ' xft-frame').trim(), attrs: p.attrs || {}, children: p.children });
+        let note = null;
+        const paintState = () => {
+          const s = UI_FRAME_CLASS[st.state] ? st.state : null;
+          for (const k of ['loading', 'stalled', 'broken']) el.classList.toggle(UI_FRAME_CLASS[k], k === s);
+          const want = s ? UI_FRAME_NOTE[s] : null;
+          if (want && !note) { note = uiEl({ tag: 'div', className: 'xft-frame-note', children: uiText({ value: want }) }); el.appendChild(note); }
+          else if (want && note && note.firstChild.ui().value !== want) note.firstChild.ui({ value: want }); // stalled -> broken: same node, new caption
+          else if (!want && note) { note.remove(); note = null; }
+          st.state = s;
+        };
+        el.ui = (patch) => {
+          if (patch === undefined) return st;
+          const q = patch || {};
+          Object.assign(st, q);
+          if ('children' in q) { el.replaceChildren(); uiAppend(el, q.children); }
+          if ('className' in q) el.className = ((st.className || '') + ' xft-frame').trim();
+          if ('fit' in q) el.classList.toggle('xft-vfit', !!st.fit);
+          if ('state' in q || 'className' in q) paintState();
+        };
+        el.ui(p);
+        return el;
+      }
+
+      // ---- uiMedia: the media element of a tile, the viewer or a filmstrip ----
+      // thumb (0.37.0; was buildMediaEl in rt-media.js). kind (image | video |
+      // embed), url, thumb (true = the capped thumb-cache lane a cell uses),
+      // poster, pageUrl (the landing page of an embedded image). The ROOT is
+      // the <img> / <video> / tile div / embed host itself, so the loading
+      // code below (src ladders, poster swapping, hover swap, the stall and
+      // broken writes) is unchanged in effect; only element creation moved
+      // here. A patch writes url (the src of an img / video) and poster (a
+      // video's poster attribute); kind / thumb / pageUrl are creation-only.
+      function uiMedia(props) {
+        const p = props || {};
+        const kind = p.kind, url = p.url, thumb = !!p.thumb, pageUrl = p.pageUrl || '', poster = p.poster || '';
+        const st = { kind: kind, url: url, thumb: thumb, poster: poster || null, pageUrl: pageUrl };
+        if (kind === 'embed') {
+          // Embed thumbs: base no-fetch tile (hosts rate-limit, some embeds
+          // autostart); the poster — parsed from the embed page's og:image —
+          // fills it in async when it arrives. The viewer mounts the live
+          // iframe on click.
+          if (thumb) {
+            const tile = uiEl({ tag: 'div', className: 'xft-vtile' });
+            // deferred a tick: the cached path resolves synchronously, before
+            // renderRange has inserted the row into the document
+            ensureEmbedPoster(url, (pp) => setTimeout(() => attachTilePoster(tile, pp), 0));
+            return tile; // a plain uiEl: keep its own ui
+          }
+          // native <video> first: hosts exposing a sign endpoint serve the
+          // raw mp4 — no third-party player UI. Any failure (no endpoint,
+          // sign error, stream error) falls back to the embed iframe.
+          const host = uiMediaFrame({ className: 'xft-embed-host', state: 'loading' });
+          let mode = 'none';
+          const mountIframe = () => {
+            if (mode === 'iframe') return;
+            mode = 'iframe';
+            const f = uiEl({ tag: 'iframe', attrs: { src: url, allow: 'fullscreen', allowfullscreen: true } });
+            f.addEventListener('error', () => markMediaBroken(f));
+            host.ui({ children: [f], state: 'ok' });
+          };
+          const mountVideo = (src) => {
+            if (mode !== 'none' || !src) return;
+            mode = 'video';
+            const v = uiEl({ tag: 'video', attrs: { controls: true, autoplay: true } });
+            // the CDN rejects foreign Referers — media requests must go out
+            // with none, or playback 403s
+            v.referrerPolicy = 'no-referrer';
+            armVideoAutoplay(v);
+            v.src = src;
+            v.addEventListener('error', () => { mode = 'none'; mountIframe(); }, { once: true });
+            v.addEventListener('loadeddata', () => markMediaLoaded(v), { once: true });
+            host.ui({ children: [v], state: 'ok' });
+          };
+          resolveEmbedStream(url, (src) => { if (src) mountVideo(src); else mountIframe(); });
+          // the host IS a uiMediaFrame: keep its own ui (children + state). Wrapping
+          // it in mediaWire would replace that method and mount nothing.
+          return host;
+        }
+        if (kind === 'video') {
+          if (thumb) {
+            // Video thumbs: a styled tile + the cell's play badge is instant and
+            // safe (media hosts rate-limit; a video-heavy thread = hundreds of
+            // queued metadata requests stuck LOADING). PAGE-BACKED videos get
+            // one landing-page GET through the shared poster queue — its
+            // og:image is the preview (bunkr /f/ pages, filester /d/ pages,
+            // moved-CDN directs). Same-host files never hit this.
+            const tile = uiEl({ tag: 'div', className: 'xft-vtile' });
+            if (poster) {
+              // unfurl-card poster captured at extraction (video-file hosts
+              // with no og:image) — no per-video page fetch needed
+              attachTilePoster(tile, poster);
+            } else if (isVideoPageUrl(url) || (VID_EXT_RE.test(url) && extractDomain(url) !== hostKey(location.host))) {
+              ensureEmbedPoster(url, (pp) => setTimeout(() => attachTilePoster(tile, pp), 0));
+            }
+            return tile; // a plain uiEl: keep its own ui
+          }
+          const v = uiEl({ tag: 'video', attrs: { controls: true, autoplay: true } });
+          if (poster) v.setAttribute('poster', poster);
+          armVideoAutoplay(v);
+          // file-PAGE urls (host /v/ or /f/ pages carrying the media behind a
+          // sign endpoint or page parse) resolve to the direct src first; the
+          // raw page URL is never playable as bytes. Resolution failure falls
+          // back to the raw URL — same broken-tile behavior as before.
+          if (isVideoPageUrl(url)) {
+            resolveEmbedStream(url, (src) => {
+              if (!src) { v.src = url; return; }
+              // resolved CDNs reject foreign Referers — request with none
+              v.referrerPolicy = 'no-referrer';
+              v.src = src;
+            });
+          } else {
+            v.src = url;
+          }
+          v.addEventListener('error', function onErr() {
+            // a direct CDN file that 301'd to an HTML page (bunkr cdn -> /f/)
+            // errors on first load — resolve through the page carrier once,
+            // then give up as broken. xftMoved doubles as the PENDING flag: the
+            // resolve walk (fetch + sign) can outlast the dead-probe below,
+            // which must not retire a slot that is about to play.
+            if (!v.dataset.xftMoved) {
+              v.dataset.xftMoved = '1';
+              resolveEmbedStream(url, (src) => {
+                v.dataset.xftMoved = '';
+                if (src) {
+                  // undo any dead-probe misfire, then swap — load clears the rest
+                  brokenMediaUrls.delete(url);
+                  const host = v.closest('.xft-cell, .xft-vslot');
+                  if (host && host.ui) host.ui({ state: 'ok' });
+                  v.referrerPolicy = 'no-referrer';
+                  v.src = src;
+                  return;
+                }
+                markMediaBroken(v, url);
+              });
+              return;
+            }
+            markMediaBroken(v, url);
+          });
+          v.addEventListener('loadeddata', () => markMediaLoaded(v), { once: true });
+          // cached failures never fire events — probe after a moment; NEVER
+          // while a moved-page resolve is pending (the real-host walk takes
+          // longer than this timer)
+          setTimeout(() => {
+            if (v.readyState === 0 && v.networkState === 3 && !v.dataset.xftMoved) markMediaBroken(v, url); // NETWORK_NO_SOURCE
+          }, 800);
+          return mediaWire(v, st);
+        }
+        // ---------- CELLS (thumb=true): cached capped thumbs only ----------
+        // One fetch per URL through the byte cache, decode bounded at
+        // THUMB_MAX_SIDE, instant re-entry after pool eviction (memory layer
+        // hit fires synchronously — src set before the element is even
+        // attached, no shimmer flash). The legacy direct-URL path below runs
+        // ONLY as the failure fallback: a URL the thumb fetch cannot serve
+        // keeps today's error policy (HQ chain, moved-page resolve, stall,
+        // video retry) minus the in-cell landing-page HQ swap — cells never
+        // pull full-res originals anymore; the viewer and downloads do.
+        if (thumb) {
+          const im = uiEl({ tag: 'img', attrs: { alt: '', loading: 'lazy', decoding: 'async' } });
+          let still = null;            // the cached still's objectURL (hover restores it)
+          let settled = false;         // thumb lane finished (either way)
+          const wireFallback = () => {
+            if (settled) return;
+            settled = true;
+            const cands = hqCandidates(url);
+            let ci = Math.min(hqStage.get(url) || 0, cands.length - 1);
+            const isHqStage = (i) => cands.length > 1 && i < cands.length - 1;
+            const setStage = (i) => {
+              ci = i;
+              hqStage.set(url, i);
+              im.src = cands[i];
+            };
+            im.addEventListener('error', function onErr() {
+              noteOriginResult(cands[ci], false);
+              if (isHqStage(ci)) {
+                if (ci === 0 && !hqTriedRetry.has(url) && originBursting(cands[ci])) {
+                  hqTriedRetry.add(url);
+                  im.removeAttribute('src');
+                  setTimeout(() => { if (ci === 0) setStage(0); }, 1500);
+                  return;
+                }
+                setStage(ci + 1);
+                return;
+              }
+              im.removeEventListener('error', onErr);
+              if (!im.dataset.xftMoved) {
+                im.dataset.xftMoved = '1';
+                resolveEmbedStream(url, (src) => {
+                  im.dataset.xftMoved = '';
+                  if (src) {
+                    brokenMediaUrls.delete(url);
+                    const host = im.closest('.xft-cell, .xft-vslot, .xft-vthumb');
+                    if (host && host.ui) host.ui({ state: 'ok' });
+                    im.referrerPolicy = 'no-referrer';
+                    im.src = src;
+                    return;
+                  }
+                  markMediaBroken(im, url);
+                });
+                return;
+              }
+              if (originBursting(url)) { enterStall(im, url); return; }
+              const v = uiEl({ tag: 'video', attrs: { preload: 'metadata', muted: true } });
+              v.src = url;
+              v.addEventListener('error', () => markMediaBroken(v, url));
+              v.addEventListener('loadedmetadata', () => { if (im.parentNode) im.replaceWith(v); markMediaLoaded(v); });
+              v.load();
+              setTimeout(() => { if (v.readyState === 0) markMediaBroken(v, url); }, 6000);
+            });
+            setStage(ci);
+            const checkDead = () => { if (!im.dataset.xftMoved && im.getAttribute('src') && im.complete && im.naturalWidth <= 1 && !stallState.has(url)) markMediaBroken(im, url); };
+            if (im.getAttribute('src') && im.complete) { checkDead(); checkTinyMedia(im, url); if (im.naturalWidth > 1) markMediaLoaded(im); }
+            else {
+              im.addEventListener('load', () => { checkDead(); checkTinyMedia(im, url); markMediaLoaded(im); });
+              setTimeout(() => { checkDead(); checkTinyMedia(im, url); }, 800);
+            }
+          };
+          const applyStill = (u, sync) => {
+            if (settled || !u) return;
+            settled = true;
+            still = u;
+            im.src = u;
+            // reveal gate: sync hits pass it pre-attach (nothing painted yet);
+            // async arrivals pass it on load, after decode
+            if (sync) im.classList.add('xft-ok');
+            im.addEventListener('load', () => { im.classList.add('xft-ok'); checkTinyMedia(im, url); markMediaLoaded(im); }, { once: true });
+          };
+          const hit = thumbFor(url, (u) => { if (u) applyStill(u, false); else wireFallback(); }, im);
+          if (hit) applyStill(hit, true);
+          // animated gifs: the cell holds the still frame; hover swaps in the
+          // original bytes (memory LRU), leaving restores the still
+          if (isGifUrl(url) || thumbIsGif(url)) {
+            const play = () => {
+              const u = gifOriginalUrl(url, (u2) => { if (u2 && im.matches(':hover') && still) im.src = u2; });
+              if (u && still) im.src = u;
+            };
+            const stop = () => { if (still && im.src !== still) im.src = still; };
+            im.addEventListener('pointerenter', play);
+            im.addEventListener('pointerleave', stop);
+          }
+          return mediaWire(im, st);
+        }
+        // ---------- VIEWER / filmstrip (thumb=false): full-res, unchanged ----------
+        const im = uiEl({ tag: 'img', attrs: { alt: '', loading: 'lazy', decoding: 'async' } });
+        const cands = hqCandidates(url);
+        let ci = Math.min(hqStage.get(url) || 0, cands.length - 1);
+        const setStage = (i) => {
+          ci = i;
+          hqStage.set(url, i);
+          im.src = cands[i];
+        };
+        im.addEventListener('error', function onErr() {
+          noteOriginResult(cands[ci], false);
+          if (cands.length > 1 && ci < cands.length - 1) { setStage(ci + 1); return; }
+          im.removeEventListener('error', onErr);
+          if (!im.dataset.xftMoved) {
+            im.dataset.xftMoved = '1';
+            resolveEmbedStream(url, (src) => {
+              im.dataset.xftMoved = '';
+              if (src) {
+                brokenMediaUrls.delete(url);
+                const host = im.closest('.xft-cell, .xft-vslot, .xft-vthumb');
+                if (host && host.ui) host.ui({ state: 'ok' });
+                im.referrerPolicy = 'no-referrer';
+                im.src = src;
+                return;
+              }
+              markMediaBroken(im, url);
+            });
+            return;
+          }
+          markMediaBroken(im, url);
+        });
+        setStage(ci);
+        if (pageUrl && cands.length === 1) {
+          let retriedHq = false;
+          const wantHq = (force2) => resolveImagePage(pageUrl, url, (full) => {
+            if (!full) {
+              if (!retriedHq && im.isConnected) { retriedHq = true; setTimeout(() => wantHq(true), 31000); }
+              return;
+            }
+            if (im.src === full) return;
+            loadSwapImg(full, (top, noRef) => {
+              const host = im.parentNode;
+              const src2 = top.src;
+              if (!host || im.src === src2) return;
+              top.alt = '';
+              top.className = 'xft-hq-top xft-ok';
+              if (noRef) im.referrerPolicy = 'no-referrer';
+              host.appendChild(top);
+              requestAnimationFrame(() => top.classList.add('xft-hq-on'));
+              setTimeout(() => { im.src = src2; top.remove(); }, 450);
+            }, () => {});
+          }, force2 || !thumb);
+          wantHq();
+        }
+        const checkDeadV = () => { if (!im.dataset.xftMoved && im.getAttribute('src') && im.complete && im.naturalWidth <= 1 && !stallState.has(url)) markMediaBroken(im, url); };
+        if (im.getAttribute('src') && im.complete) { checkDeadV(); checkTinyMedia(im, url); if (im.naturalWidth > 1) markMediaLoaded(im); }
+        else {
+          im.addEventListener('load', () => { checkDeadV(); checkTinyMedia(im, url); markMediaLoaded(im); });
+          setTimeout(() => { checkDeadV(); checkTinyMedia(im, url); }, 800);
+        }
+        return mediaWire(im, st);
+      }
+      // the media element's ui(): url / poster are live writes on an img or
+      // video; the rest is a read
+      function mediaWire(el, st) {
+        el.ui = (patch) => {
+          if (patch === undefined) return st;
+          const q = patch || {};
+          Object.assign(st, q);
+          if ('url' in q && (el.tagName === 'IMG' || el.tagName === 'VIDEO')) { if (st.url === null) el.removeAttribute('src'); else el.src = st.url; }
+          if ('poster' in q && el.tagName === 'VIDEO') { if (!st.poster) el.removeAttribute('poster'); else el.setAttribute('poster', st.poster); }
+        };
+        return el;
+      }
+
+      // ---- uiGroupHeader: a grid group or album header (0.37.0) ----
+      // icon (the album URL the favicon comes from), label, href (the album
+      // page: the label becomes a link), title (the jump tooltip), count,
+      // action (a node: the per-album download button), sub (the sub-header
+      // look), onJump (click handler; its presence is the xft-gjump cursor).
+      // Structure [icon][label][count] line [action], each part present only
+      // when given, never rebuilt on a patch
+      function uiGroupHeader(props) {
+        const p = props || {};
+        const st = { icon: null, label: '', href: null, title: null, count: null, action: null, sub: false, onJump: null };
+        const line = uiEl({ tag: 'span', className: 'xft-gline' });
+        const el = uiEl({ tag: 'div', className: 'xft-ghead xft-grouphead', children: line });
+        let iconBox = null, labelEl = null, labelTn = null, countEl = null, countTn = null, actionEl = null;
+        el.addEventListener('click', (e) => { if (st.onJump) st.onJump(e); });
+        el.ui = (patch) => {
+          if (patch === undefined) return st;
+          const q = patch || {};
+          Object.assign(st, q);
+          if ('icon' in q) {
+            if (st.icon && !iconBox) { iconBox = uiEl({ tag: 'span', className: 'xft-gicon' }); el.insertBefore(iconBox, el.firstChild); }
+            if (iconBox) {
+              iconBox.replaceChildren();
+              if (st.icon) {
+                const src = faviconSrcFor(st.icon);
+                iconBox.appendChild(src ? uiIconBox({ src: src, size: 16, fallback: hostLetterFor(st.icon) }) : document.createTextNode(hostLetterFor(st.icon)));
+              } else { iconBox.remove(); iconBox = null; }
+            }
+          }
+          if (!labelEl) {
+            labelEl = st.href ? uiEl({ tag: 'a', attrs: { target: '_blank', rel: 'noopener noreferrer', title: 'Open the album page' } }) : uiEl({ tag: 'span' });
+            labelTn = document.createTextNode('');
+            labelEl.appendChild(labelTn);
+            el.insertBefore(labelEl, line);
+          }
+          const label = st.label === null || st.label === undefined ? '' : String(st.label);
+          if (labelTn.nodeValue !== label) labelTn.nodeValue = label;
+          const lcls = 'xft-glabel';
+          if (labelEl.className !== lcls) labelEl.className = lcls;
+          if ('href' in q && labelEl.tagName === 'A') { if (st.href) labelEl.setAttribute('href', st.href); else labelEl.removeAttribute('href'); }
+          if ('count' in q) {
+            if (st.count === null || st.count === undefined || st.count === '') { if (countEl) { countEl.remove(); countEl = null; countTn = null; } }
+            else if (!countEl) { countTn = document.createTextNode(''); countEl = uiEl({ tag: 'span', className: 'xft-gcount', children: countTn }); el.insertBefore(countEl, line); }
+            if (countEl) { const c = String(st.count); if (countTn.nodeValue !== c) countTn.nodeValue = c; }
+          }
+          if ('action' in q) { if (actionEl) actionEl.remove(); actionEl = st.action || null; if (actionEl) el.appendChild(actionEl); }
+          const cls = ['xft-ghead', st.sub ? 'xft-gsub' : '', st.href ? 'xft-galbum' : '', st.onJump ? 'xft-gjump' : ''].filter(Boolean).join(' ');
+          if (el.className !== cls) el.className = cls;
+          if (st.title === null || st.title === undefined) el.removeAttribute('title'); else if (el.getAttribute('title') !== String(st.title)) el.setAttribute('title', String(st.title));
+        };
+        el.ui(p);
+        return el;
+      }
+
+      // ---- uiLinkRow: one Links-tab row (0.37.0) ----
+      // icon (the favicon href of the link; null = none), href, label (the
+      // link text), note (the first-column post label: a string, or a node the
+      // caller wired — its presence is the xft-lrow-first look), title (the
+      // anchor's tooltip), onCopy (the Copy button's click handler; the event's
+      // currentTarget is the button). Structure [note] [favicon] a [Copy]
+      function uiLinkRow(props) {
+        const p = props || {};
+        const st = { icon: null, href: null, label: '', note: null, spacer: false, title: null, onCopy: null };
+        const tn = document.createTextNode('');
+        const link = uiEl({ tag: 'a', attrs: { target: '_blank', rel: 'noopener noreferrer' }, children: tn });
+        const copy = uiButton({ label: 'Copy', className: 'xft-btn xft-lcopy', onClick: (e) => { if (st.onCopy) st.onCopy(e); } });
+        const cell = uiEl({ tag: 'div', className: 'xft-lcell-link', children: [link, copy] });
+        const row = uiEl({ tag: 'div', className: 'xft-lrow xft-linkrow', children: cell });
+        let favicon = null, noteEl = null, noteTn = null, spacerEl = null;
+        row.ui = (patch) => {
+          if (patch === undefined) return st;
+          const q = patch || {};
+          Object.assign(st, q);
+          if ('icon' in q) {
+            if (!st.icon) { if (favicon) { favicon.remove(); favicon = null; } }
+            else if (!favicon) { favicon = uiIconBox({ src: st.icon, size: 14, className: 'xft-lico xft-iconbox' }); cell.insertBefore(favicon, link); }
+            else favicon.ui({ src: st.icon });
+          }
+          if ('href' in q) { if (st.href) link.setAttribute('href', st.href); else link.removeAttribute('href'); }
+          const label = st.label === null || st.label === undefined ? '' : String(st.label);
+          if (tn.nodeValue !== label) tn.nodeValue = label;
+          if ('title' in q) { if (st.title === null || st.title === undefined) link.removeAttribute('title'); else link.setAttribute('title', String(st.title)); }
+          if ('note' in q) {
+            // a string note is written into the existing label cell; a node
+            // note (or null) replaces whatever was there
+            if (noteTn && typeof st.note === 'string') { if (noteTn.nodeValue !== st.note) noteTn.nodeValue = st.note; }
+            else {
+              if (noteEl) { noteEl.remove(); noteEl = null; noteTn = null; }
+              if (st.note !== null && st.note !== undefined && st.note !== '') {
+                if (typeof st.note === 'string') { noteTn = document.createTextNode(st.note); noteEl = uiEl({ tag: 'div', className: 'xft-lcell-label', children: noteTn }); }
+                else noteEl = st.note;
+                row.insertBefore(noteEl, cell);
+              }
+            }
+          }
+          // spacer: an empty first cell (a row that is not its post's first keeps
+          // the grid's label column without getting the first-row padding)
+          if (st.spacer && !spacerEl && !noteEl) { spacerEl = uiEl({ tag: 'div' }); row.insertBefore(spacerEl, cell); }
+          else if (!st.spacer && spacerEl) { spacerEl.remove(); spacerEl = null; }
+          const cls = ['xft-lrow', noteEl ? 'xft-lrow-first' : ''].filter(Boolean).join(' ');
+          if (row.className !== cls) row.className = cls;
+        };
+        row.ui(p);
+        return row;
+      }
+
+      // ---- uiTable: a host-styled table (0.37.0; the replies widget) ----
+      // columns (head labels), rows (arrays of cells: strings become spans,
+      // nodes are appended as they are), emptyText (shown instead of the head
+      // when there are no rows), host (no colours of its own: the forum's
+      // text colour is inherited). A rows patch rebuilds the body rows only;
+      // the head stays
+      function uiTable(props) {
+        const p = props || {};
+        const st = { columns: [], rows: [], emptyText: null, host: false };
+        const el = uiEl({ tag: 'div', className: 'xft-rtable xft-table' });
+        let head = null, body = [];
+        const render = () => {
+          for (const n of body) n.remove();
+          body = [];
+          if (head) { head.remove(); head = null; }
+          if (!st.rows.length && st.emptyText) { head = uiText({ value: st.emptyText, className: 'xft-table-empty', grow: true }); el.appendChild(head); return; }
+          head = uiEl({ tag: 'div', className: 'xft-rrow xft-rhead xft-thead', children: st.columns.map((c) => uiEl({ tag: 'span', className: 'xft-tcell', children: c === null || c === undefined ? '' : String(c) })) });
+          el.appendChild(head);
+          for (const r of st.rows) {
+            const cells = (Array.isArray(r) ? r : [r]).map((c) => (typeof c === 'string' || typeof c === 'number') ? uiEl({ tag: 'span', className: 'xft-tcell', children: String(c) }) : c).filter(Boolean);
+            const row = uiEl({ tag: 'div', className: 'xft-rrow xft-trow', children: cells });
+            el.appendChild(row);
+            body.push(row);
+          }
+        };
+        el.ui = (patch) => {
+          if (patch === undefined) return st;
+          const q = patch || {};
+          Object.assign(st, q);
+          if ('columns' in q || 'rows' in q || 'emptyText' in q) render();
+          const cls = ['xft-rtable', 'xft-table', st.host ? 'xft-table-host' : ''].filter(Boolean).join(' ');
+          if (el.className !== cls) el.className = cls;
+        };
+        el.ui(p);
+        return el;
+      }
+      // text + http(s) links only (a reply snippet) — model output-style
+      // discipline: raw text never touches innerHTML, link hrefs locked to
+      // http(s) at parse time. Was appendLinkedText in rt-replies.js
+      function appendLinkedText(el, text) {
+        const URL_RE = /(https?:\/\/[^\s<>"']+)/g;
+        const s = String(text || '');
+        let last = 0, m;
+        while ((m = URL_RE.exec(s))) {
+          if (m.index > last) el.appendChild(document.createTextNode(s.slice(last, m.index)));
+          el.appendChild(uiEl({ tag: 'a', attrs: { href: m[1], target: '_blank', rel: 'noopener noreferrer' }, children: m[1] }));
+          last = m.index + m[1].length;
+        }
+        if (last < s.length) el.appendChild(document.createTextNode(s.slice(last)));
+      }
+
       // test hook (the probes' only way to reach main()-scope functions):
       // the component constructors, for the contract checks in tests/ui-headless.mjs
-      window.__XFT_UI_FOR_TESTS = { uiEl, uiIcon, uiSpinner, uiText, uiBadge, uiButton, uiLayout, uiProgress, uiProgressRow, uiNote, uiEmpty, uiTextInput, uiTextArea, uiCheckbox, uiField, uiCollapsible, uiTabs, uiMenu, uiEdgeTab };
+      window.__XFT_UI_FOR_TESTS = { uiEl, uiIcon, uiSpinner, uiText, uiBadge, uiButton, uiLayout, uiProgress, uiProgressRow, uiNote, uiEmpty, uiTextInput, uiTextArea, uiCheckbox, uiField, uiCollapsible, uiTabs, uiMenu, uiEdgeTab, uiIconBox, uiGroupHeader, uiLinkRow, uiMedia, uiMediaFrame, uiTable };
       // Design system: shadcn/ui's token set (zinc palette, HSL custom
       // properties, --radius scale) ported to plain CSS. Everything is
       // scoped with the --xft-* prefix so the host page is untouched;
@@ -2786,9 +3319,10 @@
         '.xft-cell-label{position:absolute;left:0;right:0;bottom:0;background:hsl(240 10% 3.9%/.86);color:hsl(0 0% 98%);font-size:10px;padding:2px 5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}',
         // shadcn Badge (secondary) for the play marker
         // the play chip is centred (0.31): the top-right corner belongs to
-        // the selection checkbox
-        '.xft-cell-badge{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:32px;height:32px;display:flex;align-items:center;justify-content:center;background:hsl(240 10% 3.9%/.72);color:hsl(0 0% 98%);border-radius:9999px;font-size:16px;pointer-events:none}',
-        '.xft-cell-badge.xft-badge-album{top:4px;left:4px;transform:none;width:auto;height:auto;display:block;padding:1px 7px;font-size:10px;font-weight:500}',
+        // the selection checkbox. Scoped under .xft-cell since 0.37.0: the
+        // badges are uiBadge (xft-badge chip chrome) and these rules must win
+        '.xft-cell .xft-cell-badge{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:32px;height:32px;padding:0;line-height:normal;display:flex;align-items:center;justify-content:center;background:hsl(240 10% 3.9%/.72);color:hsl(0 0% 98%);border-radius:9999px;font-size:16px;pointer-events:none}',
+        '.xft-cell .xft-cell-badge.xft-badge-album{top:4px;left:4px;transform:none;width:auto;height:auto;display:block;padding:1px 7px;font-size:10px;font-weight:500;line-height:inherit}',
         '.xft-selbox{position:absolute;top:4px;right:4px;z-index:2;width:16px;height:16px;margin:0;cursor:pointer;opacity:0;transition:opacity .12s}',
         '.xft-cell:hover .xft-selbox,.xft-cell.xft-sel .xft-selbox{opacity:1}',
         '.xft-cell.xft-sel{box-shadow:inset 0 0 0 2px hsl(var(--xft-primary)),0 0 0 2px hsl(var(--xft-primary))}',
@@ -2801,11 +3335,15 @@
         // (loading) and the broken-link placeholder (gone): muted, breathing, retry hint
         '.xft-cell.xft-stalled{opacity:.45;animation:xft-skel-pulse 1.6s ease-in-out infinite}',
         '.xft-cell.xft-stalled::before{content:"";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-right:48px;pointer-events:none;background:hsl(var(--xft-muted-fg)) calc(50% - 24px) center/14px no-repeat;-webkit-mask:var(--xft-i-refresh) calc(50% - 24px) center/14px no-repeat;mask:var(--xft-i-refresh) calc(50% - 24px) center/14px no-repeat}',
-        '.xft-cell.xft-stalled::after{content:"retrying";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-left:48px;font-size:11px;font-weight:500;white-space:nowrap;color:hsl(var(--xft-muted-fg));pointer-events:none}',
+        // the caption is a real uiText in a .xft-frame-note overlay (0.37.0,
+        // uiMediaFrame creates it on entering stalled / broken and removes it
+        // on leaving) — not CSS content; the rules below keep the old ::after box
+        '.xft-frame-note{display:none}',
+        '.xft-cell .xft-frame-note{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-left:48px;font-size:11px;font-weight:500;white-space:nowrap;color:hsl(var(--xft-muted-fg));pointer-events:none}',
+        '.xft-cell.xft-broken .xft-frame-note{padding-left:56px}',
         // a dead link renders as an explicit placeholder, never a black void
         '.xft-cell.xft-broken,.xft-vthumb.xft-broken{background:hsl(var(--xft-muted))}',
         '.xft-cell.xft-broken::before{content:"";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-right:56px;pointer-events:none;background:hsl(var(--xft-muted-fg)) calc(50% - 28px) center/14px no-repeat;-webkit-mask:var(--xft-i-alert) calc(50% - 28px) center/14px no-repeat;mask:var(--xft-i-alert) calc(50% - 28px) center/14px no-repeat}',
-        '.xft-cell.xft-broken::after{content:"broken link";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-left:56px;font-size:11px;font-weight:500;white-space:nowrap;color:hsl(var(--xft-muted-fg));pointer-events:none}',
         '.xft-vthumb.xft-broken::after{content:"";position:absolute;inset:0;background:hsl(0 0% 98%/.7) center/16px no-repeat;-webkit-mask:var(--xft-i-alert) center/16px no-repeat;mask:var(--xft-i-alert) center/16px no-repeat}',
         // ---- links table ----
         '.xft-lrow{display:grid;grid-template-columns:170px 1fr;gap:8px;align-items:baseline;padding:3px 0;border-bottom:1px solid hsl(var(--xft-border)/.5)}',
@@ -3016,7 +3554,11 @@
         '.xft-progress.xft-dlprog,.xft-progress.xft-dlrowbar{margin-right:0}',
         '.xft-progress.xft-tone-destructive>.xft-progress-fill{background:hsl(var(--xft-destructive))}',
         '.xft-note.xft-tone-info{color:hsl(var(--xft-primary));background:hsl(var(--xft-primary)/.14)}',
-        '.xft-note.xft-tone-error{color:hsl(var(--xft-destructive));background:hsl(var(--xft-destructive)/.14)}'
+        '.xft-note.xft-tone-error{color:hsl(var(--xft-destructive));background:hsl(var(--xft-destructive)/.14)}',
+        // ---- uiTable (0.37.0): a host table has no colours of its own — the
+        // forum's text colour flows in. The legacy rules above (xft-rrow,
+        // xft-rhead, xft-rdate, xft-rsnip) style the replies widget
+        '.xft-table.xft-table-host,.xft-table-host .xft-trow,.xft-table-host .xft-tcell{color:inherit}'
         ];
       }
       // ---------- settings (GM_setValue-backed; localStorage fallback) ----------
@@ -3889,29 +4431,24 @@
       // one grid cell (media el + label + badge + click-to-view). Used by both
       // the lazy fill and the removal reconciler.
       function buildMediaCell(it) {
-        const cell = document.createElement('div');
-        cell.className = 'xft-cell';
-        cell.dataset.xftUrl = it.url;
-        cell.title = '[#' + it.pos + '] ' + (it.r.author || '?') + ' — open';
+        // the tile is a uiMediaFrame (0.37.0): its loading / stalled / broken
+        // state is patched through ui(), the class stays on the cell itself
+        const cell = uiMediaFrame({
+          className: 'xft-cell' + (it.kind === 'album' ? ' xft-album' : ''),
+          attrs: { 'data-xft-url': it.url, title: '[#' + it.pos + '] ' + (it.r.author || '?') + ' — open' }
+        });
         // album tile: the link itself, not a viewer item — click opens the
         // album page; the count label fills in once expansion lands
         if (it.kind === 'album') {
-          cell.classList.add('xft-album');
-          const tile = document.createElement('div');
-          tile.className = 'xft-vtile xft-album-tile';
-          const cnt = document.createElement('span');
-          cnt.className = 'xft-album-count';
-          const kids = albumChildren.get(it.url);
-          cnt.textContent = kids && kids.length ? kids.length + ' files' : 'album…';
-          tile.appendChild(cnt);
-          const label = document.createElement('span');
-          label.className = 'xft-cell-label';
-          label.textContent = '#' + it.pos + ' ' + (it.r.author || '?');
+          const kids0 = albumChildren.get(it.url);
+          const cnt = uiText({ className: 'xft-album-count', value: kids0 && kids0.length ? kids0.length + ' files' : 'album…' });
+          const tile = uiEl({ tag: 'div', className: 'xft-vtile xft-album-tile', children: cnt });
+          const label = uiText({ className: 'xft-cell-label', value: '#' + it.pos + ' ' + (it.r.author || '?') });
           cell.append(tile, label);
           const url0 = it.url;
           cell.addEventListener('click', () => { try { window.open(url0, '_blank', 'noopener'); } catch (e) {} });
           ensureAlbum(url0, (ch) => {
-            if (ch && ch.length && cell.isConnected) cnt.textContent = ch.length + ' files';
+            if (ch && ch.length && cell.isConnected) cnt.ui({ value: ch.length + ' files' });
           });
           return cell;
         }
@@ -3920,8 +4457,7 @@
         // file page fetch for the tile (the album page already carried it)
         let thumb = null;
         if (it.album && it.thumb) {
-          thumb = document.createElement('div');
-          thumb.className = 'xft-vtile';
+          thumb = uiEl({ tag: 'div', className: 'xft-vtile' });
           attachTilePoster(thumb, it.thumb);
         } else if (it.album && !IMG_EXT_RE.test(it.url) && !VID_EXT_RE.test(it.url)) {
           // page-shaped album child with NO thumb (0.27 bunkr window.albumFiles
@@ -3931,31 +4467,28 @@
           // of an <img> whose src is HTML (doomed thumb-cache fetch, error
           // dance, then a full-res swap). Viewer/downloads keep their own /f/
           // resolution paths.
-          thumb = document.createElement('div');
-          thumb.className = 'xft-vtile';
+          thumb = uiEl({ tag: 'div', className: 'xft-vtile' });
           ensureEmbedPoster(it.url, (p) => setTimeout(() => attachTilePoster(thumb, p), 0));
         } else {
-          thumb = buildMediaEl(it.kind, it.url, true, (it.r.imgPages || {})[it.url] || '', it.poster || '');
+          thumb = uiMedia({ kind: it.kind, url: it.url, thumb: true, pageUrl: (it.r.imgPages || {})[it.url] || '', poster: it.poster || '' });
         }
         // shimmer while the media loads (cached-complete images come back
         // already ok'd — no flash for them)
-        if ((it.kind === 'image' || it.kind === 'embed')
-          && !(thumb.tagName === 'IMG' && thumb.classList.contains('xft-ok'))) cell.classList.add('xft-loading');
+        let state0 = (it.kind === 'image' || it.kind === 'embed')
+          && !(thumb.tagName === 'IMG' && thumb.classList.contains('xft-ok')) ? 'loading' : null;
         // a URL under stall-recheck starts life stalled: no src (a fresh fetch
         // would just error again), the ladder probe owns its recovery
         if (it.kind === 'image' && stallState.has(it.url)) {
-          cell.classList.remove('xft-loading');
-          cell.classList.add('xft-stalled');
+          state0 = 'stalled';
           if (thumb.tagName === 'IMG') thumb.removeAttribute('src');
         }
+        if (state0) cell.ui({ state: state0 });
         // caption: file name when the URL has a readable one, else '#<pos>';
         // the author moves to the tooltip. Album children read 'n / total'
         // (same file names recur across albums, the position does not).
         const kids = it.album ? albumChildren.get(it.album) : null;
         const k = kids ? kids.findIndex((c) => c && c.url === it.url) : -1;
-        const label = document.createElement('span');
-        label.className = 'xft-cell-label';
-        label.textContent = k >= 0 ? (k + 1) + ' / ' + kids.length : captionFor(it.url, it.pos);
+        const label = uiText({ className: 'xft-cell-label', value: k >= 0 ? (k + 1) + ' / ' + kids.length : captionFor(it.url, it.pos) });
         cell.append(thumb, label);
         // selection checkbox: a bare input (a <label> wrapper would let the
         // first click bubble to the cell and open the viewer). State renders
@@ -3965,21 +4498,10 @@
         box.addEventListener('click', (e) => { e.stopPropagation(); });
         box.addEventListener('change', () => { toggleSelected(it.url); selAnchorUrl = ''; paintSelection(); });
         cell.appendChild(box);
-        if (isVideo) {
-          const badge = document.createElement('span');
-          badge.className = 'xft-cell-badge';
-          badge.appendChild(iconEl('play'));
-          cell.appendChild(badge);
-        }
+        if (isVideo) cell.appendChild(uiBadge({ icon: 'play', className: 'xft-cell-badge' }));
         // album children carry an A marker so they read as album members, not
         // direct post media (top-LEFT — the play badge owns top-right)
-        if (it.album) {
-          const ab = document.createElement('span');
-          ab.className = 'xft-cell-badge xft-badge-album';
-          ab.textContent = 'A';
-          ab.title = 'From an album';
-          cell.appendChild(ab);
-        }
+        if (it.album) cell.appendChild(uiBadge({ label: 'A', title: 'From an album', className: 'xft-cell-badge xft-badge-album' }));
         const url0 = it.url;
         // index resolved AT CLICK TIME: retirement waves and re-renders shift
         // indexes, a fill-time closure would open the wrong item. Same rule
@@ -4027,26 +4549,11 @@
       }
       // build a fresh entry element (pool miss + no URL-overlap recycle):
       // a media row with its real cells (uniform height via aspect-ratio
-      // cells — no shells), or a group header.
-      // site favicon for a link/album URL: no referrer (the forum origin is
-      // not the linked site's business) and removed on failure — the row or
-      // header reads fine without it
-      function faviconFor(url, size) {
-        const img = document.createElement('img');
-        img.alt = '';
-        img.width = size;
-        img.height = size;
-        img.loading = 'lazy';
-        img.referrerPolicy = 'no-referrer';
-        try { img.src = new URL('/favicon.ico', String(url)).href; } catch (e) { return null; } // unparsable link: no icon at all
-        img.addEventListener('error', () => img.remove(), { once: true });
-        return img;
-      }
-
+      // cells — no shells), or a group header (uiGroupHeader, 0.37.0: the
+      // favicon with its letter fallback is the header's uiIconBox)
       function buildRowElement(en) {
         if (en.idxs) {
-          const rowEl = document.createElement('div');
-          rowEl.className = 'xft-vrow';
+          const rowEl = uiEl({ tag: 'div', className: 'xft-vrow' });
           for (const i of en.idxs) {
             const it = gridItems[i];
             if (it) rowEl.appendChild(buildMediaCell(it));
@@ -4055,53 +4562,20 @@
           if (performance.now() < popSuppressUntil) rowEl.classList.add('xft-nopop');
           return rowEl;
         }
-        const hEl = document.createElement('div');
-        hEl.className = 'xft-ghead' + (en.hdr === 'sub' ? ' xft-gsub' : '');
-        const lab = document.createElement('span');
-        lab.className = 'xft-glabel';
-        lab.textContent = en.label;
-        const line = document.createElement('span');
-        line.className = 'xft-gline';
-        hEl.append(lab, line);
+        const sub = en.hdr === 'sub';
+        const jump = en.postId ? () => jumpTo(en.postId) : null;
+        const title = en.postId ? en.label + ' — jump to post' : null;
         // album groups carry their identity and their own download (0.31):
         // host favicon (first letter when it fails to load), the album name
         // as a link to the album page, the file count, and a labelled button
         // that zips exactly this album (Pics/ + Videos/ inside)
         if (en.album) {
-          hEl.classList.add('xft-galbum');
-          hEl.removeChild(lab);
-          const icon = document.createElement('span');
-          icon.className = 'xft-gicon';
           // the layout hands down '<host> · <name>  ·  <n>' — split it back
           const parts = /^(.*?)\s+·\s+(\d+)$/.exec(en.label) || [null, en.label, '0'];
-          const host = String(parts[1].split(' · ')[0] || '?').replace(/^www\./, '');
-          const fav = faviconFor(en.album, 16);
-          if (fav) {
-            fav.addEventListener('error', () => { icon.textContent = host.charAt(0).toUpperCase(); }, { once: true });
-            icon.appendChild(fav);
-          } else icon.textContent = host.charAt(0).toUpperCase();
-          const name = document.createElement('a');
-          name.className = 'xft-glabel';
-          name.href = en.album;
-          name.target = '_blank';
-          name.rel = 'noopener noreferrer';
-          name.title = 'Open the album page';
-          name.textContent = parts[1];
-          const cnt = document.createElement('span');
-          cnt.className = 'xft-gcount';
-          cnt.textContent = parts[2];
           const db = uiButton({ label: 'Download album', title: 'Download this album as a zip', className: 'xft-btn xft-dlhead', onClick: () => startAlbumDownload(en.album) });
-          hEl.prepend(icon);
-          hEl.insertBefore(name, line);
-          hEl.insertBefore(cnt, line);
-          hEl.appendChild(db);
+          return uiGroupHeader({ icon: en.album, label: parts[1], href: en.album, title: title, count: parts[2], action: db, sub: sub, onJump: jump });
         }
-        if (en.postId) {
-          hEl.classList.add('xft-gjump');
-          hEl.title = en.label + ' — jump to post';
-          hEl.addEventListener('click', () => jumpTo(en.postId));
-        }
-        return hEl;
+        return uiGroupHeader({ label: en.label, title: title, sub: sub, onJump: jump });
       }
       // removal waves re-chunk rows (items re-flow into new 4-packs), so a
       // row's identity cannot survive by index OR by first-url. Instead:
@@ -4217,17 +4691,13 @@
           // and the scroll range overshoots the real content bottom by hundreds
           // of px. Force the scrollbar FIRST, then measure.
           vrows.style.height = (panelBodyEl.clientHeight + 1) + 'px';
-          const probe = document.createElement('div');
-          probe.className = 'xft-vrow';
+          const probe = uiEl({ tag: 'div', className: 'xft-vrow' });
           for (let k = 0; k < 4; k++) {
-            const c = document.createElement('div');
-            c.className = 'xft-cell';
+            const c = uiEl({ tag: 'div', className: 'xft-cell' });
             probe.appendChild(c);
           }
-          const ph = document.createElement('div');
-          ph.className = 'xft-ghead';
-          const ps = document.createElement('div');
-          ps.className = 'xft-ghead xft-gsub';
+          const ph = uiEl({ tag: 'div', className: 'xft-ghead' });
+          const ps = uiEl({ tag: 'div', className: 'xft-ghead xft-gsub' });
           vrows.append(probe, ph, ps);
           vRowH = probe.getBoundingClientRect().height || 140;
           vHeadH = ph.getBoundingClientRect().height || 30;
@@ -5465,17 +5935,13 @@
     let wrap = host.querySelector('.xft-rwrap[data-xft-pid="' + pid + '"]');
     if (wrap) {
       const hidden = wrap.hasAttribute('hidden');
-      if (hidden) wrap.removeAttribute('hidden'); else wrap.setAttribute('hidden', '');
+      // the wrap is a uiEl: the attribute goes through ui() (attrs: null removes)
+      wrap.ui({ attrs: { hidden: hidden ? null : '' } });
       btn.ui({ label: hidden ? 'Hide replies' : 'View replies' });
       return;
     }
-    wrap = document.createElement('div');
-    wrap.className = 'xft-rwrap';
-    wrap.dataset.xftPid = pid;
-    const load = document.createElement('div');
-    load.className = 'xft-rload';
-    load.textContent = 'Loading replies…';
-    wrap.appendChild(load);
+    wrap = uiEl({ tag: 'div', className: 'xft-rwrap', attrs: { 'data-xft-pid': pid } });
+    wrap.appendChild(repliesLine('Loading replies…'));
     host.appendChild(wrap);
     btn.ui({ label: 'Hide replies' });
     if (repliesCache.has(pid)) { renderReplies(wrap, repliesCache.get(pid), false, ''); return; }
@@ -5498,83 +5964,47 @@
     gmGetText(url, done, fail);
   }
 
+  // the loading / empty / error line: a uiText with the legacy class
+  // (0.37.0); `grow` keeps it a block, as the old div was
+  function repliesLine(text) {
+    return uiText({ className: 'xft-rload', value: text, grow: true });
+  }
+
   function renderReplies(wrap, rows, more, searchUrl) {
     wrap.replaceChildren();
     if (!rows.length) {
-      const empty = document.createElement('div');
-      empty.className = 'xft-rload';
-      empty.textContent = 'No replies found.';
-      wrap.appendChild(empty);
+      wrap.appendChild(repliesLine('No replies found.'));
       return;
     }
-    const table = document.createElement('div');
-    table.className = 'xft-rtable';
-    const head = document.createElement('div');
-    head.className = 'xft-rrow xft-rhead';
-    for (const t of ['Post #', 'Date', 'Reply']) {
-      const c = document.createElement('span');
-      c.textContent = t;
-      head.appendChild(c);
-    }
-    table.appendChild(head);
-    for (const r of rows) {
-      const row = document.createElement('div');
-      row.className = 'xft-rrow';
-      const num = document.createElement('span');
-      num.className = 'xft-rnum';
-      const a = document.createElement('a');
-      try { a.href = new URL(r.href, location.origin).href; } catch (e) { a.href = r.href; }
-      a.textContent = '#' + r.postId;
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      num.appendChild(a);
-      const dt = document.createElement('span');
-      dt.className = 'xft-rdate';
-      dt.textContent = r.date || '';
-      if (r.dateIso) dt.title = r.dateIso;
-      const sn = document.createElement('span');
-      sn.className = 'xft-rsnip';
-      appendLinkedText(sn, r.snippet);
-      row.append(num, dt, sn);
-      table.appendChild(row);
-    }
+    // the table is a uiTable in host mode (0.37.0): no colours of its own,
+    // the forum's text colour is inherited. Cells are plain structural spans
+    const abs = (href) => { try { return new URL(href, location.origin).href; } catch (e) { return href; } };
+    const table = uiTable({
+      columns: ['Post #', 'Date', 'Reply'],
+      rows: rows.map((r) => [
+        uiEl({ tag: 'span', className: 'xft-rnum', children: uiEl({ tag: 'a', attrs: { href: abs(r.href), target: '_blank', rel: 'noopener noreferrer' }, children: '#' + r.postId }) }),
+        uiEl({ tag: 'span', className: 'xft-rdate', attrs: r.dateIso ? { title: r.dateIso } : {}, children: r.date || '' }),
+        snippetCell(r.snippet)
+      ]),
+      host: true
+    });
     wrap.appendChild(table);
     if (more && searchUrl) {
-      const m = document.createElement('a');
-      m.className = 'xft-rmore';
-      m.href = searchUrl;
-      m.target = '_blank';
-      m.rel = 'noopener noreferrer';
-      m.textContent = 'Older replies may exist — open search';
-      wrap.appendChild(m);
+      wrap.appendChild(uiEl({ tag: 'a', className: 'xft-rmore', attrs: { href: searchUrl, target: '_blank', rel: 'noopener noreferrer' }, children: 'Older replies may exist — open search' }));
     }
   }
 
-  // text + http(s) links only — model output-style discipline: raw text never
-  // touches innerHTML, link hrefs locked to http(s) at parse time
-  function appendLinkedText(el, text) {
-    const URL_RE = /(https?:\/\/[^\s<>"']+)/g;
-    const s = String(text || '');
-    let last = 0, m;
-    while ((m = URL_RE.exec(s))) {
-      if (m.index > last) el.appendChild(document.createTextNode(s.slice(last, m.index)));
-      const a = document.createElement('a');
-      a.href = m[1];
-      a.target = '_blank';
-      a.rel = 'noopener noreferrer';
-      a.textContent = m[1];
-      el.appendChild(a);
-      last = m.index + m[1].length;
-    }
-    if (last < s.length) el.appendChild(document.createTextNode(s.slice(last)));
+  // a reply snippet cell: text with its http(s) links (appendLinkedText lives
+  // in the component folder)
+  function snippetCell(text) {
+    const el = uiEl({ tag: 'span', className: 'xft-rsnip' });
+    appendLinkedText(el, text);
+    return el;
   }
 
   function renderRepliesError(wrap) {
     wrap.replaceChildren();
-    const err = document.createElement('div');
-    err.className = 'xft-rload';
-    err.textContent = 'Replies unavailable — try again shortly.';
-    wrap.appendChild(err);
+    wrap.appendChild(repliesLine('Replies unavailable — try again shortly.'));
   }
       let settingsView = null;
       let panelTab = 'files';
@@ -5634,7 +6064,9 @@
       function markMediaBroken(el, url) {
         if (url) noteOriginResult(url, false);
         const host = el.closest('.xft-cell, .xft-vthumb, .xft-vslot');
-        (host || el).classList.add('xft-broken');
+        // the host is a uiMediaFrame (0.37.0): the state is a patch; a bare
+        // img / video outside any frame keeps the class
+        if (host && host.ui) host.ui({ state: 'broken' }); else (host || el).classList.add('xft-broken');
         if (url) {
           brokenMediaUrls.add(url);
           animateOutCells(url);
@@ -5666,7 +6098,7 @@
       function stalledCountFor(o) { let n = 0; for (const u of stallState.keys()) if (originOf(u) === o) n++; return n; }
       function enterStall(el, url) {
         const host = el.closest ? el.closest('.xft-cell, .xft-vthumb') : null;
-        if (host) { host.classList.remove('xft-loading'); host.classList.add('xft-stalled'); }
+        if (host && host.ui) host.ui({ state: 'stalled' }); // a uiMediaFrame (0.37.0)
         // strip the failed src: the 800ms cached-failure probe (checkDead)
         // would otherwise reap the stalled img as dead while the ladder runs
         if (el.tagName === 'IMG' && el.getAttribute('src')) el.removeAttribute('src');
@@ -5707,7 +6139,7 @@
             for (const c of Array.from(document.querySelectorAll(sel))) {
               const it = gridItems.find((x) => x.url === u);
               if (it && c.isConnected) c.replaceWith(buildMediaCell(it));
-              else c.classList.remove('xft-stalled');
+              else c.ui({ state: 'ok' }); // a detached tile: clear the stall in place
             }
           }
         }, 250);
@@ -5741,7 +6173,7 @@
         el.classList.add('xft-ok');
         const host = el.closest('.xft-cell, .xft-vslot, .xft-embed-host');
         if (host) {
-          host.classList.remove('xft-loading');
+          if (host.ui) host.ui({ state: 'ok' }); else host.classList.remove('xft-loading'); // a uiMediaFrame (0.37.0)
           // image viewer slot: size the box to the image's own aspect so
           // vertical photos don't sit in a fixed-width box with black gaps
           if (el.tagName === 'IMG' && host.classList.contains('xft-vimg')) sizeVImgSlot(host, el);
@@ -6781,11 +7213,6 @@
         }
       }
 
-      // Build the <img>/<video> element for a grid cell, viewer, or filmstrip
-      // thumb. An <img> that fails to load is retried once as <video> —
-      // extension-based classification cannot know a URL's real bytes (video
-      // links without .mp4 extensions exist); if the video also fails, the
-      // element is marked .xft-broken.
       // Fill a video-tile div with a poster <img> once the poster URL is
       // known (from a landing page's og:image). Shared by embed tiles and
       // page-backed video tiles. No isConnected gate: the row may be scrolled
@@ -6797,13 +7224,12 @@
         // the load handler then never clears .xft-loading (eternal shimmer on a
         // fully loaded image)
         const cellOf = () => tile.closest('.xft-cell');
-        if (!poster) { const c = cellOf(); if (c) c.classList.remove('xft-loading'); return; }
+        // the cell is a uiMediaFrame (0.37.0): its loading state is a patch
+        if (!poster) { const c = cellOf(); if (c) c.ui({ state: 'ok' }); return; }
         if (tile.querySelector('img')) return;
-        const im = document.createElement('img');
-        im.alt = '';
-        im.decoding = 'async';
-        im.addEventListener('error', () => { im.remove(); const c = cellOf(); if (c) c.classList.remove('xft-loading'); }, { once: true });
-        im.addEventListener('load', () => { im.classList.add('xft-ok'); const c = cellOf(); if (c) c.classList.remove('xft-loading'); }, { once: true });
+        const im = uiEl({ tag: 'img', attrs: { alt: '', decoding: 'async' } });
+        im.addEventListener('error', () => { im.remove(); const c = cellOf(); if (c) c.ui({ state: 'ok' }); }, { once: true });
+        im.addEventListener('load', () => { im.classList.add('xft-ok'); const c = cellOf(); if (c) c.ui({ state: 'ok' }); }, { once: true });
         // posters ride the thumb cache too (same one-fetch/byte-bounded rule);
         // a failed poster fetch falls back to the direct URL — the error
         // listener above then drops it exactly as before
@@ -6864,293 +7290,6 @@
           const p = v.play();
           if (p && p.catch) p.catch(() => { v.muted = true; v.play().catch(() => {}); });
         }, { once: true });
-      }
-
-      function buildMediaEl(kind, url, thumb, pageUrl, poster) {
-        if (kind === 'embed') {
-          // Embed thumbs: base no-fetch tile (hosts rate-limit, some embeds
-          // autostart); the poster — parsed from the embed page's og:image —
-          // fills it in async when it arrives. The viewer mounts the live
-          // iframe on click.
-          if (thumb) {
-            const tile = document.createElement('div');
-            tile.className = 'xft-vtile';
-            // deferred a tick: the cached path resolves synchronously, before
-            // renderRange has inserted the row into the document
-            ensureEmbedPoster(url, (p) => setTimeout(() => attachTilePoster(tile, p), 0));
-            return tile;
-          }
-          // native <video> first: hosts exposing a sign endpoint serve the
-          // raw mp4 — no third-party player UI. Any failure (no endpoint,
-          // sign error, stream error) falls back to the embed iframe.
-          const host = document.createElement('div');
-          host.className = 'xft-embed-host xft-loading';
-          let mode = 'none';
-          const mountIframe = () => {
-            if (mode === 'iframe') return;
-            mode = 'iframe';
-            const f = document.createElement('iframe');
-            f.src = url;
-            f.allow = 'fullscreen';
-            f.allowFullscreen = true;
-            f.addEventListener('error', () => markMediaBroken(f));
-            host.textContent = '';
-            host.appendChild(f);
-            host.classList.remove('xft-loading');
-          };
-          const mountVideo = (src) => {
-            if (mode !== 'none' || !src) return;
-            mode = 'video';
-            const v = document.createElement('video');
-            v.controls = true;
-            v.autoplay = true;
-            // the CDN rejects foreign Referers — media requests must go out
-            // with none, or playback 403s
-            v.referrerPolicy = 'no-referrer';
-            armVideoAutoplay(v);
-            v.src = src;
-            v.addEventListener('error', () => { mode = 'none'; mountIframe(); }, { once: true });
-            v.addEventListener('loadeddata', () => markMediaLoaded(v), { once: true });
-            host.appendChild(v);
-            host.classList.remove('xft-loading');
-          };
-          resolveEmbedStream(url, (src) => { if (src) mountVideo(src); else mountIframe(); });
-          return host;
-        }
-        if (kind === 'video') {
-          if (thumb) {
-            // Video thumbs: a styled tile + the cell's play badge is instant and
-            // safe (media hosts rate-limit; a video-heavy thread = hundreds of
-            // queued metadata requests stuck LOADING). PAGE-BACKED videos get
-            // one landing-page GET through the shared poster queue — its
-            // og:image is the preview (bunkr /f/ pages, filester /d/ pages,
-            // moved-CDN directs). Same-host files never hit this.
-            const tile = document.createElement('div');
-            tile.className = 'xft-vtile';
-            if (poster) {
-              // unfurl-card poster captured at extraction (video-file hosts
-              // with no og:image) — no per-video page fetch needed
-              attachTilePoster(tile, poster);
-            } else if (isVideoPageUrl(url) || (VID_EXT_RE.test(url) && extractDomain(url) !== hostKey(location.host))) {
-              ensureEmbedPoster(url, (p) => setTimeout(() => attachTilePoster(tile, p), 0));
-            }
-            return tile;
-          }
-          const v = document.createElement('video');
-          v.controls = true;
-          v.autoplay = true;
-          if (poster) v.setAttribute('poster', poster);
-          armVideoAutoplay(v);
-          // file-PAGE urls (host /v/ or /f/ pages carrying the media behind a
-          // sign endpoint or page parse) resolve to the direct src first; the
-          // raw page URL is never playable as bytes. Resolution failure falls
-          // back to the raw URL — same broken-tile behavior as before.
-          if (isVideoPageUrl(url)) {
-            resolveEmbedStream(url, (src) => {
-              if (!src) { v.src = url; return; }
-              // resolved CDNs reject foreign Referers — request with none
-              v.referrerPolicy = 'no-referrer';
-              v.src = src;
-            });
-          } else {
-            v.src = url;
-          }
-          v.addEventListener('error', function onErr() {
-            // a direct CDN file that 301'd to an HTML page (bunkr cdn -> /f/)
-            // errors on first load — resolve through the page carrier once,
-            // then give up as broken. xftMoved doubles as the PENDING flag: the
-            // resolve walk (fetch + sign) can outlast the dead-probe below,
-            // which must not retire a slot that is about to play.
-            if (!v.dataset.xftMoved) {
-              v.dataset.xftMoved = '1';
-              resolveEmbedStream(url, (src) => {
-                v.dataset.xftMoved = '';
-                if (src) {
-                  // undo any dead-probe misfire, then swap — load clears the rest
-                  brokenMediaUrls.delete(url);
-                  const host = v.closest('.xft-cell, .xft-vslot');
-                  if (host) host.classList.remove('xft-broken');
-                  v.referrerPolicy = 'no-referrer';
-                  v.src = src;
-                  return;
-                }
-                markMediaBroken(v, url);
-              });
-              return;
-            }
-            markMediaBroken(v, url);
-          });
-          v.addEventListener('loadeddata', () => markMediaLoaded(v), { once: true });
-          // cached failures never fire events — probe after a moment; NEVER
-          // while a moved-page resolve is pending (the real-host walk takes
-          // longer than this timer)
-          setTimeout(() => {
-            if (v.readyState === 0 && v.networkState === 3 && !v.dataset.xftMoved) markMediaBroken(v, url); // NETWORK_NO_SOURCE
-          }, 800);
-          return v;
-        }
-        // ---------- CELLS (thumb=true): cached capped thumbs only ----------
-        // One fetch per URL through the byte cache, decode bounded at
-        // THUMB_MAX_SIDE, instant re-entry after pool eviction (memory layer
-        // hit fires synchronously — src set before the element is even
-        // attached, no shimmer flash). The legacy direct-URL path below runs
-        // ONLY as the failure fallback: a URL the thumb fetch cannot serve
-        // keeps today's error policy (HQ chain, moved-page resolve, stall,
-        // video retry) minus the in-cell landing-page HQ swap — cells never
-        // pull full-res originals anymore; the viewer and downloads do.
-        if (thumb) {
-          const im = document.createElement('img');
-          im.alt = '';
-          im.loading = 'lazy';
-          im.decoding = 'async';
-          let still = null;            // the cached still's objectURL (hover restores it)
-          let settled = false;         // thumb lane finished (either way)
-          const wireFallback = () => {
-            if (settled) return;
-            settled = true;
-            const cands = hqCandidates(url);
-            let ci = Math.min(hqStage.get(url) || 0, cands.length - 1);
-            const isHqStage = (i) => cands.length > 1 && i < cands.length - 1;
-            const setStage = (i) => {
-              ci = i;
-              hqStage.set(url, i);
-              im.src = cands[i];
-            };
-            im.addEventListener('error', function onErr() {
-              noteOriginResult(cands[ci], false);
-              if (isHqStage(ci)) {
-                if (ci === 0 && !hqTriedRetry.has(url) && originBursting(cands[ci])) {
-                  hqTriedRetry.add(url);
-                  im.removeAttribute('src');
-                  setTimeout(() => { if (ci === 0) setStage(0); }, 1500);
-                  return;
-                }
-                setStage(ci + 1);
-                return;
-              }
-              im.removeEventListener('error', onErr);
-              if (!im.dataset.xftMoved) {
-                im.dataset.xftMoved = '1';
-                resolveEmbedStream(url, (src) => {
-                  im.dataset.xftMoved = '';
-                  if (src) {
-                    brokenMediaUrls.delete(url);
-                    const host = im.closest('.xft-cell, .xft-vslot, .xft-vthumb');
-                    if (host) host.classList.remove('xft-broken');
-                    im.referrerPolicy = 'no-referrer';
-                    im.src = src;
-                    return;
-                  }
-                  markMediaBroken(im, url);
-                });
-                return;
-              }
-              if (originBursting(url)) { enterStall(im, url); return; }
-              const v = document.createElement('video');
-              v.preload = 'metadata';
-              v.muted = true;
-              v.src = url;
-              v.addEventListener('error', () => markMediaBroken(v, url));
-              v.addEventListener('loadedmetadata', () => { if (im.parentNode) im.replaceWith(v); markMediaLoaded(v); });
-              v.load();
-              setTimeout(() => { if (v.readyState === 0) markMediaBroken(v, url); }, 6000);
-            });
-            setStage(ci);
-            const checkDead = () => { if (!im.dataset.xftMoved && im.getAttribute('src') && im.complete && im.naturalWidth <= 1 && !stallState.has(url)) markMediaBroken(im, url); };
-            if (im.getAttribute('src') && im.complete) { checkDead(); checkTinyMedia(im, url); if (im.naturalWidth > 1) markMediaLoaded(im); }
-            else {
-              im.addEventListener('load', () => { checkDead(); checkTinyMedia(im, url); markMediaLoaded(im); });
-              setTimeout(() => { checkDead(); checkTinyMedia(im, url); }, 800);
-            }
-          };
-          const applyStill = (u, sync) => {
-            if (settled || !u) return;
-            settled = true;
-            still = u;
-            im.src = u;
-            // reveal gate: sync hits pass it pre-attach (nothing painted yet);
-            // async arrivals pass it on load, after decode
-            if (sync) im.classList.add('xft-ok');
-            im.addEventListener('load', () => { im.classList.add('xft-ok'); checkTinyMedia(im, url); markMediaLoaded(im); }, { once: true });
-          };
-          const hit = thumbFor(url, (u) => { if (u) applyStill(u, false); else wireFallback(); }, im);
-          if (hit) applyStill(hit, true);
-          // animated gifs: the cell holds the still frame; hover swaps in the
-          // original bytes (memory LRU), leaving restores the still
-          if (isGifUrl(url) || thumbIsGif(url)) {
-            const play = () => {
-              const u = gifOriginalUrl(url, (u2) => { if (u2 && im.matches(':hover') && still) im.src = u2; });
-              if (u && still) im.src = u;
-            };
-            const stop = () => { if (still && im.src !== still) im.src = still; };
-            im.addEventListener('pointerenter', play);
-            im.addEventListener('pointerleave', stop);
-          }
-          return im;
-        }
-        // ---------- VIEWER / filmstrip (thumb=false): full-res, unchanged ----------
-        const im = document.createElement('img');
-        im.loading = 'lazy';
-        im.decoding = 'async';
-        const cands = hqCandidates(url);
-        let ci = Math.min(hqStage.get(url) || 0, cands.length - 1);
-        const setStage = (i) => {
-          ci = i;
-          hqStage.set(url, i);
-          im.src = cands[i];
-        };
-        im.addEventListener('error', function onErr() {
-          noteOriginResult(cands[ci], false);
-          if (cands.length > 1 && ci < cands.length - 1) { setStage(ci + 1); return; }
-          im.removeEventListener('error', onErr);
-          if (!im.dataset.xftMoved) {
-            im.dataset.xftMoved = '1';
-            resolveEmbedStream(url, (src) => {
-              im.dataset.xftMoved = '';
-              if (src) {
-                brokenMediaUrls.delete(url);
-                const host = im.closest('.xft-cell, .xft-vslot, .xft-vthumb');
-                if (host) host.classList.remove('xft-broken');
-                im.referrerPolicy = 'no-referrer';
-                im.src = src;
-                return;
-              }
-              markMediaBroken(im, url);
-            });
-            return;
-          }
-          markMediaBroken(im, url);
-        });
-        setStage(ci);
-        if (pageUrl && cands.length === 1) {
-          let retriedHq = false;
-          const wantHq = (force2) => resolveImagePage(pageUrl, url, (full) => {
-            if (!full) {
-              if (!retriedHq && im.isConnected) { retriedHq = true; setTimeout(() => wantHq(true), 31000); }
-              return;
-            }
-            if (im.src === full) return;
-            loadSwapImg(full, (top, noRef) => {
-              const host = im.parentNode;
-              const src2 = top.src;
-              if (!host || im.src === src2) return;
-              top.alt = '';
-              top.className = 'xft-hq-top xft-ok';
-              if (noRef) im.referrerPolicy = 'no-referrer';
-              host.appendChild(top);
-              requestAnimationFrame(() => top.classList.add('xft-hq-on'));
-              setTimeout(() => { im.src = src2; top.remove(); }, 450);
-            }, () => {});
-          }, force2 || !thumb);
-          wantHq();
-        }
-        const checkDeadV = () => { if (!im.dataset.xftMoved && im.getAttribute('src') && im.complete && im.naturalWidth <= 1 && !stallState.has(url)) markMediaBroken(im, url); };
-        if (im.getAttribute('src') && im.complete) { checkDeadV(); checkTinyMedia(im, url); if (im.naturalWidth > 1) markMediaLoaded(im); }
-        else {
-          im.addEventListener('load', () => { checkDeadV(); checkTinyMedia(im, url); markMediaLoaded(im); });
-          setTimeout(() => { checkDeadV(); checkTinyMedia(im, url); }, 800);
-        }
-        return im;
       }
       function updateProgressText() {
         const t = hub.progress.total ? (hub.progress.done + '/' + hub.progress.total) : '';
@@ -7274,30 +7413,24 @@
         viewerIndex = i;
         const it = viewerItems[i];
         closeViewer(true); // navigation swaps instantly — no close animation
-        const v = document.createElement('div');
-        v.id = 'xft-viewer';
+        const v = uiEl({ tag: 'div', attrs: { id: 'xft-viewer' } });
         if (!nav) v.classList.add('xft-vwin'); // animate only a fresh open
-        const media = buildMediaEl(it.kind, it.url, false, it.page || '', it.poster || '');
+        const media = uiMedia({ kind: it.kind, url: it.url, thumb: false, pageUrl: it.page || '', poster: it.poster || '' });
         // every viewer media sits in a FIXED-HEIGHT stage so paging next/prev
         // never shifts the bar/filmstrip; the slot inside is sized to the
         // image's own aspect once loaded (small images upscale to fill)
         let mediaBox = media;
         let stage = null;
         if (it.kind === 'image' || it.kind === 'video') {
-          stage = document.createElement('div');
-          stage.className = 'xft-vstage';
-          mediaBox = document.createElement('div');
+          stage = uiEl({ tag: 'div', className: 'xft-vstage' });
           // image slots shrink to the image's own aspect once loaded (no
-          // black side gaps on vertical photos); video keeps the 16:9 box
-          mediaBox.className = 'xft-vslot xft-loading' + (it.kind === 'image' ? ' xft-vimg' : '');
-          mediaBox.appendChild(media);
+          // black side gaps on vertical photos); video keeps the 16:9 box;
+          // the slot is a uiMediaFrame (0.37.0) — loading / broken are patches
+          mediaBox = uiMediaFrame({ className: 'xft-vslot' + (it.kind === 'image' ? ' xft-vimg' : ''), state: 'loading', children: media });
           stage.appendChild(mediaBox);
         }
-        const bar = document.createElement('div');
-        bar.className = 'xft-viewer-bar';
-        bar.title = 'Arrow keys to browse';
-        const info = document.createElement('span');
-        info.textContent = (viewerIndex + 1) + '/' + viewerItems.length + ' · [#' + it.pos + '] ' + (it.author || '?');
+        const bar = uiEl({ tag: 'div', className: 'xft-viewer-bar', attrs: { title: 'Arrow keys to browse' } });
+        const info = uiEl({ tag: 'span', children: (viewerIndex + 1) + '/' + viewerItems.length + ' · [#' + it.pos + '] ' + (it.author || '?') });
         const prev = uiButton({ label: 'Prev', icon: 'chevron-left', disabled: viewerIndex === 0, onClick: () => openViewerAt(viewerIndex - 1) });
         const next = uiButton({ label: 'Next', icon: 'chevron-right', disabled: viewerIndex === viewerItems.length - 1, onClick: () => openViewerAt(viewerIndex + 1) });
         const go = uiButton({ label: 'Go to comment', onClick: () => { jumpTo(it.postId); } }); // viewer stays open — user request
@@ -7317,16 +7450,17 @@
         bar.append(info, prev, next, go, dlOne, openOrig, fit, close);
         v.append(bar, stage || mediaBox);
         if (viewerItems.length > 1) {
-          const strip = document.createElement('div');
-          strip.className = 'xft-viewer-strip';
+          const strip = uiEl({ tag: 'div', className: 'xft-viewer-strip' });
           const from = Math.max(0, viewerIndex - 15);
           const to = Math.min(viewerItems.length, viewerIndex + 16);
           for (let k = from; k < to; k++) {
             const t = viewerItems[k];
-            const th = document.createElement('div');
-            th.className = 'xft-vthumb' + (k === viewerIndex ? ' xft-vthumb-active' : '');
-            if (k === viewerIndex) th.setAttribute('aria-current', 'true');
-            th.appendChild(buildMediaEl(t.kind, t.url, true, '', t.poster || ''));
+            // a filmstrip thumb is a uiMediaFrame (0.37.0): broken is a patch
+            const th = uiMediaFrame({
+              className: 'xft-vthumb' + (k === viewerIndex ? ' xft-vthumb-active' : ''),
+              attrs: k === viewerIndex ? { 'aria-current': 'true' } : {},
+              children: uiMedia({ kind: t.kind, url: t.url, thumb: true, poster: t.poster || '' })
+            });
             const idx = k;
             th.addEventListener('click', () => openViewerAt(idx));
             strip.appendChild(th);
@@ -7347,7 +7481,7 @@
         // cached-complete images never fire load — size their slot now
         if (it.kind === 'image' && media.complete && media.naturalWidth) {
           sizeVImgSlot(mediaBox, media);
-          mediaBox.classList.remove('xft-loading');
+          mediaBox.ui({ state: 'ok' });
         }
         viewerKeyHandler = (e) => {
           if (e.key === 'ArrowLeft') openViewerAt(viewerIndex - 1);
@@ -7644,8 +7778,7 @@
         }
         if (panelTab === 'media') {
           gridItems = items;
-          const vrows = document.createElement('div');
-          vrows.className = 'xft-vrows';
+          const vrows = uiEl({ tag: 'div', className: 'xft-vrows' });
           frag.appendChild(vrows);
           // the mount runs AFTER replaceChildren — the spacer must be in the
           // live DOM to probe real row/header heights (one synchronous pass)
@@ -7659,33 +7792,28 @@
           for (const g of groups) {
             if (n >= max) break;
             for (let i = 0; i < g.urls.length && n < max; i++, n++) {
-              const row = document.createElement('div');
-              row.className = 'xft-lrow' + (i === 0 ? ' xft-lrow-first' : '');
-              const c1 = document.createElement('div');
+              // the first row of a post carries the post label cell (its click
+              // jumps to the post); every row is a uiLinkRow (0.37.0): the
+              // site's favicon (nothing when it fails — the row reads fine
+              // without it) and a copy button whose handler needs the button
+              // itself (the event's currentTarget)
+              let note = null, spacer = true; // not the post's first row: an empty label cell keeps the grid's first column
               if (i === 0) {
-                c1.className = 'xft-lcell-label';
-                c1.textContent = '[#' + g.pos + '] ' + (g.r.author || '?');
-                c1.title = c1.textContent + ' — ' + g.urls.length + ' link(s) — jump to post';
-                c1.addEventListener('click', () => jumpTo(g.r.postId));
+                spacer = false;
+                const labelText = '[#' + g.pos + '] ' + (g.r.author || '?');
+                note = uiEl({ tag: 'div', className: 'xft-lcell-label', attrs: { title: labelText + ' — ' + g.urls.length + ' link(s) — jump to post' }, children: labelText });
+                note.addEventListener('click', () => jumpTo(g.r.postId));
               }
-              const c2 = document.createElement('div');
-              c2.className = 'xft-lcell-link';
-              const a = document.createElement('a');
-              a.href = g.urls[i];
-              a.target = '_blank';
-              a.rel = 'noopener noreferrer';
-              a.textContent = g.urls[i];
-              a.title = g.urls[i];
-              // per-row decoration (0.31): the site's favicon (nothing when it
-              // fails — the row reads fine without it) and a copy button
-              const fav = faviconFor(g.urls[i], 14); // null for an unparsable link
-              if (fav) fav.className = 'xft-lico';
-              const copy = uiButton({ label: 'Copy', className: 'xft-btn xft-lcopy', onClick: () => {} });
-              copy.addEventListener('click', copyToClipboard(g.urls[i], copy)); // the handler needs the button itself
-              if (fav) c2.appendChild(fav);
-              c2.append(a, copy);
-              row.append(c1, c2);
-              frag.appendChild(row);
+              const href = g.urls[i];
+              frag.appendChild(uiLinkRow({
+                icon: faviconSrcFor(href), // null for an unparsable link
+                href: href,
+                label: href,
+                note: note,
+                spacer: spacer,
+                title: href,
+                onCopy: (e) => copyToClipboard(href, e.currentTarget)()
+              }));
             }
           }
           if (!filtered.length && items.length) frag.appendChild(uiEmpty({ message: 'No links match your search or filters.' }));
@@ -7720,8 +7848,7 @@
             }, { root: panelBodyEl, rootMargin: '600px' });
           }
           if (!linksSentinel || !linksSentinel.isConnected) {
-            linksSentinel = document.createElement('div');
-            linksSentinel.className = 'xft-sentinel';
+            linksSentinel = uiEl({ tag: 'div', className: 'xft-sentinel' });
           }
           panelBodyEl.appendChild(linksSentinel);
           linksObserver.observe(linksSentinel);
