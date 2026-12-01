@@ -134,22 +134,29 @@ async function main() {
     }
     check('all ' + N + ' items collected across 3 pages', items === N, 'items=' + items);
 
-    // the control exists in the TAB row, after the count
-    const afterCount = await ev(cdp, `(() => { const t = [...document.querySelectorAll('#xft-panel .xft-tabs > *')]; const i = t.findIndex((e) => e.classList.contains('xft-count')); const s = t[i + 1]; return { i: i, next: s ? s.className : '', tag: s ? s.tagName : '' }; })()`);
-    check('sort select sits in the tab row right of the item count', afterCount.i === 3 && afterCount.tag === 'SELECT' && /xft-ordsel/.test(afterCount.next), JSON.stringify(afterCount));
+    // the control exists in the TAB row, after the count. 0.35.0: it is a
+    // uiMenu (a button + popup), no native <select> anywhere in the panel
+    const afterCount = await ev(cdp, `(() => { const t = [...document.querySelectorAll('#xft-panel .xft-tabs > *')]; const i = t.findIndex((e) => e.classList.contains('xft-count')); const s = t[i + 1]; return { i: i, next: s ? s.className : '', tag: s ? s.tagName : '', btn: s ? s.querySelector('button').className : '', selects: document.querySelectorAll('#xft-panel select').length }; })()`);
+    check('sort menu sits in the tab row right of the item count (a uiMenu button, no <select>)', afterCount.i === 3 && /xft-ordsel/.test(afterCount.next) && /xft-menu-btn/.test(afterCount.btn) && afterCount.selects === 0, JSON.stringify(afterCount));
 
     // 0.24.0: legacy stored 'page' (0.23.2–0.23.3) coerces to 'default' —
-    // the select must never hold a value that no longer exists as an option
-    const ordVal = await ev(cdp, `(document.querySelector('#xft-panel .xft-ordsel')||{value:''}).value`);
-    check("legacy stored mediaOrder='page' migrates to 'default'", ordVal === 'default', ordVal);
-    const optCount = await ev(cdp, `document.querySelectorAll('#xft-panel .xft-ordsel option').length`);
-    check('order select offers exactly Default + Latest + Reactions', optCount === 3, 'options=' + optCount);
-
-    const cellNs = () => ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-cell')].map((c) => parseInt((c.dataset.xftUrl.match(/\\/img\\/(\\d+)\\.png$/)||[0,0])[1], 10))`);
-    const setOrder = async (mode) => {
-      await ev(cdp, `(() => { const s = document.querySelector('#xft-panel .xft-ordsel'); s.value = ${JSON.stringify(mode)}; s.dispatchEvent(new Event('change')); return true; })()`);
+    // the button must never show a value that is not one of its options
+    const ordVal = await ev(cdp, `(document.querySelector('#xft-panel .xft-ordsel button')||{textContent:''}).textContent.trim()`);
+    check("legacy stored mediaOrder='page' migrates to 'default'", ordVal === 'Sort: Default', ordVal);
+    // open the menu: exactly three items, the stored one marked with a check icon
+    const opened = await ev(cdp, `(() => { const w = document.querySelector('#xft-panel .xft-ordsel'); w.querySelector('button').click(); const pop = w.querySelector('.xft-fpop'); if (!pop) return null; const items = [...pop.querySelectorAll('.xft-menu-item')]; const marked = items.filter((b) => b.querySelector('svg.xft-i')); return { labels: items.map((b) => b.textContent.trim()), marked: marked.map((b) => b.textContent.trim()), left: pop.querySelectorAll('.xft-menu-item:not(:has(svg.xft-i))').length }; })()`);
+    check('order menu offers exactly Default + Latest + Reactions', !!opened && JSON.stringify(opened.labels) === JSON.stringify(['Default', 'Latest', 'Reactions']), 'items=' + JSON.stringify(opened && opened.labels));
+    check('the chosen item is marked with a check icon (and only it)', !!opened && JSON.stringify(opened.marked) === JSON.stringify(['Default']), JSON.stringify(opened && opened.marked));
+    // a menu pick = click the button, click the item by its label text; the popup closes
+    const pick = async (wrapSel, label) => {
+      const ok = await ev(cdp, `(() => { const w = document.querySelector('${wrapSel}'); if (!w.querySelector('.xft-fpop')) w.querySelector('button').click(); const it = [...w.querySelectorAll('.xft-fpop button')].find((b) => b.textContent.trim() === ${JSON.stringify(label)}); if (!it) return false; it.click(); return !w.querySelector('.xft-fpop'); })()`);
+      if (!ok) console.log('  (pick failed: ' + wrapSel + ' ' + label + ')');
       await sleep(700); // clearVRows + full remount
     };
+
+    const cellNs = () => ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-cell')].map((c) => parseInt((c.dataset.xftUrl.match(/\\/img\\/(\\d+)\\.png$/)||[0,0])[1], 10))`);
+    const ORDER_LABELS = { default: 'Default', latest: 'Latest', react: 'Reactions' };
+    const setOrder = (mode) => pick('#xft-panel .xft-ordsel', ORDER_LABELS[mode]);
 
     // (a) boot default (migrated from seeded legacy 'page') = extraction order
     let ns = await cellNs();
@@ -180,8 +187,7 @@ async function main() {
     // sorted stream — the highest-react post's group leads
     await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-tab')].find((b) => b.textContent === 'Media').click(); true`);
     await sleep(400);
-    await ev(cdp, `(() => { const s = document.querySelector('#xft-panel .xft-gsel'); s.value = 'post'; s.dispatchEvent(new Event('change')); return true; })()`);
-    await sleep(700);
+    await pick('#xft-panel .xft-gsel', 'Post');
     const heads = await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-ghead:not(.xft-gsub) .xft-glabel')].map((e) => e.textContent)`);
     const wantHeads = REACT_ORDER.map((n) => '#' + n + ' - u' + (n % 17));
     check('AC-f: group headers follow first-appearance order of the sorted stream', JSON.stringify(heads) === JSON.stringify(wantHeads), 'got=' + JSON.stringify(heads.slice(0, 4)) + '… want=' + JSON.stringify(wantHeads.slice(0, 4)) + '…');

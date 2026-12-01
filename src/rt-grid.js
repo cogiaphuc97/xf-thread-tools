@@ -13,9 +13,6 @@
     let panelRefreshBtn = null;
     let panelResumeBtn = null;
     let noteEl = null;
-    let tabFilesBtn = null;
-    let tabLinksBtn = null;
-    let tabAiBtn = null;
     // Links-tab auto-load: sentinel div observed at the end of the list —
     // reaching it extends rowLimit, so there is no "Show more" button
     let linksSentinel = null;
@@ -154,12 +151,7 @@
       // selection checkbox: a bare input (a <label> wrapper would let the
       // first click bubble to the cell and open the viewer). State renders
       // from selectedUrls so a recycled or fresh cell is never stale.
-      const box = document.createElement('input');
-      box.type = 'checkbox';
-      box.className = 'xft-selbox';
-      box.title = 'Select';
-      box.tabIndex = -1;
-      box.checked = selectedUrls.has(it.url);
+      const box = uiCheckbox({ checked: selectedUrls.has(it.url), title: 'Select', tabIndex: -1, className: 'xft-selbox' });
       if (box.checked) cell.classList.add('xft-sel');
       box.addEventListener('click', (e) => { e.stopPropagation(); });
       box.addEventListener('change', () => { toggleSelected(it.url); selAnchorUrl = ''; paintSelection(); });
@@ -220,7 +212,7 @@
         const on = selectedUrls.has(c.dataset.xftUrl);
         c.classList.toggle('xft-sel', on);
         const cb = c.querySelector('.xft-selbox');
-        if (cb) cb.checked = on;
+        if (cb) cb.ui({ checked: on });
       }
       updateDlBtn();
     }

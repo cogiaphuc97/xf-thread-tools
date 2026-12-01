@@ -30,7 +30,9 @@
       apply(3, true);
     }
     let subtabsEl = null;
-    let mediaGroupSel = null; // group-by select (hidden on the Album sub-tab — grouping is forced there)
+    let tabsEl = null;       // main tab row (uiTabs)
+    let edgeTabEl = null;    // the edge tab (uiEdgeTab, #xft-edge-btn)
+    let mediaGroupSel = null; // group-by menu (hidden on the Album sub-tab — grouping is forced there)
     // tile selection (0.31): URLs of selected media items. Runtime only —
     // never persisted, never part of the render signature. State lives here
     // (not in the DOM) because the virtualizer recycles rows: a checkbox's
@@ -41,8 +43,7 @@
     function clearSelection() { selectedUrls = new Set(); selAnchorUrl = ''; }
     function toggleSelected(url) { if (selectedUrls.has(url)) selectedUrls.delete(url); else selectedUrls.add(url); }
     let selWrapEl = null;     // tile-selection Select menu control (Media tab only)
-    let panelOrdSel = null;   // sort select (no effect on the AI tab — hidden there)
-    let subTabBtns = {};
+    let panelOrdSel = null;   // sort menu (no effect on the AI tab — hidden there)
     let linksBarEl = null;
     let linkSearchEl = null;
     let linkUserSel = null;         // Set of allowed authors; null = no filter

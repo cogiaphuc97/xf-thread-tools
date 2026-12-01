@@ -25,9 +25,12 @@ function check(name, ok, detail) {
 async function ac(id, name, fn) {
   try {
     const d = await fn();
-    check(id + ': ' + name, d === undefined || d === true, d === undefined || d === true ? '' : JSON.stringify(d).slice(0, 200));
+    const ok = d === undefined || d === true;
+    check(id + ': ' + name, ok, ok ? '' : JSON.stringify(d).slice(0, 200));
+    if (!ok) console.log('  (full) ' + JSON.stringify(d).slice(0, 1600));
   } catch (e) {
     check(id + ': ' + name, false, 'threw ' + String(e && e.message || e).slice(0, 200));
+    console.log('  (full) ' + String(e && e.stack || e).slice(0, 1500));
   }
 }
 
@@ -164,6 +167,9 @@ async function boot(cdp, fx, settings) {
   await cdp.send('Page.navigate', { url: fx.url });
   await sleep(1500);
   await ev(cdp, `localStorage.setItem('xft_xfThreadTools:settings', JSON.stringify(${JSON.stringify(settings)})); true`);
+  // AC-9 (0.35.0): count the bundle's document CLICK listeners through a
+  // wrapped addEventListener, installed before the inject
+  await ev(cdp, `(() => { window.__docClickListeners = 0; const orig = Document.prototype.addEventListener; Document.prototype.addEventListener = function (t, ...r) { if (t === 'click' && this === document) window.__docClickListeners++; return orig.call(this, t, ...r); }; return true; })()`);
   const inj = await cdp.send('Runtime.evaluate', { expression: STUB + '\n' + readFileSync(new URL('../xf-thread-tools.user.js', import.meta.url), 'utf8') });
   if (inj.exceptionDetails) throw new Error('inject: ' + JSON.stringify((inj.exceptionDetails.exception || {}).description || '').slice(0, 600));
   await sleep(2500);
@@ -294,6 +300,125 @@ async function phaseMain() {
       return bad.length ? bad : true;
     });
 
+    // ---------- US-002 (0.35.0): the form + navigation components ----------
+    // same contract as AC-0b: created with every prop, patched with a new
+    // value for EVERY prop; child nodes created at creation stay attached
+    await ac('AC-0d', 'component contract (forms + navigation): create with props, patch every prop — same child nodes, new values live', async () => {
+      const r = await ev(cdp, `(() => {
+        const U = window.__XFT_UI_FOR_TESTS;
+        const host = document.createElement('div'); host.id = 'xft-ctest2'; document.body.appendChild(host);
+        const kids = (el) => [...el.childNodes];
+        const out = {};
+        // uiTextInput
+        let evs = [];
+        const ti = U.uiTextInput({ value: 'a', placeholder: 'p', type: 'search', size: 'sm', grow: true, title: 't', onInput: () => evs.push('in'), onChange: () => evs.push('ch') }); host.appendChild(ti);
+        ti.ui({ value: 'b', placeholder: 'q', type: 'text', size: 'lg', grow: false, title: 't2', onInput: () => evs.push('IN'), onChange: () => evs.push('CH') });
+        ti.dispatchEvent(new Event('input')); ti.dispatchEvent(new Event('change'));
+        out.input = { value: ti.value, ph: ti.getAttribute('placeholder'), type: ti.type, cls: ti.className, title: ti.title, evs: evs.slice(), n: ti.childNodes.length };
+        // uiTextArea
+        evs = [];
+        const ta = U.uiTextArea({ value: 'x', placeholder: 'pp', rows: 2, grow: true, onInput: () => evs.push('in'), onKeydown: () => evs.push('key') }); host.appendChild(ta);
+        ta.ui({ value: 'y', placeholder: 'qq', rows: 3, grow: false, onInput: () => evs.push('IN'), onKeydown: () => evs.push('KEY') });
+        ta.dispatchEvent(new Event('input')); ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+        out.textarea = { value: ta.value, ph: ta.getAttribute('placeholder'), rows: ta.getAttribute('rows'), cls: ta.className, evs: evs.slice() };
+        // uiCheckbox
+        evs = [];
+        const cb = U.uiCheckbox({ checked: true, label: 'l', title: 't', tabIndex: -1, value: 'v', onChange: () => evs.push(1), className: 'xft-ctest-cb' }); host.appendChild(cb);
+        cb.ui({ checked: false, label: 'l2', title: 't2', tabIndex: 0, value: 'w', onChange: () => evs.push(2), className: 'xft-ctest-cb2' });
+        cb.dispatchEvent(new Event('change'));
+        const cb2 = U.uiCheckbox({ checked: false, label: 'only-label' });
+        out.checkbox = { checked: cb.checked, title: cb.title, ti: cb.getAttribute('tabindex'), value: cb.value, cls: cb.className, evs: evs.slice(), root: cb.tagName, title2: cb2.title };
+        // uiField
+        const lab0 = U.uiTextInput({ value: '1' });
+        const f = U.uiField({ label: 'L', control: lab0, hint: 'h' }); host.appendChild(f);
+        const span0 = f.firstChild, ctrl0 = f.children[1], hint0 = f.lastChild;
+        f.ui({ label: 'L2', control: [lab0, U.uiButton({ label: 'B' })], hint: 'h2' });
+        out.field = { tag: f.tagName, cls: f.className, spanSame: f.firstChild === span0, text: span0.textContent, ctrlSame: f.children[1] === ctrl0, order: [...f.children].map((c) => c.tagName).join('|'), hintSame: f.lastChild === hint0, hint: f.lastChild.textContent };
+        // uiCollapsible
+        const c1 = U.uiText({ value: 'one' }), c2 = U.uiText({ value: 'two' });
+        const co = U.uiCollapsible({ label: 'A', open: false, children: [c1] }); host.appendChild(co);
+        const sum = co.firstChild, body = co.lastChild;
+        co.ui({ label: 'B', open: true, children: [c1, c2] });
+        out.collapsible = { tag: co.tagName, cls: co.className, sumSame: co.firstChild === sum, bodySame: co.lastChild === body, label: sum.textContent, open: co.open, n: body.childNodes.length };
+        // uiTabs
+        evs = [];
+        const trail = U.uiText({ value: 'T' });
+        const tb = U.uiTabs({ items: [{ value: 'a', label: 'A', count: 1 }, { value: 'b', label: 'B' }], value: 'a', size: 'sm', hidden: true, onChange: (v) => evs.push(v), className: 'xft-subtabs', itemClassName: 'xft-btn xft-subtab', variant: 'subtab', children: [trail] }); host.appendChild(tb);
+        const tA = tb.children[0], tB = tb.children[1];
+        tb.ui({ items: [{ value: 'a', label: 'A', count: 30 }, { value: 'b', label: 'B', count: 4 }, { value: 'c', label: 'C' }], value: 'b', size: 'lg', hidden: false, onChange: (v) => evs.push('' + v + '!'), className: 'xft-tabs', itemClassName: 'xft-btn xft-tab', variant: 'tab', children: [trail] });
+        tA.click(); tB.click();
+        out.tabs = { same: tb.children[0] === tA && tb.children[1] === tB, n: tb.children.length, labels: [...tb.children].map((b) => b.textContent).join('|'), active: [...tb.children].map((b) => b.classList.contains('xft-tab-active')).join('|'), cls: tb.className, hidden: tb.hidden, disp: getComputedStyle(tb).display, tabCls: tA.className, size: getComputedStyle(tA).height, trailLast: tb.lastChild === trail, evs: evs.slice(), ui: typeof tA.ui === 'function' };
+        // uiMenu (select mode)
+        evs = [];
+        const mn = U.uiMenu({ mode: 'select', label: 'x', prefix: 'P: ', value: 'a', options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }], items: [], emptyText: 'e', active: false, hidden: true, title: 'T', className: 'xft-ctest-menu', grow: true, minWidth: 80, onChange: (v) => evs.push('sel:' + v), onSelect: (v) => evs.push('act:' + v) }); host.appendChild(mn);
+        const mbtn = mn.querySelector('button');
+        mn.ui({ value: 'b', options: [{ value: 'a', label: 'A2' }, { value: 'b', label: 'B2' }, { value: 'c', label: 'C2' }], active: true, hidden: false, title: 'T2', grow: false, minWidth: null, onChange: (v) => evs.push('SEL:' + v) });
+        const h0 = getComputedStyle(mbtn).height;
+        const text0 = mbtn.textContent; // 'P: b' after the patch, before the pick
+        mbtn.click();
+        const pop = mn.querySelector('.xft-fpop');
+        const items = pop ? [...pop.querySelectorAll('.xft-menu-item')] : [];
+        const marked = items.filter((b) => b.querySelector('svg.xft-i')).map((b) => b.textContent);
+        items[2].click();
+        out.menu = { text: text0, cls: mbtn.className, wrap: mn.className, title: mbtn.title, hidden: mn.hidden, disp: getComputedStyle(mn).display, pop: !!pop, items: items.map((b) => b.textContent).join('|'), marked: marked.join('|'), popGone: !mn.querySelector('.xft-fpop'), text2: mbtn.textContent, evs: evs.slice(), h: h0, mw: mn.style.minWidth, btnSame: mn.querySelector('button') === mbtn };
+        // uiMenu (filter mode): checkbox list, All / None head, active look, emptyText
+        evs = [];
+        let vals = [{ value: 'u', label: 'u' }, { value: 'v', label: 'v' }, { value: '', label: '(no name)' }];
+        const fm = U.uiMenu({ mode: 'filter', label: 'User', items: () => vals, emptyText: 'No values yet.', onChange: (s) => evs.push(s ? [...s].join('+') : 'null') }); host.appendChild(fm);
+        fm.querySelector('button').click();
+        let fpop = fm.querySelector('.xft-fpop');
+        const headLabels = [...fpop.querySelectorAll('.xft-fpop-head button')].map((b) => b.textContent).join('|');
+        const boxes0 = [...fpop.querySelectorAll('input[type=checkbox]')];
+        const rowLabels = [...fpop.querySelectorAll('label')].map((l) => l.textContent).join('|');
+        boxes0[0].checked = false; boxes0[0].dispatchEvent(new Event('change'));
+        const activeLook = fm.querySelector('button').classList.contains('xft-tab-active');
+        const rowTitle = fpop.querySelector('label span').getAttribute('title');
+        fpop.querySelectorAll('.xft-fpop-head button')[0].click(); // All
+        const afterAll = { active: fm.querySelector('button').classList.contains('xft-tab-active'), checked: [...fm.querySelectorAll('input[type=checkbox]')].every((b) => b.checked) };
+        fm.querySelectorAll('.xft-fpop-head button')[1].click(); // None
+        const afterNone = { active: fm.querySelector('button').classList.contains('xft-tab-active'), checked: [...fm.querySelectorAll('input[type=checkbox]')].some((b) => b.checked) };
+        out.filter = { headLabels, n: boxes0.length, rowLabels, activeLook, rowTitle, afterAll, afterNone, evs: evs.slice(), stillOpen: !!fm.querySelector('.xft-fpop') };
+        const fe = U.uiMenu({ mode: 'filter', label: 'Domain', items: [], emptyText: 'No values yet.' }); host.appendChild(fe);
+        fe.querySelector('button').click();
+        out.filterEmpty = (fe.querySelector('.xft-empty') || {}).textContent;
+        // uiMenu (action mode)
+        evs = [];
+        const am = U.uiMenu({ mode: 'action', label: 'Select', items: [{ value: 'all', label: 'All' }, { value: 'none', label: 'None' }], onSelect: (v) => evs.push(v), hidden: true }); host.appendChild(am);
+        am.ui({ hidden: false });
+        am.querySelector('button').click();
+        const ahead = [...am.querySelectorAll('.xft-fpop-head button')];
+        ahead[1].click();
+        out.action = { disp: getComputedStyle(am).display, labels: ahead.map((b) => b.textContent).join('|'), evs: evs.slice(), closed: !am.querySelector('.xft-fpop') };
+        // uiEdgeTab
+        evs = [];
+        const ed = U.uiEdgeTab({ icon: 'images', label: 'Media', title: 'T', hidden: true, onClick: () => evs.push(1), attrs: { id: 'xft-ctest-edge' } }); host.appendChild(ed);
+        const eSpan = ed.lastChild;
+        ed.ui({ icon: 'x', label: 'L2', title: 'T2', hidden: false, onClick: () => evs.push(2) });
+        ed.click();
+        out.edge = { id: ed.id, text: ed.textContent, sr: eSpan.className, spanSame: ed.lastChild === eSpan, icon: ed.firstChild.innerHTML === U.uiIcon('x').innerHTML, title: ed.title, hiddenCls: ed.classList.contains('xft-edge-hidden'), btn: ed.classList.contains('xft-btn'), evs: evs.slice(), tag: ed.tagName };
+        ed.ui({ hidden: true });
+        out.edge.hiddenAgain = ed.classList.contains('xft-edge-hidden');
+        host.remove();
+        return out;
+      })()`);
+      const bad = [];
+      const I = r.input || {}, TA = r.textarea || {}, C = r.checkbox || {}, F = r.field || {}, CO = r.collapsible || {}, T = r.tabs || {}, M = r.menu || {}, FI = r.filter || {}, A = r.action || {}, E = r.edge || {};
+      if (!r.input) return r;
+      if (I.value !== 'b' || I.ph !== 'q' || I.type !== 'text' || !/xft-input|xft-size-lg/.test(I.cls) || /xft-grow/.test(I.cls) || I.title !== 't2' || JSON.stringify(I.evs) !== '["IN","CH"]' || I.n !== 0) bad.push('uiTextInput ' + JSON.stringify(I));
+      if (TA.value !== 'y' || TA.ph !== 'qq' || TA.rows !== '3' || TA.cls !== 'xft-ai-input' || JSON.stringify(TA.evs) !== '["IN","KEY"]') bad.push('uiTextArea ' + JSON.stringify(TA));
+      if (C.root !== 'INPUT' || C.checked !== false || C.title !== 't2' || C.ti !== '0' || C.value !== 'w' || C.cls !== 'xft-ctest-cb2' || JSON.stringify(C.evs) !== '[2]' || C.title2 !== 'only-label') bad.push('uiCheckbox ' + JSON.stringify(C));
+      if (F.tag !== 'LABEL' || F.cls !== 'xft-set-row' || !F.spanSame || F.text !== 'L2' || !F.ctrlSame || F.order !== 'SPAN|INPUT|BUTTON|SPAN' || !F.hintSame || F.hint !== 'h2') bad.push('uiField ' + JSON.stringify(F));
+      if (CO.tag !== 'DETAILS' || CO.cls !== 'xft-set-adv' || !CO.sumSame || !CO.bodySame || CO.label !== 'B' || !CO.open || CO.n !== 2) bad.push('uiCollapsible ' + JSON.stringify(CO));
+      if (!T.same || T.n !== 4 || T.labels !== 'A 30|B 4|C|T' || T.active !== 'false|true|false|false' || T.cls !== 'xft-tabs' || T.hidden || T.disp === 'none' || !/xft-btn xft-tab|xft-v-tab|xft-size-lg/.test(T.tabCls) || T.size !== '32px' || !T.trailLast || JSON.stringify(T.evs) !== '["a!","b!"]' || !T.ui) bad.push('uiTabs ' + JSON.stringify(T));
+      if (M.text !== 'P: B2' || !/xft-btn xft-menu-btn/.test(M.cls) || !/xft-menu|xft-ctest-menu/.test(M.wrap) || /xft-grow/.test(M.wrap) || M.title !== 'T2' || M.hidden || M.disp === 'none' || !M.pop || M.items !== 'A2|B2|C2' || M.marked !== 'B2' || !M.popGone || M.text2 !== 'P: C2' || JSON.stringify(M.evs) !== '["SEL:c"]' || M.h !== '22px' || M.mw !== '' || !M.btnSame) bad.push('uiMenu select ' + JSON.stringify(M));
+      if (FI.headLabels !== 'All|None' || FI.n !== 3 || FI.rowLabels !== 'u|v|(no name)' || !FI.activeLook || FI.rowTitle !== 'u' || // the old rule: the active look while NOT every value is checked (None included)
+      FI.afterAll.active || !FI.afterAll.checked || !FI.afterNone.active || FI.afterNone.checked || JSON.stringify(FI.evs) !== '["v+","null",""]' || !FI.stillOpen) bad.push('uiMenu filter ' + JSON.stringify(FI));
+      if (r.filterEmpty !== 'No values yet.') bad.push('uiMenu filter emptyText ' + JSON.stringify(r.filterEmpty));
+      if (A.disp === 'none' || A.labels !== 'All|None' || JSON.stringify(A.evs) !== '["none"]' || !A.closed) bad.push('uiMenu action ' + JSON.stringify(A));
+      if (E.tag !== 'BUTTON' || E.id !== 'xft-ctest-edge' || E.text !== 'L2' || E.sr !== 'xft-sr' || !E.spanSame || !E.icon || E.title !== 'T2' || E.hiddenCls || E.btn || JSON.stringify(E.evs) !== '[2]' || !E.hiddenAgain) bad.push('uiEdgeTab ' + JSON.stringify(E));
+      return bad.length ? bad : true;
+    });
+
     // ---------- US-003: header state while idle + complete ----------
     await ac('AC-S1-1', 'Stop hidden while idle', async () => {
       const d = await ev(cdp, `(() => { const s = window.__ui.headBtn('Stop'); return s ? getComputedStyle(s).display : 'missing'; })()`);
@@ -314,12 +439,45 @@ async function phaseMain() {
       return r.stop === 'none' && r.res === 'none' ? true : r;
     });
 
-    // ---------- US-003: sort select + counts ----------
-    await ac('AC-S1-5', 'sort select hidden on AI, visible on Media and Links', async () => {
+    // a menu pick = click the menu button, click the item by its label text
+    const pick = (wrapSel, label) => ev(cdp, `(() => { const w = document.querySelector('${wrapSel}'); if (!w.querySelector('.xft-fpop')) w.querySelector('.xft-menu-btn').click(); const it = [...w.querySelectorAll('.xft-fpop button')].find((b) => b.textContent.trim() === ${JSON.stringify(label)}); if (!it) return false; it.click(); return !w.querySelector('.xft-fpop'); })()`);
+    // ---------- US-003: sort menu + counts ----------
+    await ac('AC-S1-5', 'sort menu hidden on AI, visible on Media and Links', async () => {
       const d = async (tab) => { await ev(cdp, `window.__ui.tab(${JSON.stringify(tab)}).click(); true`); await sleep(400); return ev(cdp, `window.__ui.disp('#xft-panel .xft-ordsel')`); };
       const ai = await d('AI'), links = await d('Links'), media = await d('Media');
       return ai === 'none' && links !== 'none' && media !== 'none' ? true : { ai, links, media };
     });
+    // ---------- US-002 (0.35.0): the eight dropdowns are ONE control ----------
+    await ac('AC-8', 'all eight dropdowns are uiMenu buttons with the same height, font and radius under the hostile host-font rule; no <select> in panel or viewer', async () => {
+      await ev(cdp, `(() => { const st = document.getElementById('hostfont'); if (!st) { const x = document.createElement('style'); x.id = 'hostfont'; x.textContent = 'button,select,input,textarea{font-family:Arial,sans-serif !important}'; document.head.append(x); } return true; })()`);
+      await sleep(200);
+      await ev(cdp, `window.__ui.tab('AI').click(); true`); await sleep(500); // the three AI menus live in the AI config strip
+      const r = await ev(cdp, `(() => {
+        const btns = [...document.querySelectorAll('#xft-panel .xft-menu-btn')];
+        const cs = (b) => { const s = getComputedStyle(b); return { h: s.height, f: s.fontFamily, r: s.borderRadius, fs: s.fontSize }; };
+        return { n: btns.length, texts: btns.map((b) => b.textContent.trim()), allBtn: btns.every((b) => b.tagName === 'BUTTON' && typeof b.ui === 'function' && b.parentElement.classList.contains('xft-menu')), styles: btns.map(cs), selects: document.querySelectorAll('#xft-panel select, #xft-viewer select').length };
+      })()`);
+      const same = (k) => r.styles.every((s) => s[k] === r.styles[0][k]);
+      await ev(cdp, `window.__ui.tab('Media').click(); true`); await sleep(400);
+      return r.n === 8 && r.allBtn && r.selects === 0 && same('h') && same('f') && same('r') && r.styles[0].h === '22px' && r.styles[0].r === '6px' && r.styles[0].f.includes('XFT Inter') ? true : r;
+    });
+    await ac('AC-9', 'exactly one document click listener serves all menus (counted through a wrapped addEventListener)', async () => {
+      const before = await ev(cdp, `window.__docClickListeners`);
+      // open and close every menu on the current (AI) tab and on Media / Links
+      const openAll = async () => { await ev(cdp, `(() => { for (const m of document.querySelectorAll('#xft-panel .xft-menu')) { const b = m.querySelector('.xft-menu-btn'); if (getComputedStyle(m).display !== 'none' && !m.querySelector('.xft-fpop')) b.click(); } return document.querySelectorAll('#xft-panel .xft-fpop').length; })()`); };
+      await openAll();
+      await ev(cdp, `window.__ui.tab('Media').click(); true`); await sleep(400);
+      await openAll();
+      await ev(cdp, `window.__ui.tab('Links').click(); true`); await sleep(400);
+      await openAll();
+      // an outside click closes them all; the one listener did it
+      await ev(cdp, `document.body.click(); true`); await sleep(100);
+      const left = await ev(cdp, `document.querySelectorAll('#xft-panel .xft-fpop').length`);
+      const after = await ev(cdp, `window.__docClickListeners`);
+      await ev(cdp, `window.__ui.tab('Media').click(); true`); await sleep(400);
+      return before === 1 && after === 1 && left === 0 ? true : { before, after, left };
+    });
+
     await ac('AC-S1-6', 'row count equals the active sub-tab badge number', async () => {
       const pair = async (sub) => {
         await ev(cdp, `window.__ui.subtab(${JSON.stringify(sub)}).click(); true`); await sleep(sub === 'album' ? 1500 : 500);
@@ -388,6 +546,17 @@ async function phaseMain() {
     const ctrl = (i) => ev(cdp, `window.__ui.click(window.__ui.mediaCells()[${i}], { ctrlKey: true }); true`);
     const plain = async (i) => { await ev(cdp, `window.__ui.click(window.__ui.mediaCells()[${i}]); true`); await sleep(300); };
 
+    // 0.35.0 (AC-11): sub-tab labels carry their live counts through ui()
+    // patches on the SAME tab buttons across a count change (a Refresh)
+    await ac('AC-11', 'sub-tab labels keep their live counts through ui() patches without replacing the tab nodes', async () => {
+      await ev(cdp, `(() => { window.__allTab = window.__ui.subtab('all'); window.__albTab = window.__ui.subtab('album'); return true; })()`);
+      const t0 = await ev(cdp, `({ all: window.__allTab.textContent, alb: window.__albTab.textContent })`);
+      await ev(cdp, `window.__ui.headBtn('Refresh').click(); true`);
+      await waitFetched(cdp, 600);
+      await sleep(1500); // album expansion lands async: the Album badge updates
+      const r = await ev(cdp, `({ same: window.__ui.subtab('all') === window.__allTab && window.__ui.subtab('album') === window.__albTab, all: window.__allTab.textContent, alb: window.__albTab.textContent, all2: window.__ui.subtab('all').textContent, n: document.querySelectorAll('#xft-panel .xft-subtab').length, ui: typeof window.__allTab.ui === 'function', row: document.querySelector('#xft-panel .xft-count').textContent.trim() })`);
+      return r.same && r.ui && r.n === 4 && r.all === 'All ' + items && r.all2 === r.all && /^Album \d+$/.test(r.alb) && r.row === items + ' items' ? true : { t0, r, items };
+    });
     await ac('AC-S2-5', 'a plain click opens the viewer; the checkbox click does not', async () => {
       await plain(5);
       const opened = await ev(cdp, `!!document.getElementById('xft-viewer')`);
@@ -477,9 +646,9 @@ async function phaseMain() {
       const afterSub = await selCount(cdp);
       await ev(cdp, `window.__ui.subtab('all').click(); true`); await sleep(600);
       await ctrl(0); await ctrl(1);
-      await ev(cdp, `(() => { const s = document.querySelector('#xft-panel .xft-ordsel'); s.value = 'latest'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`); await sleep(800);
+      await pick('#xft-panel .xft-ordsel', 'Latest'); await sleep(800);
       const afterSort = await selCount(cdp);
-      await ev(cdp, `(() => { const s = document.querySelector('#xft-panel .xft-ordsel'); s.value = 'default'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`); await sleep(800);
+      await pick('#xft-panel .xft-ordsel', 'Default'); await sleep(800);
       await ctrl(0); await ctrl(1);
       await ev(cdp, `window.__ui.headBtn('Refresh').click(); true`);
       const afterRefresh = await selCount(cdp), labRefresh = await dlLabel(cdp);
@@ -510,7 +679,7 @@ async function phaseMain() {
     await ac('AC-S4-1', 'buttons and selects keep the embedded font under a hostile `button,select,input{font-family}` host rule', async () => {
       await ev(cdp, `(() => { const st = document.createElement('style'); st.id = 'hostfont'; st.textContent = 'button,select,input,textarea{font-family:Arial,sans-serif !important}'; document.head.append(st); return true; })()`);
       await sleep(200);
-      const r = await ev(cdp, `(() => { const f = (sel) => getComputedStyle(document.querySelector(sel)).fontFamily; return { btn: f('#xft-panel .xft-head .xft-btn'), subtab: f('#xft-panel .xft-subtab'), ordsel: f('#xft-panel .xft-ordsel'), gsel: f('#xft-panel .xft-gsel') }; })()`);
+      const r = await ev(cdp, `(() => { const f = (sel) => getComputedStyle(document.querySelector(sel)).fontFamily; return { btn: f('#xft-panel .xft-head .xft-btn'), subtab: f('#xft-panel .xft-subtab'), ordsel: f('#xft-panel .xft-ordsel .xft-menu-btn'), gsel: f('#xft-panel .xft-gsel .xft-menu-btn'), sel: f('#xft-panel .xft-selwrap .xft-menu-btn'), search: f('#xft-panel .xft-linksbar input[type=search]') }; })()`);
       await ev(cdp, `document.getElementById('hostfont').remove(); true`);
       for (const k of Object.keys(r)) if (!r[k].includes('XFT Inter')) return { k, got: r[k] };
       return true;
@@ -551,6 +720,69 @@ async function phaseMain() {
       const bad = r.lines.filter(([, n]) => n > 2);
       const generalBad = r.lines.slice(0, 5).filter(([, n]) => n !== 1);
       return Math.abs(r.w - 480) <= 2 && bad.length === 0 && generalBad.length === 0 ? true : r;
+    });
+
+    // ---------- US-002 (0.35.0): the three menus + the search box ----------
+    await ac('AC-12b', 'Select offers All and None; User / Domain list checkboxes with an All and None pair; the filter button gets the active look', async () => {
+      await ev(cdp, `window.__ui.tab('Links').click(); true`); await sleep(600);
+      const r = await ev(cdp, `(() => {
+        const sel = document.querySelector('#xft-panel .xft-selwrap');
+        const selDisp = getComputedStyle(sel).display;
+        const byLabel = (t) => [...document.querySelectorAll('#xft-panel .xft-linksbar .xft-filter')].find((m) => m.querySelector('.xft-menu-btn').textContent.trim() === t);
+        const user = byLabel('User'), dom = byLabel('Domain');
+        const userBtn = user.querySelector('.xft-menu-btn');
+        userBtn.click();
+        const pop = user.querySelector('.xft-fpop');
+        const head = [...pop.querySelectorAll('.xft-fpop-head button')].map((b) => b.textContent);
+        const boxes = [...pop.querySelectorAll('label input[type=checkbox]')];
+        const rows = [...pop.querySelectorAll('label')].map((l) => l.querySelector('span').textContent + '=' + l.querySelector('span').title);
+        const allChecked = boxes.every((b) => b.checked);
+        const activeBefore = userBtn.classList.contains('xft-tab-active');
+        boxes[0].click();
+        const activeAfter = userBtn.classList.contains('xft-tab-active');
+        const rowsNow = document.querySelectorAll('#xft-panel .xft-lrow').length;
+        pop.querySelectorAll('.xft-fpop-head button')[0].click(); // All
+        const activeBack = userBtn.classList.contains('xft-tab-active');
+        const headLabels2 = [...pop.querySelectorAll('.xft-fpop-head button')].map((b) => b.textContent);
+        pop.querySelectorAll('.xft-fpop-head button')[1].click(); // None
+        const rowsNone = document.querySelectorAll('#xft-panel .xft-lrow').length;
+        pop.querySelectorAll('.xft-fpop-head button')[0].click(); // back to All
+        const rowsAll = document.querySelectorAll('#xft-panel .xft-lrow').length;
+        const domBtn = dom.querySelector('.xft-menu-btn');
+        domBtn.click();
+        const domPop = dom.querySelector('.xft-fpop');
+        const domHead = [...domPop.querySelectorAll('.xft-fpop-head button')].map((b) => b.textContent);
+        const domBoxes = domPop.querySelectorAll('label input[type=checkbox]').length;
+        const selPopBefore = !!sel.querySelector('.xft-fpop');
+        return { selDisp, head, headLabels2, n: boxes.length, allChecked, activeBefore, activeAfter, rowsNow, activeBack, rowsNone, rowsAll, domHead, domBoxes, twoOpen: !!user.querySelector('.xft-fpop') && !!dom.querySelector('.xft-fpop'), selPopBefore };
+      })()`);
+      return r.selDisp === 'none' && JSON.stringify(r.head) === '["All","None"]' && JSON.stringify(r.domHead) === '["All","None"]' && r.n > 1 && r.domBoxes >= 1 && r.allChecked && !r.activeBefore && r.activeAfter && r.rowsNow < r.rowsAll && !r.activeBack && r.rowsNone === 0 && r.rowsAll > 0 && r.twoOpen === false && r.selPopBefore === false ? true : r;
+    });
+    await ac('AC-12c', 'links search box keeps its placeholder and 150ms debounce; model, language and context menus save on change', async () => {
+      const ph = await ev(cdp, `document.querySelector('#xft-panel .xft-linksbar input[type=search]').getAttribute('placeholder')`);
+      const inp = `document.querySelector('#xft-panel .xft-linksbar input[type=search]')`;
+      const rows0 = await ev(cdp, `document.querySelectorAll('#xft-panel .xft-lrow').length`);
+      // type a query: no render inside the debounce window, one render after it
+      await ev(cdp, `(() => { ${inp}.value = 'ext.example/p1'; ${inp}.dispatchEvent(new Event('input')); window.__renderAt = null; window.__mo = new MutationObserver(() => { if (window.__renderAt === null) window.__renderAt = performance.now(); }); window.__mo.observe(document.querySelector('#xft-panel .xft-body'), { childList: true }); window.__t0 = performance.now(); return true; })()`);
+      const early = await ev(cdp, `(async () => { await new Promise((r) => setTimeout(r, 60)); return document.querySelectorAll('#xft-panel .xft-lrow').length; })()`);
+      await sleep(600);
+      const r = await ev(cdp, `({ at: window.__renderAt === null ? null : Math.round(window.__renderAt - window.__t0), rows: document.querySelectorAll('#xft-panel .xft-lrow').length, urls: [...document.querySelectorAll('#xft-panel .xft-lrow .xft-lcell-link a')].map((a) => a.getAttribute('href')) })`);
+      await ev(cdp, `(() => { ${inp}.value = ''; ${inp}.dispatchEvent(new Event('input')); return true; })()`);
+      await sleep(600);
+      const rowsBack = await ev(cdp, `document.querySelectorAll('#xft-panel .xft-lrow').length`);
+      // the AI configuration menus: every pick is saved at once
+      await ev(cdp, `window.__ui.tab('AI').click(); true`); await sleep(500);
+      await ev(cdp, `[...document.querySelectorAll('#xft-panel button')].find((b) => b.textContent.trim() === 'AI settings').click(); true`); await sleep(500);
+      const before = await ev(cdp, `JSON.parse(localStorage.getItem('xft_xfThreadTools:settings'))`);
+      const texts0 = await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-ai-cfg .xft-menu-btn')].map((b) => b.textContent.trim())`);
+      // a language pick saves AND rebuilds the view (the draft is stashed); the config stays open
+      const pickRow = (label, item) => ev(cdp, `(() => { const row = [...document.querySelectorAll('#xft-panel .xft-set-row')].find((r) => r.querySelector('span').textContent === ${JSON.stringify(label)}); const w = row.querySelector('.xft-menu'); w.querySelector('.xft-menu-btn').click(); const it = [...w.querySelectorAll('.xft-fpop button')].find((b) => b.textContent.trim() === ${JSON.stringify(item)}); if (!it) return false; it.click(); return !w.querySelector('.xft-fpop'); })()`);
+      const p1 = await pickRow('Prompt language', 'Tiếng Việt');
+      const s1 = await stored();
+      const p2 = await pickRow('Context', '16k');
+      const s2 = await stored();
+      await ev(cdp, `window.__ui.tab('Media').click(); true`); await sleep(500);
+      return ph === 'Search link or user…' && early === rows0 && r.at !== null && r.at >= 140 && r.rows < rows0 && r.urls.every((u) => /ext\.example\/p1/.test(u)) && rowsBack === rows0 && p1 && s1.aiLang === 'vi' && p2 && s2.aiCtxTokens === 16384 ? true : { ph, early, rows0, r, rowsBack, texts0, p1, s1: s1.aiLang, p2, s2: s2.aiCtxTokens };
     });
 
     await ac('AC-S2-1', 'zip holds exactly the selected items in list order', async () => {
@@ -754,7 +986,16 @@ async function phaseStop() {
   const b = await launch(9418, TMP + '/p2');
   const { cdp } = b;
   try {
-    await boot(cdp, fx, { autoFetch: 1, delayMs: 400 });
+    // stored order / group ride the settings: after a reload the two menu
+    // buttons show them and the open list marks the chosen item (AC-10)
+    await boot(cdp, fx, { autoFetch: 1, delayMs: 400, mediaOrder: 'latest', mediaGroup: 'post' });
+    await ac('AC-10', 'order and group buttons show the stored value after a reload; the chosen item is marked in the open list', async () => {
+      const r = await ev(cdp, `(() => {
+        const open = (sel) => { const w = document.querySelector(sel); w.querySelector('.xft-menu-btn').click(); const pop = w.querySelector('.xft-fpop'); const marked = [...pop.querySelectorAll('.xft-menu-item')].filter((b) => b.querySelector('svg.xft-i')).map((b) => b.textContent.trim()); w.querySelector('.xft-menu-btn').click(); return marked; };
+        return { ord: document.querySelector('#xft-panel .xft-ordsel .xft-menu-btn').textContent.trim(), grp: document.querySelector('#xft-panel .xft-gsel .xft-menu-btn').textContent.trim(), ordMarked: open('#xft-panel .xft-ordsel'), grpMarked: open('#xft-panel .xft-gsel'), stored: JSON.parse(localStorage.getItem('xft_xfThreadTools:settings')) };
+      })()`);
+      return r.ord === 'Sort: Latest' && r.grp === 'Group: Post' && JSON.stringify(r.ordMarked) === '["Latest"]' && JSON.stringify(r.grpMarked) === '["Post"]' && r.stored.mediaOrder === 'latest' && r.stored.mediaGroup === 'post' ? true : r;
+    });
     let running = null;
     for (let i = 0; i < 60 && !running; i++) {
       running = await ev(cdp, `(() => { const s = window.__ui.headBtn('Stop'); const busy = !!document.querySelector('#xft-panel .xft-spinner'); return busy && s ? { stop: getComputedStyle(s).display, res: getComputedStyle(window.__ui.headBtn('Resume')).display, text: document.querySelector('#xft-panel .xft-progress').textContent } : null; })()`);

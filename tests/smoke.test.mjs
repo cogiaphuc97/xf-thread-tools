@@ -34,7 +34,7 @@ test('bundle copy lock: no leaked ids, no lowercase settings labels', () => {
 test('bundle is a userscript with current version header', () => {
   const text = readFileSync(bundlePath, 'utf8');
   assert.ok(text.startsWith('// ==UserScript=='), 'meta header first');
-  assert.match(text, /@version\s+0\.34\.0/);
+  assert.match(text, /@version\s+0\.35\.0/);
   // 0.28.2: gofile albums default-on — the shipped default must carry the host
   assert.match(text, /albumHosts:\s*\['gofile\.io'\]/);
   assert.match(text, /@grant\s+GM_xmlhttpRequest/);
@@ -112,4 +112,38 @@ test('stylesheet lives in src/ui/rt-uicss.js with the three host-defence rules v
   ]) assert.ok(css.includes(rule), 'defensive rule changed or missing: ' + rule.slice(0, 40));
   assert.ok(!/\.xft-[a-z-]+[{,:\[\s]/.test(boot), 'rt-boot.js must hold no .xft- class selector');
   assert.ok(!css.includes("'.xft-jumps"), 'the .xft-jumps wrapper rules are gone');
+});
+
+// 0.35.0 (AC-7): form and navigation controls are created only by the
+// component folder; the native select is gone from the whole source tree
+test('every input, textarea, label, details, summary and button comes from src/ui/rt-ui.js; no <select>/<option> is created anywhere (AC-7)', () => {
+  for (const [f, text] of listFragments()) {
+    if (f !== 'ui/rt-ui.js') {
+      for (const tag of ['input', 'textarea', 'label', 'details', 'summary', 'button']) {
+        assert.ok(!new RegExp("createElement\\(\\s*['\"]" + tag + "['\"]\\s*\\)").test(text), f + ' creates a <' + tag + '> outside rt-ui.js');
+      }
+    }
+    assert.ok(!/createElement\(\s*['"]select['"]\s*\)/.test(text), f + ' creates a <select>');
+    assert.ok(!/createElement\(\s*['"]option['"]\s*\)/.test(text), f + ' creates an <option>');
+  }
+  const bundle = readFileSync(bundlePath, 'utf8');
+  assert.ok(!/createElement\(\s*['"]select['"]\s*\)/.test(bundle), 'bundle creates a <select>');
+  assert.ok(!/createElement\(\s*['"]option['"]\s*\)/.test(bundle), 'bundle creates an <option>');
+});
+
+// 0.35.0 (R19 / L6): every component function in src/ui/rt-ui.js has a row
+// in src/ui/CLAUDE.md (props exactly as built); the probes reach each one
+// through the test hook
+test('every component in src/ui/rt-ui.js is documented in src/ui/CLAUDE.md and exposed on the test hook (R19)', () => {
+  const ui = read('ui/rt-ui.js');
+  // internal helpers (creation, attribute writes, tone classes, icon+text slot) are not components
+  const HELPERS = ['uiAppend', 'uiSetAttrs', 'uiToneClasses', 'uiIconText'];
+  const names = [...ui.matchAll(/^\s*function (ui[A-Z]\w*)\(/gm)].map((m) => m[1]).filter((n) => !HELPERS.includes(n));
+  for (const must of ['uiTextInput', 'uiTextArea', 'uiCheckbox', 'uiField', 'uiCollapsible', 'uiTabs', 'uiMenu', 'uiEdgeTab']) assert.ok(names.includes(must), must + ' missing');
+  const guidePath = path.join(SRC, 'ui', 'CLAUDE.md');
+  if (!require('fs').existsSync(guidePath)) return; // not committed: the lock skips when absent
+  const guide = readFileSync(guidePath, 'utf8');
+  for (const n of names) assert.ok(new RegExp('\\| `' + n + '` \\|').test(guide), n + ' has no row in src/ui/CLAUDE.md');
+  const hook = ui.match(/window\.__XFT_UI_FOR_TESTS = \{([^}]*)\}/)[1];
+  for (const n of names) assert.ok(hook.includes(n), n + ' not on window.__XFT_UI_FOR_TESTS');
 });

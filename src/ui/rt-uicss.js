@@ -62,10 +62,18 @@
       '.xft-tabs .xft-tab:hover{background:hsl(var(--xft-fg)/.08);color:hsl(var(--xft-fg))}',
       '.xft-tabs .xft-tab-active,.xft-tabs .xft-tab-active:hover{background:hsl(var(--xft-bg));color:hsl(var(--xft-fg));border-color:hsl(var(--xft-border));box-shadow:0 1px 2px hsl(240 10% 3.9%/.1)}',
       '.xft-count{margin-left:auto;color:hsl(var(--xft-muted-fg));font-variant-numeric:tabular-nums}',
-      // item-order select rides at the tab row's right end, after the
-      // count (which owns the auto margin) — same chip styling as the
-      // group select so the two rows read as one control family
-      '.xft-ordsel{height:22px;font-size:11px;background:hsl(var(--xft-secondary));color:hsl(var(--xft-fg));border:1px solid hsl(var(--xft-border));border-radius:6px;padding:0 4px;cursor:pointer;outline:none;flex:none}',
+      // ---- uiMenu (0.35.0): ONE dropdown control for every menu (order,
+      // group, Select, User, Domain + the three AI menus). The button wears
+      // the old native select's chrome (22px, 11px, radius 6) so all eight
+      // read as one control family; the wrapper keeps the legacy class and
+      // anchors the .xft-fpop popup
+      '.xft-menu{position:relative;display:inline-grid;grid-template-columns:1fr;flex:none}',
+      '.xft-menu.xft-grow{flex:1 1 auto}',
+      // the sizer: the widest option label, hidden, sharing the button's cell
+      '.xft-menu-alt{grid-area:1/1;visibility:hidden;height:0;overflow:hidden;white-space:nowrap;padding:0 23px 0 0;pointer-events:none}',
+      '.xft-menu-btn{grid-area:1/1;height:22px;font-size:11px;font-weight:400;padding:0 4px;gap:6px;border-radius:6px;background:hsl(var(--xft-secondary));color:hsl(var(--xft-fg));border:1px solid hsl(var(--xft-border));box-shadow:none;cursor:pointer;outline:none;flex:none}',
+      '.xft-menu-btn .xft-i{width:12px;height:12px;color:hsl(var(--xft-muted-fg))}',
+      '.xft-menu-item{display:flex;width:100%;height:22px;padding:0 8px;font-size:11px;font-weight:400;background:transparent;color:hsl(var(--xft-fg));justify-content:flex-start;border-color:transparent}',
       '.xft-subtabs{display:flex;align-items:center;gap:6px;padding:6px 8px;border-bottom:1px solid hsl(var(--xft-border))}',
       '.xft-subtabs[hidden]{display:none}',
       '.xft-subtab{font-size:11px;height:22px;padding:0 8px;background:transparent;color:hsl(var(--xft-muted-fg))}',
@@ -77,7 +85,6 @@
       // the select (Album tab) never moves the Download button.
       '.xft-subr{margin-left:auto;display:flex;align-items:center;gap:6px}',
       '.xft-subr[hidden]{display:none}',
-      '.xft-gsel{height:22px;font-size:11px;background:hsl(var(--xft-secondary));color:hsl(var(--xft-fg));border:1px solid hsl(var(--xft-border));border-radius:6px;padding:0 4px;cursor:pointer;outline:none}',
       '.xft-dlbtn{height:22px;min-width:70px;padding:0 10px;font-size:11px;text-align:center}',
       '.xft-dlbar{padding:8px 10px;border-bottom:1px solid hsl(var(--xft-border));background:hsl(var(--xft-muted));display:flex;flex-direction:column;gap:6px}',
       '.xft-dlbar[hidden]{display:none}',
@@ -151,10 +158,6 @@
       '.xft-linksbar input[type=search]::placeholder{color:hsl(var(--xft-muted-fg))}',
       '.xft-linksbar input[type=search]:focus-visible{outline:2px solid transparent;border-color:hsl(var(--xft-ring));box-shadow:0 0 0 2px hsl(var(--xft-ring)/.25)}',
       '.xft-filter{position:relative}',
-      // Select button wears the native select's chrome (22px, 11px, radius 6)
-      // so the two controls beside it read as one kind
-      '.xft-subr .xft-selwrap .xft-btn{height:22px;font-size:11px;font-weight:400;padding:0 4px 0 8px;gap:6px;border-radius:6px;box-shadow:none}',
-      '.xft-subr .xft-selwrap .xft-btn .xft-i{width:12px;height:12px;color:hsl(var(--xft-muted-fg))}',
       '.xft-filter-on{background:hsl(var(--xft-primary));color:hsl(var(--xft-primary-fg));font-weight:600}',
       '.xft-filter-on:hover{background:hsl(var(--xft-primary));color:hsl(var(--xft-primary-fg));opacity:.9}',
       // ---- body / grid ----
@@ -369,6 +372,9 @@
       '.xft-btn.xft-v-chip{height:22px;padding:0 10px;border-radius:9999px;font-size:11px}',
       '.xft-btn.xft-size-xs{height:20px}.xft-btn.xft-size-sm{height:22px}.xft-btn.xft-size-md{height:26px}.xft-btn.xft-size-lg{height:32px}.xft-btn.xft-size-xl{height:48px}',
       '.xft-btn.xft-size-xs.xft-btn-icon{width:20px}.xft-btn.xft-size-sm.xft-btn-icon{width:22px}.xft-btn.xft-size-md.xft-btn-icon{width:26px}.xft-btn.xft-size-lg.xft-btn-icon{width:32px}.xft-btn.xft-size-xl.xft-btn-icon{width:48px}',
+      // ---- uiTextInput / uiTextArea (0.35.0): the legacy rules above key on
+      // input[type=search], .xft-set-row input and .xft-ai-input
+      '.xft-input.xft-grow{flex:1 1 auto}.xft-ai-input.xft-grow{flex:1 1 auto}',
       // ---- uiText (0.34): any displayed string that is not another
       // component's label. One span, one text node, optional leading icon
       '.xft-text{display:inline;min-width:0}',

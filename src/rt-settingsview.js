@@ -1,51 +1,38 @@
 // rt-settingsview: Settings form (General + Advanced groups, checkboxes for 1/0 flags, Save / Reset to defaults).
 // Order-preserving slice of main()'s scope — shares main() scope; no imports.
     function buildSettingsView() {
-      const wrap = document.createElement('div');
-      wrap.className = 'xft-settings';
-      // one row = <label> span + input. `parent` lets the two groups share it.
-      const mkRow = (parent, labelText, input) => {
-        const row = document.createElement('label');
-        row.className = 'xft-set-row';
-        const t = document.createElement('span');
-        t.textContent = labelText;
-        row.append(t, input);
-        parent.appendChild(row);
-        return input;
+      const wrap = uiEl({ tag: 'div', className: 'xft-settings' });
+      // one row = a uiField (label span + control). `parent` lets the two
+      // groups share it; the field is returned so Save / Reset can reach
+      // its control (reads .value / .checked, writes through ui())
+      // `parent` is an element or an array the collapsible renders later
+      const mkRow = (parent, labelText, control) => {
+        const row = uiField({ label: labelText, control });
+        if (Array.isArray(parent)) parent.push(row); else parent.appendChild(row);
+        return row;
       };
       const mkField = (parent, labelText, value) => {
-        const inp = document.createElement('input');
-        inp.type = 'text';
-        inp.value = String(value);
-        return mkRow(parent, labelText, inp);
+        const inp = uiTextInput({ value: String(value) });
+        return { row: mkRow(parent, labelText, inp), inp };
       };
       // 1/0 flags are checkboxes in the form and STAY numbers in storage:
       // saves from earlier versions hold 1 / 0, not booleans
       const mkCheck = (parent, labelText, on) => {
-        const inp = document.createElement('input');
-        inp.type = 'checkbox';
-        inp.className = 'xft-set-check';
-        inp.checked = !!on;
-        return mkRow(parent, labelText, inp);
+        const inp = uiCheckbox({ checked: !!on, className: 'xft-set-check' });
+        return { row: mkRow(parent, labelText, inp), inp };
       };
-      const general = document.createElement('div');
-      general.className = 'xft-set-group';
-      const advanced = document.createElement('details');
-      advanced.className = 'xft-set-adv';
-      const advSummary = document.createElement('summary');
-      advSummary.textContent = 'Advanced';
-      const advBody = document.createElement('div');
-      advBody.className = 'xft-set-group';
-      advanced.append(advSummary, advBody);
+      const general = uiEl({ tag: 'div', className: 'xft-set-group' });
+      const advRows = [];
 
-      const inAuto = mkCheck(general, 'Auto fetch on load', settings.autoFetch);
-      const inAnim = mkCheck(general, 'Force animations', settings.forceAnimations);
-      const inDelay = mkField(general, 'Fetch delay (ms)', settings.delayMs);
-      const inChunk = mkField(general, 'Render chunk', settings.chunkSize);
-      const inRows = mkField(general, 'Panel row cap (Links)', settings.rowCap);
-      const inBase = mkField(advBody, 'Base path override (auto-detected when blank)', settings.basePath);
-      const inAlbumHosts = mkField(advBody, 'Album hosts (/d/ links, comma-separated; blank = defaults, none = off)', (settings.albumHosts || []).join(', '));
-      const inGfileSalt = mkField(advBody, 'Gofile salt (website-token override)', settings.gofileSalt);
+      const inAuto = mkCheck(general, 'Auto fetch on load', settings.autoFetch).inp;
+      const inAnim = mkCheck(general, 'Force animations', settings.forceAnimations).inp;
+      const inDelay = mkField(general, 'Fetch delay (ms)', settings.delayMs).inp;
+      const inChunk = mkField(general, 'Render chunk', settings.chunkSize).inp;
+      const inRows = mkField(general, 'Panel row cap (Links)', settings.rowCap).inp;
+      const inBase = mkField(advRows, 'Base path override (auto-detected when blank)', settings.basePath).inp;
+      const inAlbumHosts = mkField(advRows, 'Album hosts (/d/ links, comma-separated; blank = defaults, none = off)', (settings.albumHosts || []).join(', ')).inp;
+      const inGfileSalt = mkField(advRows, 'Gofile salt (website-token override)', settings.gofileSalt).inp;
+      const advanced = uiCollapsible({ label: 'Advanced', children: advRows });
 
       const save = uiButton({ label: 'Save', onClick: () => {
         const num = (v, def) => {
@@ -68,18 +55,16 @@
       // Reset only fills the form with the defaults — nothing is stored
       // until Save, so it needs no confirmation dialog
       const reset = uiButton({ label: 'Reset to defaults', onClick: () => {
-        inAuto.checked = !!DEFAULT_SETTINGS.autoFetch;
-        inAnim.checked = !!DEFAULT_SETTINGS.forceAnimations;
-        inDelay.value = String(DEFAULT_SETTINGS.delayMs);
-        inChunk.value = String(DEFAULT_SETTINGS.chunkSize);
-        inRows.value = String(DEFAULT_SETTINGS.rowCap);
-        inBase.value = DEFAULT_SETTINGS.basePath;
-        inAlbumHosts.value = (DEFAULT_SETTINGS.albumHosts || []).join(', ');
-        inGfileSalt.value = DEFAULT_SETTINGS.gofileSalt;
+        inAuto.ui({ checked: !!DEFAULT_SETTINGS.autoFetch });
+        inAnim.ui({ checked: !!DEFAULT_SETTINGS.forceAnimations });
+        inDelay.ui({ value: String(DEFAULT_SETTINGS.delayMs) });
+        inChunk.ui({ value: String(DEFAULT_SETTINGS.chunkSize) });
+        inRows.ui({ value: String(DEFAULT_SETTINGS.rowCap) });
+        inBase.ui({ value: DEFAULT_SETTINGS.basePath });
+        inAlbumHosts.ui({ value: (DEFAULT_SETTINGS.albumHosts || []).join(', ') });
+        inGfileSalt.ui({ value: DEFAULT_SETTINGS.gofileSalt });
       } });
-      const foot = document.createElement('div');
-      foot.className = 'xft-set-foot';
-      foot.append(save, reset);
+      const foot = uiEl({ tag: 'div', className: 'xft-set-foot', children: [save, reset] });
       wrap.append(general, advanced, foot);
       wrap.hidden = true;
       return wrap;

@@ -65,8 +65,7 @@
     function setPanelOpen(open) {
       if (!panel) return;
       panel.classList.toggle('xft-open', open);
-      const edge = document.getElementById('xft-edge-btn');
-      if (edge) edge.classList.toggle('xft-edge-hidden', open);
+      if (edgeTabEl) edgeTabEl.ui({ hidden: open });
       if (open) {
         rowLimit = settings.rowCap;
         renderPanelBody();
@@ -74,56 +73,16 @@
       }
     }
 
-    // column filter: button + popup checkbox list built from current table
-    // values (distinct users / distinct link domains); click outside closes
+    // column filter: a uiMenu in filter mode (popup checkbox list built
+    // from the current table values: distinct users / distinct link domains)
     function buildFilterControl(label, getValues, getSel, setSel) {
-      const wrap = document.createElement('div');
-      wrap.className = 'xft-filter';
-      let pop = null;
-      const close = () => { if (pop) { pop.remove(); pop = null; } };
-      const btn = uiButton({ label, trailingIcon: 'chevron-down', onClick: () => {
-        if (pop) { close(); return; }
-        const vals = getValues();
-        const sel = getSel(); // Set of allowed values, or null = everything
-        pop = document.createElement('div');
-        pop.className = 'xft-fpop';
-        const applyState = () => {
-          const boxes = Array.from(pop.querySelectorAll('input[type=checkbox]'));
-          const checked = new Set(boxes.filter((b) => b.checked).map((b) => b.value));
-          setSel(checked.size === vals.length ? null : checked);
-          btn.ui({ active: checked.size !== vals.length });
-        };
-        const head = document.createElement('div');
-        head.className = 'xft-fpop-head';
-        head.append(
-          uiButton({ label: 'All', onClick: () => { pop.querySelectorAll('input[type=checkbox]').forEach((b) => { b.checked = true; }); applyState(); } }),
-          uiButton({ label: 'None', onClick: () => { pop.querySelectorAll('input[type=checkbox]').forEach((b) => { b.checked = false; }); applyState(); } })
-        );
-        pop.appendChild(head);
-        if (!vals.length) {
-          const none = document.createElement('div');
-          none.className = 'xft-empty';
-          none.textContent = 'No values yet.';
-          pop.appendChild(none);
-        }
-        for (const v of vals) {
-          const lab = document.createElement('label');
-          const cb = document.createElement('input');
-          cb.type = 'checkbox';
-          cb.value = v;
-          cb.checked = !sel || sel.has(v);
-          cb.addEventListener('change', applyState);
-          const sp = document.createElement('span');
-          sp.textContent = v === '' ? '(no name)' : v;
-          sp.title = v;
-          lab.append(cb, sp);
-          pop.appendChild(lab);
-        }
-        wrap.appendChild(pop);
-      } });
-      document.addEventListener('click', (e) => { if (pop && !wrap.contains(e.target)) close(); });
-      wrap.appendChild(btn);
-      return wrap;
+      return uiMenu({
+        mode: 'filter', label, className: 'xft-filter', emptyText: 'No values yet.',
+        // the list is read at open time; each box reflects the live selection
+        // (a Set of allowed values, or null = everything)
+        items: () => getValues().map((v) => ({ value: v, label: v === '' ? '(no name)' : v, checked: !getSel() || getSel().has(v) })),
+        onChange: (s) => setSel(s)
+      });
     }
 
     // Links-tab toolbar: search box (matches link URL or author) + the two
@@ -131,14 +90,11 @@
     function buildLinksBar() {
       const bar = document.createElement('div');
       bar.className = 'xft-linksbar';
-      linkSearchEl = document.createElement('input');
-      linkSearchEl.type = 'search';
-      linkSearchEl.placeholder = 'Search link or user…';
       let debounce = 0;
-      linkSearchEl.addEventListener('input', () => {
+      linkSearchEl = uiTextInput({ type: 'search', placeholder: 'Search link or user…', onInput: () => {
         clearTimeout(debounce);
         debounce = setTimeout(() => { rowLimit = settings.rowCap; clearVRows(); renderPanelBody(); }, 150);
-      });
+      } });
       bar.appendChild(linkSearchEl);
       // user column: one checkbox per author that has at least one link
       bar.appendChild(buildFilterControl('User', () => {
@@ -169,8 +125,8 @@
     function buildEdgeButton() {
       // icon only: the label is screen-reader text + the tooltip. No
       // xft-btn class: the edge tab keeps its own chrome (#xft-edge-btn)
-      const b = uiButton({ label: 'Media', icon: 'images', iconOnly: true, title: 'Open media panel', className: '', attrs: { id: 'xft-edge-btn' }, onClick: () => setPanelOpen(true) });
-      document.body.appendChild(b);
+      edgeTabEl = uiEdgeTab({ label: 'Media', icon: 'images', title: 'Open media panel', attrs: { id: 'xft-edge-btn' }, onClick: () => setPanelOpen(true) });
+      document.body.appendChild(edgeTabEl);
     }
 
     // settings drawer: slide/drop in on open, fade out on close (the plain
@@ -233,72 +189,49 @@
       const closeBtn = uiButton({ label: 'Close', icon: 'x', iconOnly: true, onClick: () => setPanelOpen(false) });
       head.append(title, progressEl, cancelBtn, refreshBtn, resumeBtn, gearBtn, closeBtn);
 
-      const tabs = document.createElement('div');
-      tabs.className = 'xft-tabs';
-      tabFilesBtn = uiButton({ label: 'Media', variant: 'tab', className: 'xft-btn xft-tab', onClick: () => setTab('media') });
-      tabLinksBtn = uiButton({ label: 'Links', variant: 'tab', className: 'xft-btn xft-tab', onClick: () => setTab('links') });
-      tabAiBtn = uiButton({ label: 'AI', variant: 'tab', className: 'xft-btn xft-tab', onClick: () => setTab('ai') });
+      const tabs = uiTabs({ items: [{ value: 'media', label: 'Media' }, { value: 'links', label: 'Links' }, { value: 'ai', label: 'AI' }], value: 'media', onChange: (v) => setTab(v) });
+      tabsEl = tabs;
       panelCountEl = document.createElement('span');
       panelCountEl.className = 'xft-count';
       panelCountEl.textContent = '0 items';
       // item-order control (0.23.0): ONE control for every tab — media
       // (all sub-tabs, all group modes) and links. Sits right of the item
       // count in the tab row; the count owns margin-left:auto, so this
-      // lands at the row's right end next to it.
-      const ordSel = document.createElement('select');
-      ordSel.className = 'xft-ordsel';
-      ordSel.title = 'Order items by';
-      ordSel.setAttribute('aria-label', 'Order items by');
+      // lands at the row's right end next to it. A uiMenu in select mode
+      // (0.35.0): the button reads 'Sort: <value>'.
       // 0.24.0: Default (stream order) | Latest (newest page/post first,
       // the reverse walk) | Reactions — 'page' renamed into Default
-      for (const o of [['default', 'Sort: Default'], ['latest', 'Sort: Latest'], ['react', 'Sort: Reactions']]) {
-        const op = document.createElement('option');
-        op.value = o[0];
-        op.textContent = o[1];
-        ordSel.appendChild(op);
-      }
-      ordSel.value = settings.mediaOrder;
-      panelOrdSel = ordSel;
-      ordSel.addEventListener('change', () => {
-        saveViewScroll();
-        settings.mediaOrder = ordSel.value;
-        saveSettings();
-        clearSelection(); // a re-ordered list redefines every Shift+click range
-        paintSelection();
-        clearVRows(); // resets lastPanelSignature — the re-render fires even on identical data
-        renderPanelBody();
+      const ordMenu = uiMenu({
+        mode: 'select', prefix: 'Sort: ', value: settings.mediaOrder, className: 'xft-ordsel', title: 'Order items by',
+        options: [{ value: 'default', label: 'Default' }, { value: 'latest', label: 'Latest' }, { value: 'react', label: 'Reactions' }],
+        onChange: (v) => {
+          saveViewScroll();
+          settings.mediaOrder = v;
+          saveSettings();
+          clearSelection(); // a re-ordered list redefines every Shift+click range
+          paintSelection();
+          clearVRows(); // resets lastPanelSignature — the re-render fires even on identical data
+          renderPanelBody();
+        }
       });
-      tabs.append(tabFilesBtn, tabLinksBtn, tabAiBtn, panelCountEl, ordSel);
+      panelOrdSel = ordMenu;
+      tabs.ui({ children: [panelCountEl, ordMenu] });
 
-      // media sub-tabs (All / Image / Video), below the main tab row
-      subtabsEl = document.createElement('div');
-      subtabsEl.className = 'xft-subtabs';
-      subtabsEl.hidden = true;
-      subTabBtns.all = uiButton({ label: 'All', variant: 'subtab', className: 'xft-btn xft-subtab', active: true, onClick: () => setSubTab('all') });
-      subTabBtns.image = uiButton({ label: 'Image', variant: 'subtab', className: 'xft-btn xft-subtab', onClick: () => setSubTab('image') });
-      subTabBtns.video = uiButton({ label: 'Video', variant: 'subtab', className: 'xft-btn xft-subtab', onClick: () => setSubTab('video') });
-      subTabBtns.album = uiButton({ label: 'Album', variant: 'subtab', className: 'xft-btn xft-subtab', onClick: () => setSubTab('album') });
       // group-by picker lives in the sub-tab row: flat | post | page | user.
       // Persisted in settings, so switching All/Image/Video keeps the group.
-      const groupSel = document.createElement('select');
-      groupSel.className = 'xft-gsel';
-      groupSel.title = 'Group media by';
-      groupSel.setAttribute('aria-label', 'Group media by');
-      for (const g of [['flat', 'Flat'], ['post', 'Post'], ['page', 'Page'], ['user', 'User']]) {
-        const o = document.createElement('option');
-        o.value = g[0];
-        o.textContent = 'Group: ' + g[1];
-        groupSel.appendChild(o);
-      }
-      groupSel.value = settings.mediaGroup;
-      mediaGroupSel = groupSel;
-      groupSel.addEventListener('change', () => {
-        saveViewScroll();
-        settings.mediaGroup = groupSel.value;
-        saveSettings();
-        clearVRows();
-        renderPanelBody();
+      const groupMenu = uiMenu({
+        mode: 'select', prefix: 'Group: ', value: settings.mediaGroup, className: 'xft-gsel', title: 'Group media by',
+        minWidth: 95, // the 0.33.1 native select's footprint (its option font ran wider than the panel font)
+        options: [{ value: 'flat', label: 'Flat' }, { value: 'post', label: 'Post' }, { value: 'page', label: 'Page' }, { value: 'user', label: 'User' }],
+        onChange: (v) => {
+          saveViewScroll();
+          settings.mediaGroup = v;
+          saveSettings();
+          clearVRows();
+          renderPanelBody();
+        }
       });
+      mediaGroupSel = groupMenu;
       // bulk download: zips the current list (Pics/ + Videos/) as one file.
       // Select + button sit in ONE right-anchored cluster (.xft-subr owns
       // margin-left:auto): the Album sub-tab hides the group select, and a
@@ -310,28 +243,21 @@
       subR.className = 'xft-subr';
       // tile selection menu: All / None over the current list (Ctrl+click
       // and Shift+click on tiles do the rest). Media tab only.
-      selWrapEl = document.createElement('div');
-      selWrapEl.className = 'xft-filter xft-selwrap';
-      let selPop = null;
-      const selClose = () => { if (selPop) { selPop.remove(); selPop = null; } };
-      const selBtn = uiButton({ label: 'Select', trailingIcon: 'chevron-down', onClick: () => {
-        if (selPop) { selClose(); return; }
-        selPop = document.createElement('div');
-        selPop.className = 'xft-fpop';
-        const selHead = document.createElement('div');
-        selHead.className = 'xft-fpop-head';
-        selHead.append(
-          uiButton({ label: 'All', onClick: () => { for (const x of viewerItems) selectedUrls.add(x.url); selClose(); paintSelection(); } }),
-          uiButton({ label: 'None', onClick: () => { clearSelection(); selClose(); paintSelection(); } })
-        );
-        selPop.appendChild(selHead);
-        selWrapEl.appendChild(selPop);
-      } });
-      document.addEventListener('click', (e) => { if (selPop && !selWrapEl.contains(e.target)) selClose(); });
-      selWrapEl.appendChild(selBtn);
-      selWrapEl.hidden = true;
-      subR.append(groupSel, selWrapEl, dlBtn);
-      subtabsEl.append(subTabBtns.all, subTabBtns.image, subTabBtns.video, subTabBtns.album, subR);
+      selWrapEl = uiMenu({
+        mode: 'action', label: 'Select', className: 'xft-filter xft-selwrap', hidden: true,
+        items: [{ value: 'all', label: 'All' }, { value: 'none', label: 'None' }],
+        onSelect: (v) => {
+          if (v === 'all') { for (const x of viewerItems) selectedUrls.add(x.url); } else { clearSelection(); }
+          paintSelection();
+        }
+      });
+      subR.append(groupMenu, selWrapEl, dlBtn);
+      // media sub-tabs (All / Image / Video / Album), below the main tab row
+      subtabsEl = uiTabs({
+        className: 'xft-subtabs', itemClassName: 'xft-btn xft-subtab', variant: 'subtab', value: 'all', hidden: true,
+        items: [{ value: 'all', label: 'All' }, { value: 'image', label: 'Image' }, { value: 'video', label: 'Video' }, { value: 'album', label: 'Album' }],
+        onChange: (v) => setSubTab(v), children: [subR]
+      });
 
       // bulk download dashboard: header (name / speed / ETA / stop),
       // overall bar + counts, live rows for in-flight files (+ pinned fails)

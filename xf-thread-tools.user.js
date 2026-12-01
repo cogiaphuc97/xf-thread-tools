@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.34.0
+// @version      0.35.0
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -2187,9 +2187,319 @@
         return el;
       }
 
+      // ---- uiTextInput: the one-line input (search box, settings fields) ----
+      // value, placeholder, type, size, grow, title, onInput, onChange. Typing
+      // updates the stored value; a patch writes it only when it differs
+      function uiTextInput(props) {
+        const p = props || {};
+        const el = uiEl({ tag: 'input', className: 'xft-input' });
+        const st = { value: '', placeholder: null, type: 'text', size: null, grow: false, title: null, onInput: null, onChange: null };
+        el.addEventListener('input', () => { st.value = el.value; if (st.onInput) st.onInput(); });
+        el.addEventListener('change', () => { if (st.onChange) st.onChange(); });
+        let last = null;
+        el.ui = (patch) => {
+          if (patch === undefined) return st;
+          Object.assign(st, patch || {});
+          const v = st.value === null || st.value === undefined ? '' : String(st.value);
+          if (el.value !== v) el.value = v;
+          const cls = ['xft-input', st.size ? 'xft-size-' + st.size : '', st.grow ? 'xft-grow' : ''].filter(Boolean).join(' ');
+          const title = st.title === null || st.title === undefined ? null : String(st.title);
+          const ph = st.placeholder === null || st.placeholder === undefined ? null : String(st.placeholder);
+          if (last && last.cls === cls && last.title === title && last.ph === ph && last.type === st.type) return;
+          last = { cls, title, ph, type: st.type };
+          el.className = cls;
+          if (el.type !== st.type) el.type = st.type;
+          if (ph === null) el.removeAttribute('placeholder'); else if (el.getAttribute('placeholder') !== ph) el.setAttribute('placeholder', ph);
+          if (title === null) el.removeAttribute('title'); else el.setAttribute('title', title);
+        };
+        el.ui(p);
+        return el;
+      }
+
+      // ---- uiTextArea: the multi-line input (AI composer) ----
+      // value, placeholder, rows, grow, onInput, onKeydown
+      function uiTextArea(props) {
+        const p = props || {};
+        const el = uiEl({ tag: 'textarea', className: 'xft-ai-input' });
+        const st = { value: '', placeholder: null, rows: null, grow: false, onInput: null, onKeydown: null };
+        el.addEventListener('input', () => { st.value = el.value; if (st.onInput) st.onInput(); });
+        el.addEventListener('keydown', (e) => { if (st.onKeydown) st.onKeydown(e); });
+        let last = null;
+        el.ui = (patch) => {
+          if (patch === undefined) return st;
+          Object.assign(st, patch || {});
+          const v = st.value === null || st.value === undefined ? '' : String(st.value);
+          if (el.value !== v) el.value = v;
+          const cls = ['xft-ai-input', st.grow ? 'xft-grow' : ''].filter(Boolean).join(' ');
+          const title = st.placeholder === null || st.placeholder === undefined ? null : String(st.placeholder);
+          const rows = st.rows === null || st.rows === undefined ? null : String(st.rows);
+          if (last && last.cls === cls && last.ph === title && last.rows === rows) return;
+          last = { cls, ph: title, rows };
+          el.className = cls;
+          if (rows === null) el.removeAttribute('rows'); else if (el.getAttribute('rows') !== rows) el.setAttribute('rows', rows);
+          if (title === null) el.removeAttribute('placeholder'); else if (el.getAttribute('placeholder') !== title) el.setAttribute('placeholder', title);
+        };
+        el.ui(p);
+        return el;
+      }
+
+      // ---- uiCheckbox: a bare checkbox. The ROOT is the input (a tile must ----
+      // not gain a wrapper); `label` is a title fallback, `className` carries
+      // the legacy class (xft-selbox, xft-set-check). One shared change
+      // listener: the per-element handler lives in a WeakMap, so a tile adds
+      // no closure. checked, label, title, tabIndex, value, onChange, className
+      const uiCheckboxHandlers = new WeakMap();
+      function uicbChange(e) { const f = uiCheckboxHandlers.get(e.currentTarget); if (f) f(); }
+      function uiCheckbox(props) {
+        const p = props || {};
+        const el = uiEl({ tag: 'input', attrs: { type: 'checkbox' } });
+        const st = { checked: false, label: null, title: null, tabIndex: null, value: null, onChange: null, className: 'xft-check' };
+        uiCheckboxHandlers.set(el, null);
+        el.addEventListener('change', uicbChange);
+        let last = null;
+        el.ui = (patch) => {
+          if (patch === undefined) return st;
+          Object.assign(st, patch || {});
+          if (el.checked !== !!st.checked) el.checked = !!st.checked;
+          if (el.value !== (st.value === null || st.value === undefined ? '' : String(st.value))) el.value = st.value === null || st.value === undefined ? '' : String(st.value);
+          uiCheckboxHandlers.set(el, st.onChange);
+          const title = st.title !== null && st.title !== undefined ? String(st.title) : (st.label === null || st.label === undefined ? null : String(st.label));
+          const ti = st.tabIndex === null || st.tabIndex === undefined ? null : String(st.tabIndex);
+          if (last && last.cls === st.className && last.title === title && last.ti === ti) return;
+          last = { cls: st.className, title, ti };
+          el.className = st.className;
+          if (title === null) el.removeAttribute('title'); else el.setAttribute('title', title);
+          if (ti === null) el.removeAttribute('tabindex'); else el.setAttribute('tabindex', ti);
+        };
+        el.ui(p);
+        return el;
+      }
+
+      // ---- uiField: a settings row = label text + control(s) [+ hint] ----
+      // label, control (node or array), hint. The label span stays; a control
+      // or hint patch swaps only that part
+      function uiField(props) {
+        const p = props || {};
+        const lab = uiText({ value: p.label });
+        const el = uiEl({ tag: 'label', className: 'xft-set-row', children: [lab] });
+        const st = { label: '', control: null, hint: null };
+        let ctrls = [], hintEl = null;
+        el.ui = (patch) => {
+          if (patch === undefined) return st;
+          const q = patch || {};
+          Object.assign(st, q);
+          if ('label' in q) lab.ui({ value: st.label });
+          if ('control' in q) {
+            for (const n of ctrls) n.remove();
+            ctrls = (Array.isArray(st.control) ? st.control : [st.control]).filter(Boolean);
+            const at = hintEl || null;
+            for (const n of ctrls) el.insertBefore(n, at);
+          }
+          // the hint span is created once and patched in place (null removes it)
+          if ('hint' in q) {
+            if (st.hint === null || st.hint === undefined) { if (hintEl) { hintEl.remove(); hintEl = null; } }
+            else if (!hintEl) { hintEl = uiText({ value: String(st.hint) }); el.appendChild(hintEl); }
+            else hintEl.ui({ value: String(st.hint) });
+          }
+        };
+        el.ui(p);
+        return el;
+      }
+
+      // ---- uiCollapsible: the Advanced <details> of the settings form ----
+      // label (the summary text), open, children (the body; a children patch
+      // replaces the body's content, the summary node never moves)
+      function uiCollapsible(props) {
+        const p = props || {};
+        const tn = document.createTextNode('');
+        const body = uiEl({ tag: 'div', className: 'xft-set-group', children: p.children });
+        const el = uiEl({ tag: 'details', className: 'xft-set-adv', children: [uiEl({ tag: 'summary', children: tn }), body] });
+        const st = { label: '', open: false, children: p.children === undefined ? [] : p.children };
+        el.ui = (patch) => {
+          if (patch === undefined) return st;
+          const q = patch || {};
+          const hadOpen = 'open' in q;
+          Object.assign(st, q);
+          if (tn.nodeValue !== st.label) tn.nodeValue = st.label === null || st.label === undefined ? '' : String(st.label);
+          if ('children' in q) { body.replaceChildren(); uiAppend(body, q.children); }
+          if (hadOpen && el.open !== !!st.open) el.open = !!st.open;
+        };
+        el.ui(p);
+        return el;
+      }
+
+      // ---- uiTabs: the main tab row and the sub-tab row ----
+      // items ([{ value, label, count }]), value, size, hidden, onChange,
+      // className (row), itemClassName + variant (the legacy classes of a tab
+      // button), children (trailing non-tab nodes: the count span, the right
+      // cluster). An items patch updates each tab IN PLACE through ui() (its
+      // label carries the live count, e.g. 'All 30'); a new value appends a
+      // tab before the trailing children, a gone value removes it
+      function uiTabs(props) {
+        const p = props || {};
+        const st = { items: [], value: null, size: null, hidden: false, onChange: null, className: 'xft-tabs', itemClassName: 'xft-btn xft-tab', variant: 'tab', children: [] };
+        const el = uiEl({ tag: 'div', className: st.className });
+        const btns = new Map();
+        let trailing = [];
+        const itemLabel = (it) => it.count === undefined || it.count === null ? it.label : it.label + ' ' + it.count;
+        const paintBtn = (b, it) => b.ui({ label: itemLabel(it), icon: it.icon || null, variant: st.variant, size: st.size, className: st.itemClassName, active: it.value === st.value });
+        el.ui = (patch) => {
+          if (patch === undefined) return st;
+          const q = patch || {};
+          Object.assign(st, q);
+          if ('items' in q) {
+            const keep = new Set(st.items.map((it) => it.value));
+            for (const [v, b] of btns) if (!keep.has(v)) { b.remove(); btns.delete(v); }
+            let prev = null;
+            for (const it of st.items) {
+              let b = btns.get(it.value);
+              if (!b) { b = uiButton({ onClick: () => { if (st.onChange) st.onChange(it.value); } }); btns.set(it.value, b); }
+              paintBtn(b, it);
+              // DOM order follows the items: a tab moves only when out of place
+              if (prev ? b.previousSibling !== prev : el.firstChild !== b) el.insertBefore(b, prev ? prev.nextSibling : el.firstChild);
+              prev = b;
+            }
+          } else if ('value' in q) {
+            for (const [v, b] of btns) b.ui({ active: v === st.value });
+          } else if ('size' in q || 'variant' in q || 'itemClassName' in q) {
+            for (const it of st.items) { const b = btns.get(it.value); if (b) b.ui({ size: st.size, variant: st.variant, className: st.itemClassName }); }
+          }
+          if ('children' in q) { for (const n of trailing) n.remove(); trailing = []; uiAppend(el, q.children); trailing = [...el.childNodes].filter((n) => ![...btns.values()].includes(n)); }
+          if (el.className !== st.className) el.className = st.className;
+          if (el.hidden !== !!st.hidden) el.hidden = !!st.hidden;
+        };
+        el.ui(p);
+        return el;
+      }
+
+      // ---- uiMenu: THE dropdown (no native <select> anywhere) ----
+      // mode ('select': one value, the chosen item marked; 'filter': checkbox
+      // list; 'action': buttons), label, prefix, value, options, items,
+      // emptyText, active, hidden, title, className, grow, minWidth, onChange,
+      // onSelect (minWidth: px floor for the wrapper, a layout-budget aid).
+      // The root is a wrapper (xft-menu + the legacy class: xft-ordsel,
+      // xft-gsel, xft-filter xft-selwrap) holding ONE uiButton (xft-menu-btn,
+      // trailing chevron) and, while open, a .xft-fpop popup. The button shows
+      // prefix + value in select mode ('Sort: Latest'), else `label`. ONE
+      // shared document click listener closes the open menu from outside.
+      // items: select options are [{ value, label }]; filter items are
+      // [{ value, label, checked }] (a function is called at open time, so the
+      // list reflects the current table); action items are [{ value, label }].
+      let uiMenuOpen = null;
+      let uiMenuDocListener = false;
+      function ui_menuOutside(e) { if (uiMenuOpen && !uiMenuOpen.wrap.contains(e.target)) uiMenuOpen.close(); }
+      function uiMenu(props) {
+        const p = props || {};
+        const st = { mode: 'select', label: '', prefix: '', value: null, options: [], items: [], emptyText: null, active: false, hidden: false, title: null, className: '', grow: false, minWidth: null, onChange: null, onSelect: null };
+        const wrap = uiEl({ tag: 'div', className: 'xft-menu' });
+        let pop = null;
+        const m = { wrap, close: () => { if (pop) { pop.remove(); pop = null; } if (uiMenuOpen === m) uiMenuOpen = null; } };
+        const btn = uiButton({ label: '', trailingIcon: 'chevron-down', className: 'xft-btn xft-menu-btn', onClick: () => { if (pop) { m.close(); return; } open(); } });
+        wrap.appendChild(btn);
+        const resolveItems = () => { const r = typeof st.items === 'function' ? st.items() : st.items; return Array.isArray(r) ? r : []; };
+        // a native select was as wide as its WIDEST option (plus its arrow
+        // box); a hidden sizer holding the widest label (xft-menu-alt, in the
+        // wrapper's grid cell under the button) keeps that footprint with the
+        // real font metrics, so the rows around it hold
+        const altTn = document.createTextNode('');
+        const alt = uiEl({ tag: 'span', className: 'xft-menu-alt', children: altTn });
+        wrap.appendChild(alt);
+        const fitWidth = () => {
+          let wide = '';
+          if (st.mode === 'select') for (const o of st.options) { const t = st.prefix + o.label; if (t.length > wide.length) wide = t; }
+          if (altTn.nodeValue !== wide) altTn.nodeValue = wide;
+        };
+        const paint = () => {
+          const opt = st.options.find((o) => o.value === st.value) || st.options[0] || null;
+          let active = !!st.active;
+          if (st.mode === 'filter') {
+            // the active look = a subset is allowed (the old rule: not every value checked)
+            const its = resolveItems();
+            active = !!st.value && !(its.length > 0 && its.every((it) => st.value.has(it.value)));
+          }
+          btn.ui({ label: st.mode === 'select' ? st.prefix + (opt ? opt.label : '') : st.label, active, title: st.title });
+          fitWidth();
+          const cls = ['xft-menu', st.grow ? 'xft-grow' : '', st.className].filter(Boolean).join(' ');
+          if (wrap.className !== cls) wrap.className = cls;
+          const mw = st.minWidth ? st.minWidth + 'px' : '';
+          if (wrap.style.minWidth !== mw) wrap.style.minWidth = mw;
+          if (wrap.hidden !== !!st.hidden) wrap.hidden = !!st.hidden;
+        };
+        const open = () => {
+          if (uiMenuOpen && uiMenuOpen !== m) uiMenuOpen.close();
+          if (!uiMenuDocListener) { document.addEventListener('click', ui_menuOutside); uiMenuDocListener = true; }
+          uiMenuOpen = m;
+          pop = uiEl({ tag: 'div', className: 'xft-fpop' });
+          if (st.mode === 'select') {
+            for (const o of st.options) {
+              pop.appendChild(uiButton({ label: o.label, icon: o.value === st.value ? 'check' : null, className: 'xft-btn xft-menu-item', onClick: () => { m.close(); st.value = o.value; paint(); if (st.onChange) st.onChange(o.value); } }));
+            }
+          } else if (st.mode === 'action') {
+            const head = uiEl({ tag: 'div', className: 'xft-fpop-head' });
+            for (const it of resolveItems()) head.appendChild(uiButton({ label: it.label, onClick: () => { m.close(); if (st.onSelect) st.onSelect(it.value); } }));
+            pop.appendChild(head);
+          } else {
+            const its = resolveItems();
+            // the boxes mirror the live selection (items carry `checked`); the
+            // button's active look follows it
+            const pre = its.filter((it) => it.checked !== undefined ? !!it.checked : !st.value || st.value.has(it.value));
+            st.value = its.length && pre.length === its.length ? null : new Set(pre.map((it) => it.value));
+            const head = uiEl({ tag: 'div', className: 'xft-fpop-head' });
+            const boxes = () => [...pop.querySelectorAll('input[type=checkbox]')];
+            const applyState = () => {
+              const checked = new Set(boxes().filter((b) => b.checked).map((b) => b.value));
+              st.value = checked.size === its.length ? null : checked;
+              paint();
+              if (st.onChange) st.onChange(st.value);
+            };
+            head.append(
+              uiButton({ label: 'All', onClick: () => { for (const b of boxes()) b.ui({ checked: true }); applyState(); } }),
+              uiButton({ label: 'None', onClick: () => { for (const b of boxes()) b.ui({ checked: false }); applyState(); } })
+            );
+            pop.appendChild(head);
+            if (!its.length) { const none = uiEl({ tag: 'div', className: 'xft-empty', children: st.emptyText }); pop.appendChild(none); }
+            for (const it of its) {
+              pop.appendChild(uiEl({ tag: 'label', children: [
+                uiCheckbox({ checked: it.checked !== undefined ? !!it.checked : !st.value || st.value.has(it.value), value: it.value, onChange: applyState }),
+                uiEl({ tag: 'span', attrs: { title: it.value }, children: it.label })
+              ] }));
+            }
+          }
+          wrap.appendChild(pop);
+          paint();
+        };
+        wrap.ui = (patch) => {
+          if (patch === undefined) return st;
+          Object.assign(st, patch || {});
+          if (pop) m.close(); // a changed list / value: the next click rebuilds the popup
+          paint();
+        };
+        wrap.ui(p);
+        return wrap;
+      }
+
+      // ---- uiEdgeTab: the tab at the screen edge that opens the panel ----
+      // icon, label, title, hidden, onClick (+ attrs at creation: id). Built
+      // on uiButton with NO xft-btn class (its chrome is #xft-edge-btn); the
+      // hidden prop toggles the legacy xft-edge-hidden class, not [hidden]
+      function uiEdgeTab(props) {
+        const p = props || {};
+        const st = { icon: p.icon || null, label: p.label === undefined ? '' : p.label, title: p.title === undefined ? null : p.title, hidden: !!p.hidden, onClick: p.onClick || null, attrs: p.attrs || null };
+        const b = uiButton({ label: st.label, icon: st.icon, iconOnly: true, title: st.title, className: '', attrs: st.attrs, onClick: st.onClick });
+        const inner = b.ui;
+        b.ui = (patch) => {
+          if (patch === undefined) return st;
+          Object.assign(st, patch || {});
+          inner({ label: st.label, icon: st.icon, title: st.title, onClick: st.onClick });
+          if (b.classList.contains('xft-edge-hidden') !== !!st.hidden) b.classList.toggle('xft-edge-hidden', !!st.hidden);
+        };
+        b.ui({});
+        return b;
+      }
+
       // test hook (the probes' only way to reach main()-scope functions):
       // the component constructors, for the contract checks in tests/ui-headless.mjs
-      window.__XFT_UI_FOR_TESTS = { uiEl, uiIcon, uiSpinner, uiText, uiBadge, uiButton, uiLayout };
+      window.__XFT_UI_FOR_TESTS = { uiEl, uiIcon, uiSpinner, uiText, uiBadge, uiButton, uiLayout, uiTextInput, uiTextArea, uiCheckbox, uiField, uiCollapsible, uiTabs, uiMenu, uiEdgeTab };
       // Design system: shadcn/ui's token set (zinc palette, HSL custom
       // properties, --radius scale) ported to plain CSS. Everything is
       // scoped with the --xft-* prefix so the host page is untouched;
@@ -2252,10 +2562,18 @@
         '.xft-tabs .xft-tab:hover{background:hsl(var(--xft-fg)/.08);color:hsl(var(--xft-fg))}',
         '.xft-tabs .xft-tab-active,.xft-tabs .xft-tab-active:hover{background:hsl(var(--xft-bg));color:hsl(var(--xft-fg));border-color:hsl(var(--xft-border));box-shadow:0 1px 2px hsl(240 10% 3.9%/.1)}',
         '.xft-count{margin-left:auto;color:hsl(var(--xft-muted-fg));font-variant-numeric:tabular-nums}',
-        // item-order select rides at the tab row's right end, after the
-        // count (which owns the auto margin) — same chip styling as the
-        // group select so the two rows read as one control family
-        '.xft-ordsel{height:22px;font-size:11px;background:hsl(var(--xft-secondary));color:hsl(var(--xft-fg));border:1px solid hsl(var(--xft-border));border-radius:6px;padding:0 4px;cursor:pointer;outline:none;flex:none}',
+        // ---- uiMenu (0.35.0): ONE dropdown control for every menu (order,
+        // group, Select, User, Domain + the three AI menus). The button wears
+        // the old native select's chrome (22px, 11px, radius 6) so all eight
+        // read as one control family; the wrapper keeps the legacy class and
+        // anchors the .xft-fpop popup
+        '.xft-menu{position:relative;display:inline-grid;grid-template-columns:1fr;flex:none}',
+        '.xft-menu.xft-grow{flex:1 1 auto}',
+        // the sizer: the widest option label, hidden, sharing the button's cell
+        '.xft-menu-alt{grid-area:1/1;visibility:hidden;height:0;overflow:hidden;white-space:nowrap;padding:0 23px 0 0;pointer-events:none}',
+        '.xft-menu-btn{grid-area:1/1;height:22px;font-size:11px;font-weight:400;padding:0 4px;gap:6px;border-radius:6px;background:hsl(var(--xft-secondary));color:hsl(var(--xft-fg));border:1px solid hsl(var(--xft-border));box-shadow:none;cursor:pointer;outline:none;flex:none}',
+        '.xft-menu-btn .xft-i{width:12px;height:12px;color:hsl(var(--xft-muted-fg))}',
+        '.xft-menu-item{display:flex;width:100%;height:22px;padding:0 8px;font-size:11px;font-weight:400;background:transparent;color:hsl(var(--xft-fg));justify-content:flex-start;border-color:transparent}',
         '.xft-subtabs{display:flex;align-items:center;gap:6px;padding:6px 8px;border-bottom:1px solid hsl(var(--xft-border))}',
         '.xft-subtabs[hidden]{display:none}',
         '.xft-subtab{font-size:11px;height:22px;padding:0 8px;background:transparent;color:hsl(var(--xft-muted-fg))}',
@@ -2267,7 +2585,6 @@
         // the select (Album tab) never moves the Download button.
         '.xft-subr{margin-left:auto;display:flex;align-items:center;gap:6px}',
         '.xft-subr[hidden]{display:none}',
-        '.xft-gsel{height:22px;font-size:11px;background:hsl(var(--xft-secondary));color:hsl(var(--xft-fg));border:1px solid hsl(var(--xft-border));border-radius:6px;padding:0 4px;cursor:pointer;outline:none}',
         '.xft-dlbtn{height:22px;min-width:70px;padding:0 10px;font-size:11px;text-align:center}',
         '.xft-dlbar{padding:8px 10px;border-bottom:1px solid hsl(var(--xft-border));background:hsl(var(--xft-muted));display:flex;flex-direction:column;gap:6px}',
         '.xft-dlbar[hidden]{display:none}',
@@ -2341,10 +2658,6 @@
         '.xft-linksbar input[type=search]::placeholder{color:hsl(var(--xft-muted-fg))}',
         '.xft-linksbar input[type=search]:focus-visible{outline:2px solid transparent;border-color:hsl(var(--xft-ring));box-shadow:0 0 0 2px hsl(var(--xft-ring)/.25)}',
         '.xft-filter{position:relative}',
-        // Select button wears the native select's chrome (22px, 11px, radius 6)
-        // so the two controls beside it read as one kind
-        '.xft-subr .xft-selwrap .xft-btn{height:22px;font-size:11px;font-weight:400;padding:0 4px 0 8px;gap:6px;border-radius:6px;box-shadow:none}',
-        '.xft-subr .xft-selwrap .xft-btn .xft-i{width:12px;height:12px;color:hsl(var(--xft-muted-fg))}',
         '.xft-filter-on{background:hsl(var(--xft-primary));color:hsl(var(--xft-primary-fg));font-weight:600}',
         '.xft-filter-on:hover{background:hsl(var(--xft-primary));color:hsl(var(--xft-primary-fg));opacity:.9}',
         // ---- body / grid ----
@@ -2559,6 +2872,9 @@
         '.xft-btn.xft-v-chip{height:22px;padding:0 10px;border-radius:9999px;font-size:11px}',
         '.xft-btn.xft-size-xs{height:20px}.xft-btn.xft-size-sm{height:22px}.xft-btn.xft-size-md{height:26px}.xft-btn.xft-size-lg{height:32px}.xft-btn.xft-size-xl{height:48px}',
         '.xft-btn.xft-size-xs.xft-btn-icon{width:20px}.xft-btn.xft-size-sm.xft-btn-icon{width:22px}.xft-btn.xft-size-md.xft-btn-icon{width:26px}.xft-btn.xft-size-lg.xft-btn-icon{width:32px}.xft-btn.xft-size-xl.xft-btn-icon{width:48px}',
+        // ---- uiTextInput / uiTextArea (0.35.0): the legacy rules above key on
+        // input[type=search], .xft-set-row input and .xft-ai-input
+        '.xft-input.xft-grow{flex:1 1 auto}.xft-ai-input.xft-grow{flex:1 1 auto}',
         // ---- uiText (0.34): any displayed string that is not another
         // component's label. One span, one text node, optional leading icon
         '.xft-text{display:inline;min-width:0}',
@@ -3395,9 +3711,6 @@
       let panelRefreshBtn = null;
       let panelResumeBtn = null;
       let noteEl = null;
-      let tabFilesBtn = null;
-      let tabLinksBtn = null;
-      let tabAiBtn = null;
       // Links-tab auto-load: sentinel div observed at the end of the list —
       // reaching it extends rowLimit, so there is no "Show more" button
       let linksSentinel = null;
@@ -3536,12 +3849,7 @@
         // selection checkbox: a bare input (a <label> wrapper would let the
         // first click bubble to the cell and open the viewer). State renders
         // from selectedUrls so a recycled or fresh cell is never stale.
-        const box = document.createElement('input');
-        box.type = 'checkbox';
-        box.className = 'xft-selbox';
-        box.title = 'Select';
-        box.tabIndex = -1;
-        box.checked = selectedUrls.has(it.url);
+        const box = uiCheckbox({ checked: selectedUrls.has(it.url), title: 'Select', tabIndex: -1, className: 'xft-selbox' });
         if (box.checked) cell.classList.add('xft-sel');
         box.addEventListener('click', (e) => { e.stopPropagation(); });
         box.addEventListener('change', () => { toggleSelected(it.url); selAnchorUrl = ''; paintSelection(); });
@@ -3602,7 +3910,7 @@
           const on = selectedUrls.has(c.dataset.xftUrl);
           c.classList.toggle('xft-sel', on);
           const cb = c.querySelector('.xft-selbox');
-          if (cb) cb.checked = on;
+          if (cb) cb.ui({ checked: on });
         }
         updateDlBtn();
       }
@@ -5187,7 +5495,9 @@
         apply(3, true);
       }
       let subtabsEl = null;
-      let mediaGroupSel = null; // group-by select (hidden on the Album sub-tab — grouping is forced there)
+      let tabsEl = null;       // main tab row (uiTabs)
+      let edgeTabEl = null;    // the edge tab (uiEdgeTab, #xft-edge-btn)
+      let mediaGroupSel = null; // group-by menu (hidden on the Album sub-tab — grouping is forced there)
       // tile selection (0.31): URLs of selected media items. Runtime only —
       // never persisted, never part of the render signature. State lives here
       // (not in the DOM) because the virtualizer recycles rows: a checkbox's
@@ -5198,8 +5508,7 @@
       function clearSelection() { selectedUrls = new Set(); selAnchorUrl = ''; }
       function toggleSelected(url) { if (selectedUrls.has(url)) selectedUrls.delete(url); else selectedUrls.add(url); }
       let selWrapEl = null;     // tile-selection Select menu control (Media tab only)
-      let panelOrdSel = null;   // sort select (no effect on the AI tab — hidden there)
-      let subTabBtns = {};
+      let panelOrdSel = null;   // sort menu (no effect on the AI tab — hidden there)
       let linksBarEl = null;
       let linkSearchEl = null;
       let linkUserSel = null;         // Set of allowed authors; null = no filter
@@ -6797,12 +7106,10 @@
         panelTab = t;
         rowLimit = settings.rowCap;
         clearVRows(); // row indices no longer map to the same items
-        if (tabFilesBtn) tabFilesBtn.ui({ active: t === 'media' });
-        if (tabLinksBtn) tabLinksBtn.ui({ active: t === 'links' });
-        if (tabAiBtn) tabAiBtn.ui({ active: t === 'ai' });
-        if (subtabsEl) subtabsEl.hidden = t !== 'media';
-        if (selWrapEl) selWrapEl.hidden = t !== 'media';
-        if (panelOrdSel) panelOrdSel.hidden = t === 'ai'; // sorting orders nothing on the AI tab
+        if (tabsEl) tabsEl.ui({ value: t });
+        if (subtabsEl) subtabsEl.ui({ hidden: t !== 'media' });
+        if (selWrapEl) selWrapEl.ui({ hidden: t !== 'media' });
+        if (panelOrdSel) panelOrdSel.ui({ hidden: t === 'ai' }); // sorting orders nothing on the AI tab
         panelJumpsHidden = t === 'ai'; // AI chat keeps its own scroll
         paintJumpBtns();
         if (linksBarEl) linksBarEl.hidden = t !== 'links';
@@ -6815,12 +7122,10 @@
         clearSelection(); // a different list: the old selection no longer maps to it
         paintSelection();
         clearVRows(); // different kind filter -> different item list
-        for (const k of ['all', 'image', 'video', 'album']) {
-          if (subTabBtns[k]) subTabBtns[k].ui({ active: k === t });
-        }
-        // the group-by select has no effect on the Album sub-tab (grouping is
+        if (subtabsEl) subtabsEl.ui({ value: t });
+        // the group-by menu has no effect on the Album sub-tab (grouping is
         // forced to album there) — hide it instead of leaving a dead control
-        if (mediaGroupSel) mediaGroupSel.hidden = t === 'album';
+        if (mediaGroupSel) mediaGroupSel.ui({ hidden: t === 'album' });
         renderPanelBody();
       }
 
@@ -6841,15 +7146,16 @@
         // (0.31): 'All 33' next to '30 items' read as a bug. itemCount =
         // tiles the active sub-tab renders; c.* = per-kind tallies for the
         // other badges and the download gate.
-        const badge = (k, n) => {
-          if (!subTabBtns[k]) return;
-          subTabBtns[k].ui({ label: subTabLabel(k) + ' ' + n });
-        };
         const exact = itemCount !== undefined ? itemCount : null;
-        badge('all', panelSubTab === 'all' && exact !== null ? exact : c.all);
-        badge('image', panelSubTab === 'image' && exact !== null ? exact : c.image);
-        badge('video', panelSubTab === 'video' && exact !== null ? exact : c.video);
-        if (subTabBtns.album) subTabBtns.album.ui({ label: 'Album ' + (c.albums || 0) }); // badge = album count, not child items (0.26.3)
+        // the labels (with their live counts) go through ONE uiTabs patch:
+        // each tab button is updated in place, never replaced
+        const labels = {
+          all: subTabLabel('all') + ' ' + (panelSubTab === 'all' && exact !== null ? exact : c.all),
+          image: subTabLabel('image') + ' ' + (panelSubTab === 'image' && exact !== null ? exact : c.image),
+          video: subTabLabel('video') + ' ' + (panelSubTab === 'video' && exact !== null ? exact : c.video),
+          album: 'Album ' + (c.albums || 0) // badge = album count, not child items (0.26.3)
+        };
+        if (subtabsEl) subtabsEl.ui({ items: ['all', 'image', 'video', 'album'].map((k) => ({ value: k, label: labels[k] })) });
         if (panelCountEl && exact !== null) {
           panelCountEl.textContent = panelSubTab === 'album'
             ? c.album + ' items in ' + (c.albums || 0) + ((c.albums || 0) === 1 ? ' album' : ' albums')
@@ -7358,51 +7664,38 @@
         noteEl.textContent = notes.join(' ');
       }
       function buildSettingsView() {
-        const wrap = document.createElement('div');
-        wrap.className = 'xft-settings';
-        // one row = <label> span + input. `parent` lets the two groups share it.
-        const mkRow = (parent, labelText, input) => {
-          const row = document.createElement('label');
-          row.className = 'xft-set-row';
-          const t = document.createElement('span');
-          t.textContent = labelText;
-          row.append(t, input);
-          parent.appendChild(row);
-          return input;
+        const wrap = uiEl({ tag: 'div', className: 'xft-settings' });
+        // one row = a uiField (label span + control). `parent` lets the two
+        // groups share it; the field is returned so Save / Reset can reach
+        // its control (reads .value / .checked, writes through ui())
+        // `parent` is an element or an array the collapsible renders later
+        const mkRow = (parent, labelText, control) => {
+          const row = uiField({ label: labelText, control });
+          if (Array.isArray(parent)) parent.push(row); else parent.appendChild(row);
+          return row;
         };
         const mkField = (parent, labelText, value) => {
-          const inp = document.createElement('input');
-          inp.type = 'text';
-          inp.value = String(value);
-          return mkRow(parent, labelText, inp);
+          const inp = uiTextInput({ value: String(value) });
+          return { row: mkRow(parent, labelText, inp), inp };
         };
         // 1/0 flags are checkboxes in the form and STAY numbers in storage:
         // saves from earlier versions hold 1 / 0, not booleans
         const mkCheck = (parent, labelText, on) => {
-          const inp = document.createElement('input');
-          inp.type = 'checkbox';
-          inp.className = 'xft-set-check';
-          inp.checked = !!on;
-          return mkRow(parent, labelText, inp);
+          const inp = uiCheckbox({ checked: !!on, className: 'xft-set-check' });
+          return { row: mkRow(parent, labelText, inp), inp };
         };
-        const general = document.createElement('div');
-        general.className = 'xft-set-group';
-        const advanced = document.createElement('details');
-        advanced.className = 'xft-set-adv';
-        const advSummary = document.createElement('summary');
-        advSummary.textContent = 'Advanced';
-        const advBody = document.createElement('div');
-        advBody.className = 'xft-set-group';
-        advanced.append(advSummary, advBody);
+        const general = uiEl({ tag: 'div', className: 'xft-set-group' });
+        const advRows = [];
 
-        const inAuto = mkCheck(general, 'Auto fetch on load', settings.autoFetch);
-        const inAnim = mkCheck(general, 'Force animations', settings.forceAnimations);
-        const inDelay = mkField(general, 'Fetch delay (ms)', settings.delayMs);
-        const inChunk = mkField(general, 'Render chunk', settings.chunkSize);
-        const inRows = mkField(general, 'Panel row cap (Links)', settings.rowCap);
-        const inBase = mkField(advBody, 'Base path override (auto-detected when blank)', settings.basePath);
-        const inAlbumHosts = mkField(advBody, 'Album hosts (/d/ links, comma-separated; blank = defaults, none = off)', (settings.albumHosts || []).join(', '));
-        const inGfileSalt = mkField(advBody, 'Gofile salt (website-token override)', settings.gofileSalt);
+        const inAuto = mkCheck(general, 'Auto fetch on load', settings.autoFetch).inp;
+        const inAnim = mkCheck(general, 'Force animations', settings.forceAnimations).inp;
+        const inDelay = mkField(general, 'Fetch delay (ms)', settings.delayMs).inp;
+        const inChunk = mkField(general, 'Render chunk', settings.chunkSize).inp;
+        const inRows = mkField(general, 'Panel row cap (Links)', settings.rowCap).inp;
+        const inBase = mkField(advRows, 'Base path override (auto-detected when blank)', settings.basePath).inp;
+        const inAlbumHosts = mkField(advRows, 'Album hosts (/d/ links, comma-separated; blank = defaults, none = off)', (settings.albumHosts || []).join(', ')).inp;
+        const inGfileSalt = mkField(advRows, 'Gofile salt (website-token override)', settings.gofileSalt).inp;
+        const advanced = uiCollapsible({ label: 'Advanced', children: advRows });
 
         const save = uiButton({ label: 'Save', onClick: () => {
           const num = (v, def) => {
@@ -7425,18 +7718,16 @@
         // Reset only fills the form with the defaults — nothing is stored
         // until Save, so it needs no confirmation dialog
         const reset = uiButton({ label: 'Reset to defaults', onClick: () => {
-          inAuto.checked = !!DEFAULT_SETTINGS.autoFetch;
-          inAnim.checked = !!DEFAULT_SETTINGS.forceAnimations;
-          inDelay.value = String(DEFAULT_SETTINGS.delayMs);
-          inChunk.value = String(DEFAULT_SETTINGS.chunkSize);
-          inRows.value = String(DEFAULT_SETTINGS.rowCap);
-          inBase.value = DEFAULT_SETTINGS.basePath;
-          inAlbumHosts.value = (DEFAULT_SETTINGS.albumHosts || []).join(', ');
-          inGfileSalt.value = DEFAULT_SETTINGS.gofileSalt;
+          inAuto.ui({ checked: !!DEFAULT_SETTINGS.autoFetch });
+          inAnim.ui({ checked: !!DEFAULT_SETTINGS.forceAnimations });
+          inDelay.ui({ value: String(DEFAULT_SETTINGS.delayMs) });
+          inChunk.ui({ value: String(DEFAULT_SETTINGS.chunkSize) });
+          inRows.ui({ value: String(DEFAULT_SETTINGS.rowCap) });
+          inBase.ui({ value: DEFAULT_SETTINGS.basePath });
+          inAlbumHosts.ui({ value: (DEFAULT_SETTINGS.albumHosts || []).join(', ') });
+          inGfileSalt.ui({ value: DEFAULT_SETTINGS.gofileSalt });
         } });
-        const foot = document.createElement('div');
-        foot.className = 'xft-set-foot';
-        foot.append(save, reset);
+        const foot = uiEl({ tag: 'div', className: 'xft-set-foot', children: [save, reset] });
         wrap.append(general, advanced, foot);
         wrap.hidden = true;
         return wrap;
@@ -7767,88 +8058,54 @@
         cfg.className = 'xft-ai-cfg';
         cfg.hidden = !aiChat.cfgOpen;
         const OLLAMA_BASE = aiEndpoint({ provider: 'ollama' }).base;
-        const mkRow = (labelText) => {
-          const row = document.createElement('label');
-          row.className = 'xft-set-row';
-          const t = document.createElement('span');
-          t.textContent = labelText;
-          row.appendChild(t);
+        // the rows are uiFields; the dropdowns are uiMenus in select mode (0.35.0)
+        const mkRow = (labelText, control) => {
+          const row = uiField({ label: labelText, control });
           cfg.appendChild(row);
           return row;
         };
-        const baseRow = mkRow('Base URL');
-        const baseInp = document.createElement('input');
-        baseInp.type = 'text';
-        baseInp.value = settings.aiBase || OLLAMA_BASE; // autofilled, editable
-        baseInp.placeholder = OLLAMA_BASE;
+        const baseInp = uiTextInput({ value: settings.aiBase || OLLAMA_BASE, placeholder: OLLAMA_BASE }); // autofilled, editable
         const testBtn = uiButton({ label: aiChat.modelsLoading ? '…' : 'Test', onClick: () => {
           const b = baseInp.value.trim() || OLLAMA_BASE;
-          baseInp.value = b;
+          baseInp.ui({ value: b });
           settings.aiBase = b === OLLAMA_BASE ? '' : b; // '' = preset default
           saveSettings();
           aiTestConn(b); // success also loads + commits the model list
         } });
-        baseRow.append(baseInp, testBtn);
-        const modelRow = mkRow('Model');
-        const modelSel = document.createElement('select');
-        modelSel.className = 'xft-gsel';
-        modelSel.style.flex = '1';
+        mkRow('Base URL', [baseInp, testBtn]);
         const list = aiChat.models.length ? aiChat.models : (settings.aiModel ? [settings.aiModel] : []);
-        for (const id of list) {
-          const o = document.createElement('option');
-          o.value = id;
-          o.textContent = id;
-          modelSel.appendChild(o);
-        }
-        if (!list.length) {
-          const o = document.createElement('option');
-          o.value = '';
-          o.textContent = '(press Test)';
-          modelSel.appendChild(o);
-        }
-        modelSel.value = settings.aiModel || list[0] || '';
-        modelSel.addEventListener('change', () => {
-          settings.aiModel = modelSel.value || '';
-          saveSettings();
-          // no rebuild — the base input may hold uncommitted edits
-          if (aiCtxEl) aiCtxEl.textContent = aiCtxText();
+        const modelSel = uiMenu({
+          mode: 'select', value: settings.aiModel || list[0] || '', grow: true,
+          options: list.length ? list.map((id) => ({ value: id, label: id })) : [{ value: '', label: '(press Test)' }],
+          onChange: (v) => {
+            settings.aiModel = v || '';
+            saveSettings();
+            // no rebuild — the base input may hold uncommitted edits
+            if (aiCtxEl) aiCtxEl.textContent = aiCtxText();
+          }
         });
-        modelRow.appendChild(modelSel);
-        const langRow = mkRow('Prompt language');
-        const langSel = document.createElement('select');
-        langSel.className = 'xft-gsel';
-        langSel.style.flex = '1';
-        for (const l of [['en', 'English'], ['vi', 'Tiếng Việt']]) {
-          const o = document.createElement('option');
-          o.value = l[0];
-          o.textContent = l[1];
-          langSel.appendChild(o);
-        }
-        langSel.value = settings.aiLang === 'vi' ? 'vi' : 'en';
-        langSel.addEventListener('change', () => {
-          settings.aiLang = langSel.value;
-          saveSettings();
-          aiSeq++;
-          renderAiTab(true); // relabels the quick prompts (input draft is stashed+restored)
+        mkRow('Model', modelSel);
+        const langSel = uiMenu({
+          mode: 'select', value: settings.aiLang === 'vi' ? 'vi' : 'en', grow: true,
+          options: [{ value: 'en', label: 'English' }, { value: 'vi', label: 'Tiếng Việt' }],
+          onChange: (v) => {
+            settings.aiLang = v;
+            saveSettings();
+            aiSeq++;
+            renderAiTab(true); // relabels the quick prompts (input draft is stashed+restored)
+          }
         });
-        langRow.appendChild(langSel);
-        const ctxRowCfg = mkRow('Context');
-        const ctxSel = document.createElement('select');
-        ctxSel.className = 'xft-gsel';
-        ctxSel.style.flex = '1';
-        for (const c of [[0, 'Auto'], [8192, '8k'], [16384, '16k'], [32768, '32k'], [65536, '64k'], [131072, '128k']]) {
-          const o = document.createElement('option');
-          o.value = String(c[0]);
-          o.textContent = c[1];
-          ctxSel.appendChild(o);
-        }
-        ctxSel.value = String(settings.aiCtxTokens > 0 ? settings.aiCtxTokens | 0 : 0);
-        ctxSel.addEventListener('change', () => {
-          settings.aiCtxTokens = parseInt(ctxSel.value, 10) || 0;
-          saveSettings();
-          if (aiCtxEl) aiCtxEl.textContent = aiCtxText(); // bigger window = bigger slice, no rebuild needed
+        mkRow('Prompt language', langSel);
+        const ctxSel = uiMenu({
+          mode: 'select', value: String(settings.aiCtxTokens > 0 ? settings.aiCtxTokens | 0 : 0), grow: true,
+          options: [[0, 'Auto'], [8192, '8k'], [16384, '16k'], [32768, '32k'], [65536, '64k'], [131072, '128k']].map((c) => ({ value: String(c[0]), label: c[1] })),
+          onChange: (v) => {
+            settings.aiCtxTokens = parseInt(v, 10) || 0;
+            saveSettings();
+            if (aiCtxEl) aiCtxEl.textContent = aiCtxText(); // bigger window = bigger slice, no rebuild needed
+          }
         });
-        ctxRowCfg.appendChild(ctxSel);
+        mkRow('Context', ctxSel);
         if (aiChat.testMsg) {
           const st = document.createElement('div');
           st.className = 'xft-ai-testmsg' + (aiChat.testBad ? ' xft-ai-testbad' : '');
@@ -7924,19 +8181,19 @@
         );
         const bar = document.createElement('div');
         bar.className = 'xft-ai-bar';
-        aiInputEl = document.createElement('textarea');
-        aiInputEl.className = 'xft-ai-input';
-        aiInputEl.rows = 2;
-        aiInputEl.placeholder = 'Ask about this thread… (Enter = send, Shift+Enter = newline)';
+        aiInputEl = uiTextArea({
+          value: '', rows: 2,
+          placeholder: 'Ask about this thread… (Enter = send, Shift+Enter = newline)',
+          onKeydown: (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); act(); }
+          }
+        });
         const act = () => {
           if (aiChat.pending) { if (aiChat.abort) aiChat.abort(); return; }
           const v = aiInputEl.value;
-          aiInputEl.value = '';
+          aiInputEl.ui({ value: '' });
           aiSend(v);
         };
-        aiInputEl.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); act(); }
-        });
         // the AI view is rebuilt on every state change, so the icon / label
         // swap happens through a fresh build; a later in-place swap would patch
         const sendBtn = uiButton({ label: aiChat.pending ? 'Stop' : 'Send', icon: aiChat.pending ? 'square' : 'send', iconOnly: true, title: aiChat.pending ? 'Stop' : 'Send', className: 'xft-btn xft-ai-send', onClick: act });
@@ -7945,7 +8202,7 @@
         wrap.append(cfg, ctxRow, aiLogEl, quick, bar);
         panelBodyEl.replaceChildren(wrap);
         aiViewEl = wrap;
-        if (draft !== null && aiInputEl) aiInputEl.value = draft;
+        if (draft !== null && aiInputEl) aiInputEl.ui({ value: draft });
         aiLogEl.scrollTop = aiLogEl.scrollHeight;
         panelBodyEl.scrollTop = scrollMemory[viewKey()] || 0;
       }
@@ -8014,8 +8271,7 @@
       function setPanelOpen(open) {
         if (!panel) return;
         panel.classList.toggle('xft-open', open);
-        const edge = document.getElementById('xft-edge-btn');
-        if (edge) edge.classList.toggle('xft-edge-hidden', open);
+        if (edgeTabEl) edgeTabEl.ui({ hidden: open });
         if (open) {
           rowLimit = settings.rowCap;
           renderPanelBody();
@@ -8023,56 +8279,16 @@
         }
       }
 
-      // column filter: button + popup checkbox list built from current table
-      // values (distinct users / distinct link domains); click outside closes
+      // column filter: a uiMenu in filter mode (popup checkbox list built
+      // from the current table values: distinct users / distinct link domains)
       function buildFilterControl(label, getValues, getSel, setSel) {
-        const wrap = document.createElement('div');
-        wrap.className = 'xft-filter';
-        let pop = null;
-        const close = () => { if (pop) { pop.remove(); pop = null; } };
-        const btn = uiButton({ label, trailingIcon: 'chevron-down', onClick: () => {
-          if (pop) { close(); return; }
-          const vals = getValues();
-          const sel = getSel(); // Set of allowed values, or null = everything
-          pop = document.createElement('div');
-          pop.className = 'xft-fpop';
-          const applyState = () => {
-            const boxes = Array.from(pop.querySelectorAll('input[type=checkbox]'));
-            const checked = new Set(boxes.filter((b) => b.checked).map((b) => b.value));
-            setSel(checked.size === vals.length ? null : checked);
-            btn.ui({ active: checked.size !== vals.length });
-          };
-          const head = document.createElement('div');
-          head.className = 'xft-fpop-head';
-          head.append(
-            uiButton({ label: 'All', onClick: () => { pop.querySelectorAll('input[type=checkbox]').forEach((b) => { b.checked = true; }); applyState(); } }),
-            uiButton({ label: 'None', onClick: () => { pop.querySelectorAll('input[type=checkbox]').forEach((b) => { b.checked = false; }); applyState(); } })
-          );
-          pop.appendChild(head);
-          if (!vals.length) {
-            const none = document.createElement('div');
-            none.className = 'xft-empty';
-            none.textContent = 'No values yet.';
-            pop.appendChild(none);
-          }
-          for (const v of vals) {
-            const lab = document.createElement('label');
-            const cb = document.createElement('input');
-            cb.type = 'checkbox';
-            cb.value = v;
-            cb.checked = !sel || sel.has(v);
-            cb.addEventListener('change', applyState);
-            const sp = document.createElement('span');
-            sp.textContent = v === '' ? '(no name)' : v;
-            sp.title = v;
-            lab.append(cb, sp);
-            pop.appendChild(lab);
-          }
-          wrap.appendChild(pop);
-        } });
-        document.addEventListener('click', (e) => { if (pop && !wrap.contains(e.target)) close(); });
-        wrap.appendChild(btn);
-        return wrap;
+        return uiMenu({
+          mode: 'filter', label, className: 'xft-filter', emptyText: 'No values yet.',
+          // the list is read at open time; each box reflects the live selection
+          // (a Set of allowed values, or null = everything)
+          items: () => getValues().map((v) => ({ value: v, label: v === '' ? '(no name)' : v, checked: !getSel() || getSel().has(v) })),
+          onChange: (s) => setSel(s)
+        });
       }
 
       // Links-tab toolbar: search box (matches link URL or author) + the two
@@ -8080,14 +8296,11 @@
       function buildLinksBar() {
         const bar = document.createElement('div');
         bar.className = 'xft-linksbar';
-        linkSearchEl = document.createElement('input');
-        linkSearchEl.type = 'search';
-        linkSearchEl.placeholder = 'Search link or user…';
         let debounce = 0;
-        linkSearchEl.addEventListener('input', () => {
+        linkSearchEl = uiTextInput({ type: 'search', placeholder: 'Search link or user…', onInput: () => {
           clearTimeout(debounce);
           debounce = setTimeout(() => { rowLimit = settings.rowCap; clearVRows(); renderPanelBody(); }, 150);
-        });
+        } });
         bar.appendChild(linkSearchEl);
         // user column: one checkbox per author that has at least one link
         bar.appendChild(buildFilterControl('User', () => {
@@ -8118,8 +8331,8 @@
       function buildEdgeButton() {
         // icon only: the label is screen-reader text + the tooltip. No
         // xft-btn class: the edge tab keeps its own chrome (#xft-edge-btn)
-        const b = uiButton({ label: 'Media', icon: 'images', iconOnly: true, title: 'Open media panel', className: '', attrs: { id: 'xft-edge-btn' }, onClick: () => setPanelOpen(true) });
-        document.body.appendChild(b);
+        edgeTabEl = uiEdgeTab({ label: 'Media', icon: 'images', title: 'Open media panel', attrs: { id: 'xft-edge-btn' }, onClick: () => setPanelOpen(true) });
+        document.body.appendChild(edgeTabEl);
       }
 
       // settings drawer: slide/drop in on open, fade out on close (the plain
@@ -8182,72 +8395,49 @@
         const closeBtn = uiButton({ label: 'Close', icon: 'x', iconOnly: true, onClick: () => setPanelOpen(false) });
         head.append(title, progressEl, cancelBtn, refreshBtn, resumeBtn, gearBtn, closeBtn);
 
-        const tabs = document.createElement('div');
-        tabs.className = 'xft-tabs';
-        tabFilesBtn = uiButton({ label: 'Media', variant: 'tab', className: 'xft-btn xft-tab', onClick: () => setTab('media') });
-        tabLinksBtn = uiButton({ label: 'Links', variant: 'tab', className: 'xft-btn xft-tab', onClick: () => setTab('links') });
-        tabAiBtn = uiButton({ label: 'AI', variant: 'tab', className: 'xft-btn xft-tab', onClick: () => setTab('ai') });
+        const tabs = uiTabs({ items: [{ value: 'media', label: 'Media' }, { value: 'links', label: 'Links' }, { value: 'ai', label: 'AI' }], value: 'media', onChange: (v) => setTab(v) });
+        tabsEl = tabs;
         panelCountEl = document.createElement('span');
         panelCountEl.className = 'xft-count';
         panelCountEl.textContent = '0 items';
         // item-order control (0.23.0): ONE control for every tab — media
         // (all sub-tabs, all group modes) and links. Sits right of the item
         // count in the tab row; the count owns margin-left:auto, so this
-        // lands at the row's right end next to it.
-        const ordSel = document.createElement('select');
-        ordSel.className = 'xft-ordsel';
-        ordSel.title = 'Order items by';
-        ordSel.setAttribute('aria-label', 'Order items by');
+        // lands at the row's right end next to it. A uiMenu in select mode
+        // (0.35.0): the button reads 'Sort: <value>'.
         // 0.24.0: Default (stream order) | Latest (newest page/post first,
         // the reverse walk) | Reactions — 'page' renamed into Default
-        for (const o of [['default', 'Sort: Default'], ['latest', 'Sort: Latest'], ['react', 'Sort: Reactions']]) {
-          const op = document.createElement('option');
-          op.value = o[0];
-          op.textContent = o[1];
-          ordSel.appendChild(op);
-        }
-        ordSel.value = settings.mediaOrder;
-        panelOrdSel = ordSel;
-        ordSel.addEventListener('change', () => {
-          saveViewScroll();
-          settings.mediaOrder = ordSel.value;
-          saveSettings();
-          clearSelection(); // a re-ordered list redefines every Shift+click range
-          paintSelection();
-          clearVRows(); // resets lastPanelSignature — the re-render fires even on identical data
-          renderPanelBody();
+        const ordMenu = uiMenu({
+          mode: 'select', prefix: 'Sort: ', value: settings.mediaOrder, className: 'xft-ordsel', title: 'Order items by',
+          options: [{ value: 'default', label: 'Default' }, { value: 'latest', label: 'Latest' }, { value: 'react', label: 'Reactions' }],
+          onChange: (v) => {
+            saveViewScroll();
+            settings.mediaOrder = v;
+            saveSettings();
+            clearSelection(); // a re-ordered list redefines every Shift+click range
+            paintSelection();
+            clearVRows(); // resets lastPanelSignature — the re-render fires even on identical data
+            renderPanelBody();
+          }
         });
-        tabs.append(tabFilesBtn, tabLinksBtn, tabAiBtn, panelCountEl, ordSel);
+        panelOrdSel = ordMenu;
+        tabs.ui({ children: [panelCountEl, ordMenu] });
 
-        // media sub-tabs (All / Image / Video), below the main tab row
-        subtabsEl = document.createElement('div');
-        subtabsEl.className = 'xft-subtabs';
-        subtabsEl.hidden = true;
-        subTabBtns.all = uiButton({ label: 'All', variant: 'subtab', className: 'xft-btn xft-subtab', active: true, onClick: () => setSubTab('all') });
-        subTabBtns.image = uiButton({ label: 'Image', variant: 'subtab', className: 'xft-btn xft-subtab', onClick: () => setSubTab('image') });
-        subTabBtns.video = uiButton({ label: 'Video', variant: 'subtab', className: 'xft-btn xft-subtab', onClick: () => setSubTab('video') });
-        subTabBtns.album = uiButton({ label: 'Album', variant: 'subtab', className: 'xft-btn xft-subtab', onClick: () => setSubTab('album') });
         // group-by picker lives in the sub-tab row: flat | post | page | user.
         // Persisted in settings, so switching All/Image/Video keeps the group.
-        const groupSel = document.createElement('select');
-        groupSel.className = 'xft-gsel';
-        groupSel.title = 'Group media by';
-        groupSel.setAttribute('aria-label', 'Group media by');
-        for (const g of [['flat', 'Flat'], ['post', 'Post'], ['page', 'Page'], ['user', 'User']]) {
-          const o = document.createElement('option');
-          o.value = g[0];
-          o.textContent = 'Group: ' + g[1];
-          groupSel.appendChild(o);
-        }
-        groupSel.value = settings.mediaGroup;
-        mediaGroupSel = groupSel;
-        groupSel.addEventListener('change', () => {
-          saveViewScroll();
-          settings.mediaGroup = groupSel.value;
-          saveSettings();
-          clearVRows();
-          renderPanelBody();
+        const groupMenu = uiMenu({
+          mode: 'select', prefix: 'Group: ', value: settings.mediaGroup, className: 'xft-gsel', title: 'Group media by',
+          minWidth: 95, // the 0.33.1 native select's footprint (its option font ran wider than the panel font)
+          options: [{ value: 'flat', label: 'Flat' }, { value: 'post', label: 'Post' }, { value: 'page', label: 'Page' }, { value: 'user', label: 'User' }],
+          onChange: (v) => {
+            saveViewScroll();
+            settings.mediaGroup = v;
+            saveSettings();
+            clearVRows();
+            renderPanelBody();
+          }
         });
+        mediaGroupSel = groupMenu;
         // bulk download: zips the current list (Pics/ + Videos/) as one file.
         // Select + button sit in ONE right-anchored cluster (.xft-subr owns
         // margin-left:auto): the Album sub-tab hides the group select, and a
@@ -8259,28 +8449,21 @@
         subR.className = 'xft-subr';
         // tile selection menu: All / None over the current list (Ctrl+click
         // and Shift+click on tiles do the rest). Media tab only.
-        selWrapEl = document.createElement('div');
-        selWrapEl.className = 'xft-filter xft-selwrap';
-        let selPop = null;
-        const selClose = () => { if (selPop) { selPop.remove(); selPop = null; } };
-        const selBtn = uiButton({ label: 'Select', trailingIcon: 'chevron-down', onClick: () => {
-          if (selPop) { selClose(); return; }
-          selPop = document.createElement('div');
-          selPop.className = 'xft-fpop';
-          const selHead = document.createElement('div');
-          selHead.className = 'xft-fpop-head';
-          selHead.append(
-            uiButton({ label: 'All', onClick: () => { for (const x of viewerItems) selectedUrls.add(x.url); selClose(); paintSelection(); } }),
-            uiButton({ label: 'None', onClick: () => { clearSelection(); selClose(); paintSelection(); } })
-          );
-          selPop.appendChild(selHead);
-          selWrapEl.appendChild(selPop);
-        } });
-        document.addEventListener('click', (e) => { if (selPop && !selWrapEl.contains(e.target)) selClose(); });
-        selWrapEl.appendChild(selBtn);
-        selWrapEl.hidden = true;
-        subR.append(groupSel, selWrapEl, dlBtn);
-        subtabsEl.append(subTabBtns.all, subTabBtns.image, subTabBtns.video, subTabBtns.album, subR);
+        selWrapEl = uiMenu({
+          mode: 'action', label: 'Select', className: 'xft-filter xft-selwrap', hidden: true,
+          items: [{ value: 'all', label: 'All' }, { value: 'none', label: 'None' }],
+          onSelect: (v) => {
+            if (v === 'all') { for (const x of viewerItems) selectedUrls.add(x.url); } else { clearSelection(); }
+            paintSelection();
+          }
+        });
+        subR.append(groupMenu, selWrapEl, dlBtn);
+        // media sub-tabs (All / Image / Video / Album), below the main tab row
+        subtabsEl = uiTabs({
+          className: 'xft-subtabs', itemClassName: 'xft-btn xft-subtab', variant: 'subtab', value: 'all', hidden: true,
+          items: [{ value: 'all', label: 'All' }, { value: 'image', label: 'Image' }, { value: 'video', label: 'Video' }, { value: 'album', label: 'Album' }],
+          onChange: (v) => setSubTab(v), children: [subR]
+        });
 
         // bulk download dashboard: header (name / speed / ETA / stop),
         // overall bar + counts, live rows for in-flight files (+ pinned fails)

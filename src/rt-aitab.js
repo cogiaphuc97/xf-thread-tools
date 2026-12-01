@@ -326,88 +326,54 @@
       cfg.className = 'xft-ai-cfg';
       cfg.hidden = !aiChat.cfgOpen;
       const OLLAMA_BASE = aiEndpoint({ provider: 'ollama' }).base;
-      const mkRow = (labelText) => {
-        const row = document.createElement('label');
-        row.className = 'xft-set-row';
-        const t = document.createElement('span');
-        t.textContent = labelText;
-        row.appendChild(t);
+      // the rows are uiFields; the dropdowns are uiMenus in select mode (0.35.0)
+      const mkRow = (labelText, control) => {
+        const row = uiField({ label: labelText, control });
         cfg.appendChild(row);
         return row;
       };
-      const baseRow = mkRow('Base URL');
-      const baseInp = document.createElement('input');
-      baseInp.type = 'text';
-      baseInp.value = settings.aiBase || OLLAMA_BASE; // autofilled, editable
-      baseInp.placeholder = OLLAMA_BASE;
+      const baseInp = uiTextInput({ value: settings.aiBase || OLLAMA_BASE, placeholder: OLLAMA_BASE }); // autofilled, editable
       const testBtn = uiButton({ label: aiChat.modelsLoading ? '…' : 'Test', onClick: () => {
         const b = baseInp.value.trim() || OLLAMA_BASE;
-        baseInp.value = b;
+        baseInp.ui({ value: b });
         settings.aiBase = b === OLLAMA_BASE ? '' : b; // '' = preset default
         saveSettings();
         aiTestConn(b); // success also loads + commits the model list
       } });
-      baseRow.append(baseInp, testBtn);
-      const modelRow = mkRow('Model');
-      const modelSel = document.createElement('select');
-      modelSel.className = 'xft-gsel';
-      modelSel.style.flex = '1';
+      mkRow('Base URL', [baseInp, testBtn]);
       const list = aiChat.models.length ? aiChat.models : (settings.aiModel ? [settings.aiModel] : []);
-      for (const id of list) {
-        const o = document.createElement('option');
-        o.value = id;
-        o.textContent = id;
-        modelSel.appendChild(o);
-      }
-      if (!list.length) {
-        const o = document.createElement('option');
-        o.value = '';
-        o.textContent = '(press Test)';
-        modelSel.appendChild(o);
-      }
-      modelSel.value = settings.aiModel || list[0] || '';
-      modelSel.addEventListener('change', () => {
-        settings.aiModel = modelSel.value || '';
-        saveSettings();
-        // no rebuild — the base input may hold uncommitted edits
-        if (aiCtxEl) aiCtxEl.textContent = aiCtxText();
+      const modelSel = uiMenu({
+        mode: 'select', value: settings.aiModel || list[0] || '', grow: true,
+        options: list.length ? list.map((id) => ({ value: id, label: id })) : [{ value: '', label: '(press Test)' }],
+        onChange: (v) => {
+          settings.aiModel = v || '';
+          saveSettings();
+          // no rebuild — the base input may hold uncommitted edits
+          if (aiCtxEl) aiCtxEl.textContent = aiCtxText();
+        }
       });
-      modelRow.appendChild(modelSel);
-      const langRow = mkRow('Prompt language');
-      const langSel = document.createElement('select');
-      langSel.className = 'xft-gsel';
-      langSel.style.flex = '1';
-      for (const l of [['en', 'English'], ['vi', 'Tiếng Việt']]) {
-        const o = document.createElement('option');
-        o.value = l[0];
-        o.textContent = l[1];
-        langSel.appendChild(o);
-      }
-      langSel.value = settings.aiLang === 'vi' ? 'vi' : 'en';
-      langSel.addEventListener('change', () => {
-        settings.aiLang = langSel.value;
-        saveSettings();
-        aiSeq++;
-        renderAiTab(true); // relabels the quick prompts (input draft is stashed+restored)
+      mkRow('Model', modelSel);
+      const langSel = uiMenu({
+        mode: 'select', value: settings.aiLang === 'vi' ? 'vi' : 'en', grow: true,
+        options: [{ value: 'en', label: 'English' }, { value: 'vi', label: 'Tiếng Việt' }],
+        onChange: (v) => {
+          settings.aiLang = v;
+          saveSettings();
+          aiSeq++;
+          renderAiTab(true); // relabels the quick prompts (input draft is stashed+restored)
+        }
       });
-      langRow.appendChild(langSel);
-      const ctxRowCfg = mkRow('Context');
-      const ctxSel = document.createElement('select');
-      ctxSel.className = 'xft-gsel';
-      ctxSel.style.flex = '1';
-      for (const c of [[0, 'Auto'], [8192, '8k'], [16384, '16k'], [32768, '32k'], [65536, '64k'], [131072, '128k']]) {
-        const o = document.createElement('option');
-        o.value = String(c[0]);
-        o.textContent = c[1];
-        ctxSel.appendChild(o);
-      }
-      ctxSel.value = String(settings.aiCtxTokens > 0 ? settings.aiCtxTokens | 0 : 0);
-      ctxSel.addEventListener('change', () => {
-        settings.aiCtxTokens = parseInt(ctxSel.value, 10) || 0;
-        saveSettings();
-        if (aiCtxEl) aiCtxEl.textContent = aiCtxText(); // bigger window = bigger slice, no rebuild needed
+      mkRow('Prompt language', langSel);
+      const ctxSel = uiMenu({
+        mode: 'select', value: String(settings.aiCtxTokens > 0 ? settings.aiCtxTokens | 0 : 0), grow: true,
+        options: [[0, 'Auto'], [8192, '8k'], [16384, '16k'], [32768, '32k'], [65536, '64k'], [131072, '128k']].map((c) => ({ value: String(c[0]), label: c[1] })),
+        onChange: (v) => {
+          settings.aiCtxTokens = parseInt(v, 10) || 0;
+          saveSettings();
+          if (aiCtxEl) aiCtxEl.textContent = aiCtxText(); // bigger window = bigger slice, no rebuild needed
+        }
       });
-      ctxRowCfg.appendChild(ctxSel);
+      mkRow('Context', ctxSel);
       if (aiChat.testMsg) {
         const st = document.createElement('div');
         st.className = 'xft-ai-testmsg' + (aiChat.testBad ? ' xft-ai-testbad' : '');
@@ -483,19 +449,19 @@
       );
       const bar = document.createElement('div');
       bar.className = 'xft-ai-bar';
-      aiInputEl = document.createElement('textarea');
-      aiInputEl.className = 'xft-ai-input';
-      aiInputEl.rows = 2;
-      aiInputEl.placeholder = 'Ask about this thread… (Enter = send, Shift+Enter = newline)';
+      aiInputEl = uiTextArea({
+        value: '', rows: 2,
+        placeholder: 'Ask about this thread… (Enter = send, Shift+Enter = newline)',
+        onKeydown: (e) => {
+          if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); act(); }
+        }
+      });
       const act = () => {
         if (aiChat.pending) { if (aiChat.abort) aiChat.abort(); return; }
         const v = aiInputEl.value;
-        aiInputEl.value = '';
+        aiInputEl.ui({ value: '' });
         aiSend(v);
       };
-      aiInputEl.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); act(); }
-      });
       // the AI view is rebuilt on every state change, so the icon / label
       // swap happens through a fresh build; a later in-place swap would patch
       const sendBtn = uiButton({ label: aiChat.pending ? 'Stop' : 'Send', icon: aiChat.pending ? 'square' : 'send', iconOnly: true, title: aiChat.pending ? 'Stop' : 'Send', className: 'xft-btn xft-ai-send', onClick: act });
@@ -504,7 +470,7 @@
       wrap.append(cfg, ctxRow, aiLogEl, quick, bar);
       panelBodyEl.replaceChildren(wrap);
       aiViewEl = wrap;
-      if (draft !== null && aiInputEl) aiInputEl.value = draft;
+      if (draft !== null && aiInputEl) aiInputEl.ui({ value: draft });
       aiLogEl.scrollTop = aiLogEl.scrollHeight;
       panelBodyEl.scrollTop = scrollMemory[viewKey()] || 0;
     }

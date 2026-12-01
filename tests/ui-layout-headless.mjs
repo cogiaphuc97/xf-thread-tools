@@ -22,12 +22,19 @@
 // (0.33.1 flattened a label onto the element; a component keeps it in a child
 // span — the string is still there). ADDED lines are information only.
 import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, readdirSync } from 'node:fs';
 import { startFixtureServer } from './fixture-server.mjs';
 
 const CHROME = '/opt/google/chrome/chrome';
 const TMP = '/tmp/xf-layout-' + process.pid;
-const BASELINE = new URL('./baseline/ui-layout-0.33.1.json', import.meta.url);
+// the active baseline is the NEWEST tests/baseline/ui-layout-<version>.json:
+// captured once at 0.33.1, rolled forward after a stage whose small approved
+// shifts would otherwise be re-reported (and add up) in every later stage
+const BDIR = new URL('./baseline/', import.meta.url);
+const vkey = (f) => f.match(/ui-layout-(\d+)\.(\d+)\.(\d+)\.json$/).slice(1).map(Number);
+const newest = () => (existsSync(BDIR) ? readdirSync(BDIR).filter((f) => /^ui-layout-\d+\.\d+\.\d+\.json$/.test(f)).sort((a, b) => { const x = vkey(a), y = vkey(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; }).pop() : null);
+const ROLL = process.argv.indexOf('--roll');
+const BASELINE = ROLL > 0 ? new URL('./baseline/ui-layout-' + process.argv[ROLL + 1] + '.json', import.meta.url) : new URL('./baseline/' + newest(), import.meta.url);
 const BUDGET = 4;
 const CHECK = process.argv.includes('--check');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -274,9 +281,10 @@ try {
     const total = STATES.reduce((n, s) => n + (states[s].panel ? 1 : 0) + (states[s].viewer ? 1 : 0), 0);
     console.log(exit ? 'LAYOUT CHECK FAILED' : 'LAYOUT CHECK PASSED — ' + total + ' root(s) across ' + STATES.length + ' states, budget ' + BUDGET + 'px');
   } else {
+    if (ROLL < 0) { console.log('refusing to touch the baseline: it is captured once at 0.33.1. To roll it forward after a stage with approved shifts: --roll <version>'); process.exit(1); }
     if (existsSync(BASELINE) && !process.argv.includes('--force')) { console.log('refusing to overwrite ' + BASELINE.pathname + ' (the baseline is captured once at 0.33.1; pass --force to override)'); process.exit(1); }
     mkdirSync(new URL('./baseline/', import.meta.url), { recursive: true });
-    writeFileSync(BASELINE, JSON.stringify({ version: '0.33.1', base: 'e3c4e0a', viewport: '1400x900', reducedMotion: true, states }, null, 0) + '\n');
+    writeFileSync(BASELINE, JSON.stringify({ version: process.argv[ROLL + 1], base: 'rolled forward from ' + (newest() === null ? 'none' : newest()), viewport: '1400x900', reducedMotion: true, states }, null, 0) + '\n');
     console.log('wrote ' + BASELINE.pathname);
   }
 } catch (e) {

@@ -39,12 +39,10 @@
       panelTab = t;
       rowLimit = settings.rowCap;
       clearVRows(); // row indices no longer map to the same items
-      if (tabFilesBtn) tabFilesBtn.ui({ active: t === 'media' });
-      if (tabLinksBtn) tabLinksBtn.ui({ active: t === 'links' });
-      if (tabAiBtn) tabAiBtn.ui({ active: t === 'ai' });
-      if (subtabsEl) subtabsEl.hidden = t !== 'media';
-      if (selWrapEl) selWrapEl.hidden = t !== 'media';
-      if (panelOrdSel) panelOrdSel.hidden = t === 'ai'; // sorting orders nothing on the AI tab
+      if (tabsEl) tabsEl.ui({ value: t });
+      if (subtabsEl) subtabsEl.ui({ hidden: t !== 'media' });
+      if (selWrapEl) selWrapEl.ui({ hidden: t !== 'media' });
+      if (panelOrdSel) panelOrdSel.ui({ hidden: t === 'ai' }); // sorting orders nothing on the AI tab
       panelJumpsHidden = t === 'ai'; // AI chat keeps its own scroll
       paintJumpBtns();
       if (linksBarEl) linksBarEl.hidden = t !== 'links';
@@ -57,12 +55,10 @@
       clearSelection(); // a different list: the old selection no longer maps to it
       paintSelection();
       clearVRows(); // different kind filter -> different item list
-      for (const k of ['all', 'image', 'video', 'album']) {
-        if (subTabBtns[k]) subTabBtns[k].ui({ active: k === t });
-      }
-      // the group-by select has no effect on the Album sub-tab (grouping is
+      if (subtabsEl) subtabsEl.ui({ value: t });
+      // the group-by menu has no effect on the Album sub-tab (grouping is
       // forced to album there) — hide it instead of leaving a dead control
-      if (mediaGroupSel) mediaGroupSel.hidden = t === 'album';
+      if (mediaGroupSel) mediaGroupSel.ui({ hidden: t === 'album' });
       renderPanelBody();
     }
 
@@ -83,15 +79,16 @@
       // (0.31): 'All 33' next to '30 items' read as a bug. itemCount =
       // tiles the active sub-tab renders; c.* = per-kind tallies for the
       // other badges and the download gate.
-      const badge = (k, n) => {
-        if (!subTabBtns[k]) return;
-        subTabBtns[k].ui({ label: subTabLabel(k) + ' ' + n });
-      };
       const exact = itemCount !== undefined ? itemCount : null;
-      badge('all', panelSubTab === 'all' && exact !== null ? exact : c.all);
-      badge('image', panelSubTab === 'image' && exact !== null ? exact : c.image);
-      badge('video', panelSubTab === 'video' && exact !== null ? exact : c.video);
-      if (subTabBtns.album) subTabBtns.album.ui({ label: 'Album ' + (c.albums || 0) }); // badge = album count, not child items (0.26.3)
+      // the labels (with their live counts) go through ONE uiTabs patch:
+      // each tab button is updated in place, never replaced
+      const labels = {
+        all: subTabLabel('all') + ' ' + (panelSubTab === 'all' && exact !== null ? exact : c.all),
+        image: subTabLabel('image') + ' ' + (panelSubTab === 'image' && exact !== null ? exact : c.image),
+        video: subTabLabel('video') + ' ' + (panelSubTab === 'video' && exact !== null ? exact : c.video),
+        album: 'Album ' + (c.albums || 0) // badge = album count, not child items (0.26.3)
+      };
+      if (subtabsEl) subtabsEl.ui({ items: ['all', 'image', 'video', 'album'].map((k) => ({ value: k, label: labels[k] })) });
       if (panelCountEl && exact !== null) {
         panelCountEl.textContent = panelSubTab === 'album'
           ? c.album + ' items in ' + (c.albums || 0) + ((c.albums || 0) === 1 ? ' album' : ' albums')

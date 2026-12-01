@@ -1,4 +1,4 @@
-// rt-ui: UI components: uiEl, uiIcon, uiSpinner, uiText, uiBadge, uiButton, uiLayout — the only element-creation site; el.ui(patch) updates never rebuild nodes.
+// rt-ui: UI components: uiEl, uiIcon, uiSpinner, uiText, uiBadge, uiButton, uiLayout, uiTextInput, uiTextArea, uiCheckbox, uiField, uiCollapsible, uiTabs, uiMenu, uiEdgeTab — the only element-creation site; el.ui(patch) updates never rebuild nodes.
 // Order-preserving slice of main()'s body — shares main() scope; no imports.
     // Contract (src/ui/CLAUDE.md): uiX(props) returns ONE element that
     // carries el.ui(patch). A patch names only the props that changed and
@@ -253,6 +253,316 @@
       return el;
     }
 
+    // ---- uiTextInput: the one-line input (search box, settings fields) ----
+    // value, placeholder, type, size, grow, title, onInput, onChange. Typing
+    // updates the stored value; a patch writes it only when it differs
+    function uiTextInput(props) {
+      const p = props || {};
+      const el = uiEl({ tag: 'input', className: 'xft-input' });
+      const st = { value: '', placeholder: null, type: 'text', size: null, grow: false, title: null, onInput: null, onChange: null };
+      el.addEventListener('input', () => { st.value = el.value; if (st.onInput) st.onInput(); });
+      el.addEventListener('change', () => { if (st.onChange) st.onChange(); });
+      let last = null;
+      el.ui = (patch) => {
+        if (patch === undefined) return st;
+        Object.assign(st, patch || {});
+        const v = st.value === null || st.value === undefined ? '' : String(st.value);
+        if (el.value !== v) el.value = v;
+        const cls = ['xft-input', st.size ? 'xft-size-' + st.size : '', st.grow ? 'xft-grow' : ''].filter(Boolean).join(' ');
+        const title = st.title === null || st.title === undefined ? null : String(st.title);
+        const ph = st.placeholder === null || st.placeholder === undefined ? null : String(st.placeholder);
+        if (last && last.cls === cls && last.title === title && last.ph === ph && last.type === st.type) return;
+        last = { cls, title, ph, type: st.type };
+        el.className = cls;
+        if (el.type !== st.type) el.type = st.type;
+        if (ph === null) el.removeAttribute('placeholder'); else if (el.getAttribute('placeholder') !== ph) el.setAttribute('placeholder', ph);
+        if (title === null) el.removeAttribute('title'); else el.setAttribute('title', title);
+      };
+      el.ui(p);
+      return el;
+    }
+
+    // ---- uiTextArea: the multi-line input (AI composer) ----
+    // value, placeholder, rows, grow, onInput, onKeydown
+    function uiTextArea(props) {
+      const p = props || {};
+      const el = uiEl({ tag: 'textarea', className: 'xft-ai-input' });
+      const st = { value: '', placeholder: null, rows: null, grow: false, onInput: null, onKeydown: null };
+      el.addEventListener('input', () => { st.value = el.value; if (st.onInput) st.onInput(); });
+      el.addEventListener('keydown', (e) => { if (st.onKeydown) st.onKeydown(e); });
+      let last = null;
+      el.ui = (patch) => {
+        if (patch === undefined) return st;
+        Object.assign(st, patch || {});
+        const v = st.value === null || st.value === undefined ? '' : String(st.value);
+        if (el.value !== v) el.value = v;
+        const cls = ['xft-ai-input', st.grow ? 'xft-grow' : ''].filter(Boolean).join(' ');
+        const title = st.placeholder === null || st.placeholder === undefined ? null : String(st.placeholder);
+        const rows = st.rows === null || st.rows === undefined ? null : String(st.rows);
+        if (last && last.cls === cls && last.ph === title && last.rows === rows) return;
+        last = { cls, ph: title, rows };
+        el.className = cls;
+        if (rows === null) el.removeAttribute('rows'); else if (el.getAttribute('rows') !== rows) el.setAttribute('rows', rows);
+        if (title === null) el.removeAttribute('placeholder'); else if (el.getAttribute('placeholder') !== title) el.setAttribute('placeholder', title);
+      };
+      el.ui(p);
+      return el;
+    }
+
+    // ---- uiCheckbox: a bare checkbox. The ROOT is the input (a tile must ----
+    // not gain a wrapper); `label` is a title fallback, `className` carries
+    // the legacy class (xft-selbox, xft-set-check). One shared change
+    // listener: the per-element handler lives in a WeakMap, so a tile adds
+    // no closure. checked, label, title, tabIndex, value, onChange, className
+    const uiCheckboxHandlers = new WeakMap();
+    function uicbChange(e) { const f = uiCheckboxHandlers.get(e.currentTarget); if (f) f(); }
+    function uiCheckbox(props) {
+      const p = props || {};
+      const el = uiEl({ tag: 'input', attrs: { type: 'checkbox' } });
+      const st = { checked: false, label: null, title: null, tabIndex: null, value: null, onChange: null, className: 'xft-check' };
+      uiCheckboxHandlers.set(el, null);
+      el.addEventListener('change', uicbChange);
+      let last = null;
+      el.ui = (patch) => {
+        if (patch === undefined) return st;
+        Object.assign(st, patch || {});
+        if (el.checked !== !!st.checked) el.checked = !!st.checked;
+        if (el.value !== (st.value === null || st.value === undefined ? '' : String(st.value))) el.value = st.value === null || st.value === undefined ? '' : String(st.value);
+        uiCheckboxHandlers.set(el, st.onChange);
+        const title = st.title !== null && st.title !== undefined ? String(st.title) : (st.label === null || st.label === undefined ? null : String(st.label));
+        const ti = st.tabIndex === null || st.tabIndex === undefined ? null : String(st.tabIndex);
+        if (last && last.cls === st.className && last.title === title && last.ti === ti) return;
+        last = { cls: st.className, title, ti };
+        el.className = st.className;
+        if (title === null) el.removeAttribute('title'); else el.setAttribute('title', title);
+        if (ti === null) el.removeAttribute('tabindex'); else el.setAttribute('tabindex', ti);
+      };
+      el.ui(p);
+      return el;
+    }
+
+    // ---- uiField: a settings row = label text + control(s) [+ hint] ----
+    // label, control (node or array), hint. The label span stays; a control
+    // or hint patch swaps only that part
+    function uiField(props) {
+      const p = props || {};
+      const lab = uiText({ value: p.label });
+      const el = uiEl({ tag: 'label', className: 'xft-set-row', children: [lab] });
+      const st = { label: '', control: null, hint: null };
+      let ctrls = [], hintEl = null;
+      el.ui = (patch) => {
+        if (patch === undefined) return st;
+        const q = patch || {};
+        Object.assign(st, q);
+        if ('label' in q) lab.ui({ value: st.label });
+        if ('control' in q) {
+          for (const n of ctrls) n.remove();
+          ctrls = (Array.isArray(st.control) ? st.control : [st.control]).filter(Boolean);
+          const at = hintEl || null;
+          for (const n of ctrls) el.insertBefore(n, at);
+        }
+        // the hint span is created once and patched in place (null removes it)
+        if ('hint' in q) {
+          if (st.hint === null || st.hint === undefined) { if (hintEl) { hintEl.remove(); hintEl = null; } }
+          else if (!hintEl) { hintEl = uiText({ value: String(st.hint) }); el.appendChild(hintEl); }
+          else hintEl.ui({ value: String(st.hint) });
+        }
+      };
+      el.ui(p);
+      return el;
+    }
+
+    // ---- uiCollapsible: the Advanced <details> of the settings form ----
+    // label (the summary text), open, children (the body; a children patch
+    // replaces the body's content, the summary node never moves)
+    function uiCollapsible(props) {
+      const p = props || {};
+      const tn = document.createTextNode('');
+      const body = uiEl({ tag: 'div', className: 'xft-set-group', children: p.children });
+      const el = uiEl({ tag: 'details', className: 'xft-set-adv', children: [uiEl({ tag: 'summary', children: tn }), body] });
+      const st = { label: '', open: false, children: p.children === undefined ? [] : p.children };
+      el.ui = (patch) => {
+        if (patch === undefined) return st;
+        const q = patch || {};
+        const hadOpen = 'open' in q;
+        Object.assign(st, q);
+        if (tn.nodeValue !== st.label) tn.nodeValue = st.label === null || st.label === undefined ? '' : String(st.label);
+        if ('children' in q) { body.replaceChildren(); uiAppend(body, q.children); }
+        if (hadOpen && el.open !== !!st.open) el.open = !!st.open;
+      };
+      el.ui(p);
+      return el;
+    }
+
+    // ---- uiTabs: the main tab row and the sub-tab row ----
+    // items ([{ value, label, count }]), value, size, hidden, onChange,
+    // className (row), itemClassName + variant (the legacy classes of a tab
+    // button), children (trailing non-tab nodes: the count span, the right
+    // cluster). An items patch updates each tab IN PLACE through ui() (its
+    // label carries the live count, e.g. 'All 30'); a new value appends a
+    // tab before the trailing children, a gone value removes it
+    function uiTabs(props) {
+      const p = props || {};
+      const st = { items: [], value: null, size: null, hidden: false, onChange: null, className: 'xft-tabs', itemClassName: 'xft-btn xft-tab', variant: 'tab', children: [] };
+      const el = uiEl({ tag: 'div', className: st.className });
+      const btns = new Map();
+      let trailing = [];
+      const itemLabel = (it) => it.count === undefined || it.count === null ? it.label : it.label + ' ' + it.count;
+      const paintBtn = (b, it) => b.ui({ label: itemLabel(it), icon: it.icon || null, variant: st.variant, size: st.size, className: st.itemClassName, active: it.value === st.value });
+      el.ui = (patch) => {
+        if (patch === undefined) return st;
+        const q = patch || {};
+        Object.assign(st, q);
+        if ('items' in q) {
+          const keep = new Set(st.items.map((it) => it.value));
+          for (const [v, b] of btns) if (!keep.has(v)) { b.remove(); btns.delete(v); }
+          let prev = null;
+          for (const it of st.items) {
+            let b = btns.get(it.value);
+            if (!b) { b = uiButton({ onClick: () => { if (st.onChange) st.onChange(it.value); } }); btns.set(it.value, b); }
+            paintBtn(b, it);
+            // DOM order follows the items: a tab moves only when out of place
+            if (prev ? b.previousSibling !== prev : el.firstChild !== b) el.insertBefore(b, prev ? prev.nextSibling : el.firstChild);
+            prev = b;
+          }
+        } else if ('value' in q) {
+          for (const [v, b] of btns) b.ui({ active: v === st.value });
+        } else if ('size' in q || 'variant' in q || 'itemClassName' in q) {
+          for (const it of st.items) { const b = btns.get(it.value); if (b) b.ui({ size: st.size, variant: st.variant, className: st.itemClassName }); }
+        }
+        if ('children' in q) { for (const n of trailing) n.remove(); trailing = []; uiAppend(el, q.children); trailing = [...el.childNodes].filter((n) => ![...btns.values()].includes(n)); }
+        if (el.className !== st.className) el.className = st.className;
+        if (el.hidden !== !!st.hidden) el.hidden = !!st.hidden;
+      };
+      el.ui(p);
+      return el;
+    }
+
+    // ---- uiMenu: THE dropdown (no native <select> anywhere) ----
+    // mode ('select': one value, the chosen item marked; 'filter': checkbox
+    // list; 'action': buttons), label, prefix, value, options, items,
+    // emptyText, active, hidden, title, className, grow, minWidth, onChange,
+    // onSelect (minWidth: px floor for the wrapper, a layout-budget aid).
+    // The root is a wrapper (xft-menu + the legacy class: xft-ordsel,
+    // xft-gsel, xft-filter xft-selwrap) holding ONE uiButton (xft-menu-btn,
+    // trailing chevron) and, while open, a .xft-fpop popup. The button shows
+    // prefix + value in select mode ('Sort: Latest'), else `label`. ONE
+    // shared document click listener closes the open menu from outside.
+    // items: select options are [{ value, label }]; filter items are
+    // [{ value, label, checked }] (a function is called at open time, so the
+    // list reflects the current table); action items are [{ value, label }].
+    let uiMenuOpen = null;
+    let uiMenuDocListener = false;
+    function ui_menuOutside(e) { if (uiMenuOpen && !uiMenuOpen.wrap.contains(e.target)) uiMenuOpen.close(); }
+    function uiMenu(props) {
+      const p = props || {};
+      const st = { mode: 'select', label: '', prefix: '', value: null, options: [], items: [], emptyText: null, active: false, hidden: false, title: null, className: '', grow: false, minWidth: null, onChange: null, onSelect: null };
+      const wrap = uiEl({ tag: 'div', className: 'xft-menu' });
+      let pop = null;
+      const m = { wrap, close: () => { if (pop) { pop.remove(); pop = null; } if (uiMenuOpen === m) uiMenuOpen = null; } };
+      const btn = uiButton({ label: '', trailingIcon: 'chevron-down', className: 'xft-btn xft-menu-btn', onClick: () => { if (pop) { m.close(); return; } open(); } });
+      wrap.appendChild(btn);
+      const resolveItems = () => { const r = typeof st.items === 'function' ? st.items() : st.items; return Array.isArray(r) ? r : []; };
+      // a native select was as wide as its WIDEST option (plus its arrow
+      // box); a hidden sizer holding the widest label (xft-menu-alt, in the
+      // wrapper's grid cell under the button) keeps that footprint with the
+      // real font metrics, so the rows around it hold
+      const altTn = document.createTextNode('');
+      const alt = uiEl({ tag: 'span', className: 'xft-menu-alt', children: altTn });
+      wrap.appendChild(alt);
+      const fitWidth = () => {
+        let wide = '';
+        if (st.mode === 'select') for (const o of st.options) { const t = st.prefix + o.label; if (t.length > wide.length) wide = t; }
+        if (altTn.nodeValue !== wide) altTn.nodeValue = wide;
+      };
+      const paint = () => {
+        const opt = st.options.find((o) => o.value === st.value) || st.options[0] || null;
+        let active = !!st.active;
+        if (st.mode === 'filter') {
+          // the active look = a subset is allowed (the old rule: not every value checked)
+          const its = resolveItems();
+          active = !!st.value && !(its.length > 0 && its.every((it) => st.value.has(it.value)));
+        }
+        btn.ui({ label: st.mode === 'select' ? st.prefix + (opt ? opt.label : '') : st.label, active, title: st.title });
+        fitWidth();
+        const cls = ['xft-menu', st.grow ? 'xft-grow' : '', st.className].filter(Boolean).join(' ');
+        if (wrap.className !== cls) wrap.className = cls;
+        const mw = st.minWidth ? st.minWidth + 'px' : '';
+        if (wrap.style.minWidth !== mw) wrap.style.minWidth = mw;
+        if (wrap.hidden !== !!st.hidden) wrap.hidden = !!st.hidden;
+      };
+      const open = () => {
+        if (uiMenuOpen && uiMenuOpen !== m) uiMenuOpen.close();
+        if (!uiMenuDocListener) { document.addEventListener('click', ui_menuOutside); uiMenuDocListener = true; }
+        uiMenuOpen = m;
+        pop = uiEl({ tag: 'div', className: 'xft-fpop' });
+        if (st.mode === 'select') {
+          for (const o of st.options) {
+            pop.appendChild(uiButton({ label: o.label, icon: o.value === st.value ? 'check' : null, className: 'xft-btn xft-menu-item', onClick: () => { m.close(); st.value = o.value; paint(); if (st.onChange) st.onChange(o.value); } }));
+          }
+        } else if (st.mode === 'action') {
+          const head = uiEl({ tag: 'div', className: 'xft-fpop-head' });
+          for (const it of resolveItems()) head.appendChild(uiButton({ label: it.label, onClick: () => { m.close(); if (st.onSelect) st.onSelect(it.value); } }));
+          pop.appendChild(head);
+        } else {
+          const its = resolveItems();
+          // the boxes mirror the live selection (items carry `checked`); the
+          // button's active look follows it
+          const pre = its.filter((it) => it.checked !== undefined ? !!it.checked : !st.value || st.value.has(it.value));
+          st.value = its.length && pre.length === its.length ? null : new Set(pre.map((it) => it.value));
+          const head = uiEl({ tag: 'div', className: 'xft-fpop-head' });
+          const boxes = () => [...pop.querySelectorAll('input[type=checkbox]')];
+          const applyState = () => {
+            const checked = new Set(boxes().filter((b) => b.checked).map((b) => b.value));
+            st.value = checked.size === its.length ? null : checked;
+            paint();
+            if (st.onChange) st.onChange(st.value);
+          };
+          head.append(
+            uiButton({ label: 'All', onClick: () => { for (const b of boxes()) b.ui({ checked: true }); applyState(); } }),
+            uiButton({ label: 'None', onClick: () => { for (const b of boxes()) b.ui({ checked: false }); applyState(); } })
+          );
+          pop.appendChild(head);
+          if (!its.length) { const none = uiEl({ tag: 'div', className: 'xft-empty', children: st.emptyText }); pop.appendChild(none); }
+          for (const it of its) {
+            pop.appendChild(uiEl({ tag: 'label', children: [
+              uiCheckbox({ checked: it.checked !== undefined ? !!it.checked : !st.value || st.value.has(it.value), value: it.value, onChange: applyState }),
+              uiEl({ tag: 'span', attrs: { title: it.value }, children: it.label })
+            ] }));
+          }
+        }
+        wrap.appendChild(pop);
+        paint();
+      };
+      wrap.ui = (patch) => {
+        if (patch === undefined) return st;
+        Object.assign(st, patch || {});
+        if (pop) m.close(); // a changed list / value: the next click rebuilds the popup
+        paint();
+      };
+      wrap.ui(p);
+      return wrap;
+    }
+
+    // ---- uiEdgeTab: the tab at the screen edge that opens the panel ----
+    // icon, label, title, hidden, onClick (+ attrs at creation: id). Built
+    // on uiButton with NO xft-btn class (its chrome is #xft-edge-btn); the
+    // hidden prop toggles the legacy xft-edge-hidden class, not [hidden]
+    function uiEdgeTab(props) {
+      const p = props || {};
+      const st = { icon: p.icon || null, label: p.label === undefined ? '' : p.label, title: p.title === undefined ? null : p.title, hidden: !!p.hidden, onClick: p.onClick || null, attrs: p.attrs || null };
+      const b = uiButton({ label: st.label, icon: st.icon, iconOnly: true, title: st.title, className: '', attrs: st.attrs, onClick: st.onClick });
+      const inner = b.ui;
+      b.ui = (patch) => {
+        if (patch === undefined) return st;
+        Object.assign(st, patch || {});
+        inner({ label: st.label, icon: st.icon, title: st.title, onClick: st.onClick });
+        if (b.classList.contains('xft-edge-hidden') !== !!st.hidden) b.classList.toggle('xft-edge-hidden', !!st.hidden);
+      };
+      b.ui({});
+      return b;
+    }
+
     // test hook (the probes' only way to reach main()-scope functions):
     // the component constructors, for the contract checks in tests/ui-headless.mjs
-    window.__XFT_UI_FOR_TESTS = { uiEl, uiIcon, uiSpinner, uiText, uiBadge, uiButton, uiLayout };
+    window.__XFT_UI_FOR_TESTS = { uiEl, uiIcon, uiSpinner, uiText, uiBadge, uiButton, uiLayout, uiTextInput, uiTextArea, uiCheckbox, uiField, uiCollapsible, uiTabs, uiMenu, uiEdgeTab };
