@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.38.0
+// @version      0.39.0
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -1908,24 +1908,8 @@
         square: '<rect width="18" height="18" x="3" y="3" rx="2"/>',
         x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'
       };
-      // inline SVG outline icon sized by the button's font-size (1em box,
-      // .xft-i). The attributes are a fallback only: host stylesheets override
-      // presentation attributes (an `svg{fill:...}` rule fills every icon), so
-      // the `svg.xft-i` rule in rt-boot.js pins stroke/fill with !important.
-      function iconEl(name) {
-        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        svg.setAttribute('viewBox', '0 0 24 24');
-        svg.setAttribute('fill', 'none');
-        svg.setAttribute('stroke', 'currentColor');
-        svg.setAttribute('stroke-width', '2');
-        svg.setAttribute('stroke-linecap', 'round');
-        svg.setAttribute('stroke-linejoin', 'round');
-        svg.setAttribute('aria-hidden', 'true');
-        svg.setAttribute('focusable', 'false');
-        svg.classList.add('xft-i');
-        svg.innerHTML = LUCIDE[name];
-        return svg;
-      }
+      // The inline icon element itself is uiIcon() in src/ui/rt-ui.js (0.39.0);
+      // this file holds the path table and the CSS-mask builder only.
       // standalone SVG document for CSS `mask-image`: painted black, recoloured
       // by the masking element's background
       function lucideSvg(name) {
@@ -1977,12 +1961,26 @@
         return el;
       }
 
-      // ---- uiIcon: Lucide outline icon (wraps iconEl until it moves here) ----
+      // ---- uiIcon: Lucide outline icon ----
+      // inline SVG outline sized by the button's font-size (1em box, .xft-i).
       // `name` and `size` (px) both patch in place: the svg node is kept and
-      // only its paths / inline box change
+      // only its paths / inline box change. The attributes are a fallback only:
+      // host stylesheets override presentation attributes, so the `svg.xft-i`
+      // rule in rt-uicss.js pins stroke/fill with !important. The one
+      // createElementNS call of the script: an SVG element cannot come from uiEl
       function uiIcon(props) {
         const p = typeof props === 'string' ? { name: props } : (props || {});
-        const el = iconEl(p.name);
+        const el = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        el.setAttribute('viewBox', '0 0 24 24');
+        el.setAttribute('fill', 'none');
+        el.setAttribute('stroke', 'currentColor');
+        el.setAttribute('stroke-width', '2');
+        el.setAttribute('stroke-linecap', 'round');
+        el.setAttribute('stroke-linejoin', 'round');
+        el.setAttribute('aria-hidden', 'true');
+        el.setAttribute('focusable', 'false');
+        el.classList.add('xft-i');
+        el.innerHTML = LUCIDE[p.name] || '';
         const st = { name: p.name, size: p.size === undefined ? null : p.size };
         if (st.size !== null) { el.style.width = st.size + 'px'; el.style.height = st.size + 'px'; }
         el.ui = (patch) => {
@@ -2677,6 +2675,12 @@
           if ('children' in q) { el.replaceChildren(); uiAppend(el, q.children); }
           if ('className' in q) el.className = ((st.className || '') + ' xft-frame').trim();
           if ('fit' in q) el.classList.toggle('xft-vfit', !!st.fit);
+          // box: the frame's own pixel size (the viewer image slot is sized to the image's aspect)
+          if ('box' in q) {
+            const bx = q.box;
+            if (!bx) { el.style.removeProperty('width'); el.style.removeProperty('height'); }
+            else { el.style.width = bx.w + 'px'; el.style.height = bx.h + 'px'; }
+          }
           if ('state' in q || 'className' in q) paintState();
         };
         el.ui(p);
@@ -2972,6 +2976,9 @@
           Object.assign(st, q);
           if ('url' in q && (el.tagName === 'IMG' || el.tagName === 'VIDEO')) { if (st.url === null) el.removeAttribute('src'); else el.src = st.url; }
           if ('poster' in q && el.tagName === 'VIDEO') { if (!st.poster) el.removeAttribute('poster'); else el.setAttribute('poster', st.poster); }
+          // fill: the element fills its frame box completely (a small image is
+          // upscaled to the viewer slot instead of leaving a black border)
+          if ('fill' in q && el.tagName === 'IMG') { el.style.width = '100%'; el.style.height = '100%'; el.style.objectFit = 'contain'; }
         };
         return el;
       }
@@ -3399,7 +3406,6 @@
         '.xft-dlstats{display:flex;gap:12px;color:hsl(var(--xft-muted-fg));font-variant-numeric:tabular-nums;font-size:11px;white-space:nowrap;overflow:hidden}',
         '.xft-dl-ok{color:hsl(142 60% 45%)}',
         '.xft-dl-bad{color:hsl(var(--xft-destructive))}',
-        '.xft-dl-on{color:hsl(var(--xft-fg))}',
         // FIXED height (not max-height): rows appear/disappear every tick
         // during a run and failures trim to the last 4 at the end — a
         // content-sized box would pump the dashboard (and the grid below
@@ -3458,13 +3464,10 @@
         '.xft-linksbar input[type=search]::placeholder{color:hsl(var(--xft-muted-fg))}',
         '.xft-linksbar input[type=search]:focus-visible{outline:2px solid transparent;border-color:hsl(var(--xft-ring));box-shadow:0 0 0 2px hsl(var(--xft-ring)/.25)}',
         '.xft-filter{position:relative}',
-        '.xft-filter-on{background:hsl(var(--xft-primary));color:hsl(var(--xft-primary-fg));font-weight:600}',
-        '.xft-filter-on:hover{background:hsl(var(--xft-primary));color:hsl(var(--xft-primary-fg));opacity:.9}',
         // ---- body / grid ----
         '.xft-body{overflow-y:auto;flex:1;padding:8px 10px;scrollbar-width:thin;scrollbar-color:hsl(var(--xft-border)) transparent;overscroll-behavior:contain}',
         '.xft-body::-webkit-scrollbar{width:8px}',
         '.xft-body::-webkit-scrollbar-thumb{background:hsl(var(--xft-muted));border-radius:4px}',
-        '.xft-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}',
         // windowed grid: the spacer holds the EXACT total height; only
         // windowed entries are in the DOM, positioned by transform at their
         // computed offsets (layoutMetrics)
@@ -4391,17 +4394,13 @@
       }
 
       function buildClone(rec) {
-        const art = document.createElement('article');
-        art.className = 'message message--post xf-fetched';
+        const art = uiEl({ tag: 'article', className: 'message message--post xf-fetched' });
         // step 7: clones carry NO data-content / data-xf-init and no action bars,
         // so XF delegated handlers (quote/reply/react) never fire on them.
         art.setAttribute('data-post-id', rec.postId);
-        const head = document.createElement('div');
-        head.className = 'xft-clone-head';
         const pos = posOf(rec.postId);
-        head.textContent = '#' + (pos || rec.postId) + ' · ' + (rec.author || '?') + (rec.date ? ' · ' + rec.date : '');
-        const body = document.createElement('div');
-        body.className = 'bbWrapper';
+        const head = uiEl({ tag: 'div', className: 'xft-clone-head', children: '#' + (pos || rec.postId) + ' · ' + (rec.author || '?') + (rec.date ? ' · ' + rec.date : '') });
+        const body = uiEl({ tag: 'div', className: 'bbWrapper' });
         body.innerHTML = rec.bodyHtml || '';
         body.querySelectorAll('img').forEach((im) => im.setAttribute('loading', 'lazy'));
         body.querySelectorAll('[data-xf-init]').forEach((el) => el.removeAttribute('data-xf-init'));
@@ -4449,8 +4448,7 @@
           this.originals = Array.from(this.container.querySelectorAll(SEL.post));
           const last = this.originals[this.originals.length - 1];
           this.anchor = last ? last.nextSibling : null;
-          this.marker = document.createElement('div');
-          this.marker.className = 'xft-sort-marker';
+          this.marker = uiEl({ tag: 'div', className: 'xft-sort-marker' });
           this.container.insertBefore(this.marker, this.anchor);
           this.moreBtn = uiButton({ label: 'Show more', variant: 'host', className: 'button xft-show-more', onClick: () => this.renderChunk() });
           this.container.insertBefore(this.moreBtn, this.anchor);
@@ -6357,8 +6355,7 @@
         const fit = (ar) => {
           const hMax = Math.min(window.innerHeight * 0.8, window.innerHeight - 160); // = the stage height in CSS
           const h = Math.min(hMax, Math.min(window.innerWidth * 0.92, 1120) / ar);
-          slot.style.width = Math.round(Math.max(120, h * ar)) + 'px';
-          slot.style.height = Math.round(Math.max(120, h)) + 'px';
+          slot.ui({ box: { w: Math.round(Math.max(120, h * ar)), h: Math.round(Math.max(120, h)) } });
         };
         const ar = img.naturalWidth / img.naturalHeight;
         if (isFinite(ar) && ar > 0) fit(ar);
@@ -6367,9 +6364,7 @@
           const b = img.getBoundingClientRect();
           if (b.width > 20 && b.height > 20) {
             fit(b.width / b.height);
-            img.style.width = '100%';
-            img.style.height = '100%';
-            img.style.objectFit = 'contain';
+            img.ui({ fill: true });
           }
         });
       }

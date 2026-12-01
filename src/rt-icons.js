@@ -1,4 +1,4 @@
-// rt-icons: Lucide icon paths and builders (inline SVG element, CSS mask data URI).
+// rt-icons: Lucide icon path table and the CSS-mask builder (the inline icon element is uiIcon in rt-ui.js).
 // Order-preserving slice of main()'s body — shares main() scope; no imports.
     // Icon geometry: Lucide v0.525.0 (https://lucide.dev), ISC License.
     // Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as
@@ -33,24 +33,8 @@
       square: '<rect width="18" height="18" x="3" y="3" rx="2"/>',
       x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'
     };
-    // inline SVG outline icon sized by the button's font-size (1em box,
-    // .xft-i). The attributes are a fallback only: host stylesheets override
-    // presentation attributes (an `svg{fill:...}` rule fills every icon), so
-    // the `svg.xft-i` rule in rt-boot.js pins stroke/fill with !important.
-    function iconEl(name) {
-      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      svg.setAttribute('viewBox', '0 0 24 24');
-      svg.setAttribute('fill', 'none');
-      svg.setAttribute('stroke', 'currentColor');
-      svg.setAttribute('stroke-width', '2');
-      svg.setAttribute('stroke-linecap', 'round');
-      svg.setAttribute('stroke-linejoin', 'round');
-      svg.setAttribute('aria-hidden', 'true');
-      svg.setAttribute('focusable', 'false');
-      svg.classList.add('xft-i');
-      svg.innerHTML = LUCIDE[name];
-      return svg;
-    }
+    // The inline icon element itself is uiIcon() in src/ui/rt-ui.js (0.39.0);
+    // this file holds the path table and the CSS-mask builder only.
     // standalone SVG document for CSS `mask-image`: painted black, recoloured
     // by the masking element's background
     function lucideSvg(name) {

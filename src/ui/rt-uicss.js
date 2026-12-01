@@ -99,7 +99,6 @@
       '.xft-dlstats{display:flex;gap:12px;color:hsl(var(--xft-muted-fg));font-variant-numeric:tabular-nums;font-size:11px;white-space:nowrap;overflow:hidden}',
       '.xft-dl-ok{color:hsl(142 60% 45%)}',
       '.xft-dl-bad{color:hsl(var(--xft-destructive))}',
-      '.xft-dl-on{color:hsl(var(--xft-fg))}',
       // FIXED height (not max-height): rows appear/disappear every tick
       // during a run and failures trim to the last 4 at the end — a
       // content-sized box would pump the dashboard (and the grid below
@@ -158,13 +157,10 @@
       '.xft-linksbar input[type=search]::placeholder{color:hsl(var(--xft-muted-fg))}',
       '.xft-linksbar input[type=search]:focus-visible{outline:2px solid transparent;border-color:hsl(var(--xft-ring));box-shadow:0 0 0 2px hsl(var(--xft-ring)/.25)}',
       '.xft-filter{position:relative}',
-      '.xft-filter-on{background:hsl(var(--xft-primary));color:hsl(var(--xft-primary-fg));font-weight:600}',
-      '.xft-filter-on:hover{background:hsl(var(--xft-primary));color:hsl(var(--xft-primary-fg));opacity:.9}',
       // ---- body / grid ----
       '.xft-body{overflow-y:auto;flex:1;padding:8px 10px;scrollbar-width:thin;scrollbar-color:hsl(var(--xft-border)) transparent;overscroll-behavior:contain}',
       '.xft-body::-webkit-scrollbar{width:8px}',
       '.xft-body::-webkit-scrollbar-thumb{background:hsl(var(--xft-muted));border-radius:4px}',
-      '.xft-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}',
       // windowed grid: the spacer holds the EXACT total height; only
       // windowed entries are in the DOM, positioned by transform at their
       // computed offsets (layoutMetrics)

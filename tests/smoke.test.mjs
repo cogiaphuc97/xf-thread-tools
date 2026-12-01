@@ -26,7 +26,7 @@ test('bundle copy lock: no leaked ids, no lowercase settings labels', () => {
     assert.ok(!text.includes(bad), 'bundle still contains: ' + bad);
   }
   for (const good of ['Tóm tắt', 'Bài nổi bật', "'From an album'", "'No links match your search or filters.'", "'Gofile salt (website-token override)'",
-    "'Sort by Reactions'", 'Lucide', 'function iconEl']) {
+    "'Sort by Reactions'", 'Lucide', 'function uiIcon']) {
     assert.ok(text.includes(good), 'bundle lost: ' + good);
   }
 });
@@ -34,7 +34,7 @@ test('bundle copy lock: no leaked ids, no lowercase settings labels', () => {
 test('bundle is a userscript with current version header', () => {
   const text = readFileSync(bundlePath, 'utf8');
   assert.ok(text.startsWith('// ==UserScript=='), 'meta header first');
-  assert.match(text, /@version\s+0\.38\.0/);
+  assert.match(text, /@version\s+0\.39\.0/);
   // 0.28.2: gofile albums default-on — the shipped default must carry the host
   assert.match(text, /albumHosts:\s*\['gofile\.io'\]/);
   assert.match(text, /@grant\s+GM_xmlhttpRequest/);
@@ -138,8 +138,7 @@ test('every input, textarea, label, details, summary and button comes from src/u
 // their stage; a new site anywhere else fails here
 const CREATE_ALLOWED = {
   'rt-boot.js': 1,        // the one <style> injection
-  'rt-sorter.js': 4,      // stage 6 (page widgets): the clone article, its head, its body, the marker
-  'rt-download.js': 1,    // stage 6 (the save anchor)
+  'rt-download.js': 1,    // the <a> of a save (a download click target, not UI)
   'rt-thumbcache.js': 1   // the OffscreenCanvas fallback canvas (media, not UI)
 };
 test('element creation: document.createElement only in src/ui/rt-ui.js and the allowed sites, with exact counts (AC-23b, AC-30)', () => {
@@ -152,9 +151,11 @@ test('element creation: document.createElement only in src/ui/rt-ui.js and the a
     assert.equal(n, CREATE_ALLOWED[f] || 0, f + ' calls document.createElement ' + n + ' times (allowed: ' + (CREATE_ALLOWED[f] || 0) + ')');
   }
   for (const f of Object.keys(CREATE_ALLOWED)) assert.equal(seen[f], CREATE_ALLOWED[f], 'allow-list is stale for ' + f + ': found ' + (seen[f] || 0));
-  // the one named exception: the SVG namespace call in the icon builder
-  const icons = read('rt-icons.js');
-  assert.equal((icons.match(/createElementNS\(/g) || []).length, 1, 'rt-icons.js builds its svg with createElementNS');
+  // the one named exception: the SVG namespace call in the icon component
+  // (an SVG element cannot come from uiEl, which calls createElement)
+  const ns = {};
+  for (const [f, text] of listFragments()) { const n = (text.match(/createElementNS\(/g) || []).length; if (n) ns[f] = n; }
+  assert.deepEqual(ns, { 'ui/rt-ui.js': 1 }, 'createElementNS belongs to uiIcon in rt-ui.js only');
   // the builders the stories moved are gone from the fragments (rt-ui.js
   // only names the old one in a comment)
   for (const [f, text] of listFragments()) if (f !== 'ui/rt-ui.js') assert.ok(!/\bbuildMediaEl\b|\bfaviconFor\b|\bmdRenderInto\b|\bmdInlineInto\b/.test(text), f + ' still names a builder that moved into rt-ui.js');
@@ -256,3 +257,70 @@ test('download dashboard: every write is a ui() patch, setStat / setStatIcon are
     assert.ok(bundle.includes(s), 'bundle lost: ' + s);
   }
 });
+
+// 0.39.0: the end-state locks of the component system (spec AC-30..AC-36)
+// L2: no inline style write outside the component file, apart from the
+// virtualizer (R16: row pooling, row transforms and the spacer height stay
+// hand-written; a row is moved by one transform write that is compared first)
+const STYLE_ALLOWED = {
+  'rt-grid.js': 3 // the row transform, the two spacer heights
+};
+test('L2: inline style writes live in src/ui/rt-ui.js; the virtualizer is the only allow-listed site', () => {
+  const seen = {};
+  for (const [f, text] of listFragments()) {
+    if (f === 'ui/rt-ui.js') continue;
+    const w = (text.match(/\.style\.[a-zA-Z]+\s*=[^=]/g) || []).length;
+    if (w) seen[f] = w;
+    assert.equal(w, STYLE_ALLOWED[f] || 0, f + ' writes an inline style ' + w + ' time(s) (allowed: ' + (STYLE_ALLOWED[f] || 0) + ')');
+  }
+  for (const f of Object.keys(STYLE_ALLOWED)) assert.equal(seen[f], STYLE_ALLOWED[f], 'allow-list is stale for ' + f + ': found ' + (seen[f] || 0));
+});
+
+test('L3: the icon element builder is uiIcon; iconEl is gone; the CSS-mask builder has its two homes', () => {
+  const bundle = readFileSync(bundlePath, 'utf8');
+  assert.ok(!/\biconEl\b/.test(bundle), 'bundle still names iconEl');
+  for (const [f, text] of listFragments()) assert.ok(!/\biconEl\b/.test(text), f + ' still names iconEl');
+  for (const [f, text] of listFragments()) {
+    const n = (text.match(/\biconMask\(/g) || []).length;
+    assert.ok(n === 0 || f === 'rt-icons.js' || f === 'rt-boot.js', f + ' calls iconMask (it belongs to the icon table and the one variable line in injectStyles)');
+  }
+  assert.match(read('ui/rt-ui.js'), /function uiIcon\(/);
+});
+
+test('L4: every .xft- class selector lives in src/ui/rt-uicss.js; rt-boot.js injects tokens only', () => {
+  const boot = read('rt-boot.js');
+  const ruleLines = boot.split('\n').filter((l) => /^\s*'[^']*\{/.test(l));
+  for (const l of ruleLines) assert.ok(!/\.xft-[a-z]/.test(l), 'rt-boot.js holds a component rule: ' + l.slice(0, 80));
+  assert.match(read('ui/rt-uicss.js'), /function uiCss\(/);
+  // the three host-defence rules, word for word (0.29.3, 0.32.1, 0.33.1)
+  const css = read('ui/rt-uicss.js');
+  assert.ok(css.includes("'svg.xft-i,svg.xft-i *{fill:none!important;stroke:currentColor!important;stroke-width:2!important;"));
+  assert.ok(css.includes('{font-family:inherit !important}'));
+  assert.ok(/\[class\^="xft-"\]\[hidden\]/.test(css));
+});
+
+// L5 (R6): every component has at least two call sites, or is on this
+// allow-list with the reason it exists as a component anyway
+const SINGLE_USE_OK = {
+  uiSpinner: 'the header fetch indicator: one instance, patched hidden / shown',
+  uiProgressRow: 'one per download job; the row cache holds the node',
+  uiNote: 'one bar under the panel, three tones',
+  uiCollapsible: 'the Advanced group of the settings form',
+  uiEdgeTab: 'one tab at the screen edge',
+  uiLinkRow: 'one per link of the Links tab',
+  uiTable: 'the replies widget in the thread page',
+  uiComposer: 'the AI input bar',
+  uiTextArea: 'built into uiComposer; no other textarea exists',
+  uiCaret: 'built into uiMessage: the end of a streaming reply'
+};
+test('L5: every component is used at least twice, or is on the single-use allow-list (R6)', () => {
+  const all = listFragments().map(([f, t]) => t).join('\n');
+  const names = [...read('ui/rt-ui.js').matchAll(/^\s{4}function (ui[A-Z]\w*)\(/gm)].map((m) => m[1]);
+  assert.ok(names.length >= 20, 'component count ' + names.length);
+  for (const n of names) {
+    const calls = (all.match(new RegExp('(?<![\\w.])' + n + '\\(', 'g')) || []).length - 1; // minus the definition
+    if (calls < 2) assert.ok(SINGLE_USE_OK[n], n + ' has ' + calls + ' call site(s) and is not allow-listed');
+  }
+  for (const n of Object.keys(SINGLE_USE_OK)) assert.ok(names.includes(n), 'allow-list names a missing component: ' + n);
+});
+

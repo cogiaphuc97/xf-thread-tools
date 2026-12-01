@@ -21,17 +21,13 @@
     }
 
     function buildClone(rec) {
-      const art = document.createElement('article');
-      art.className = 'message message--post xf-fetched';
+      const art = uiEl({ tag: 'article', className: 'message message--post xf-fetched' });
       // step 7: clones carry NO data-content / data-xf-init and no action bars,
       // so XF delegated handlers (quote/reply/react) never fire on them.
       art.setAttribute('data-post-id', rec.postId);
-      const head = document.createElement('div');
-      head.className = 'xft-clone-head';
       const pos = posOf(rec.postId);
-      head.textContent = '#' + (pos || rec.postId) + ' · ' + (rec.author || '?') + (rec.date ? ' · ' + rec.date : '');
-      const body = document.createElement('div');
-      body.className = 'bbWrapper';
+      const head = uiEl({ tag: 'div', className: 'xft-clone-head', children: '#' + (pos || rec.postId) + ' · ' + (rec.author || '?') + (rec.date ? ' · ' + rec.date : '') });
+      const body = uiEl({ tag: 'div', className: 'bbWrapper' });
       body.innerHTML = rec.bodyHtml || '';
       body.querySelectorAll('img').forEach((im) => im.setAttribute('loading', 'lazy'));
       body.querySelectorAll('[data-xf-init]').forEach((el) => el.removeAttribute('data-xf-init'));
@@ -79,8 +75,7 @@
         this.originals = Array.from(this.container.querySelectorAll(SEL.post));
         const last = this.originals[this.originals.length - 1];
         this.anchor = last ? last.nextSibling : null;
-        this.marker = document.createElement('div');
-        this.marker.className = 'xft-sort-marker';
+        this.marker = uiEl({ tag: 'div', className: 'xft-sort-marker' });
         this.container.insertBefore(this.marker, this.anchor);
         this.moreBtn = uiButton({ label: 'Show more', variant: 'host', className: 'button xft-show-more', onClick: () => this.renderChunk() });
         this.container.insertBefore(this.moreBtn, this.anchor);

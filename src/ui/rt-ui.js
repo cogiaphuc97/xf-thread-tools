@@ -43,12 +43,26 @@
       return el;
     }
 
-    // ---- uiIcon: Lucide outline icon (wraps iconEl until it moves here) ----
+    // ---- uiIcon: Lucide outline icon ----
+    // inline SVG outline sized by the button's font-size (1em box, .xft-i).
     // `name` and `size` (px) both patch in place: the svg node is kept and
-    // only its paths / inline box change
+    // only its paths / inline box change. The attributes are a fallback only:
+    // host stylesheets override presentation attributes, so the `svg.xft-i`
+    // rule in rt-uicss.js pins stroke/fill with !important. The one
+    // createElementNS call of the script: an SVG element cannot come from uiEl
     function uiIcon(props) {
       const p = typeof props === 'string' ? { name: props } : (props || {});
-      const el = iconEl(p.name);
+      const el = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      el.setAttribute('viewBox', '0 0 24 24');
+      el.setAttribute('fill', 'none');
+      el.setAttribute('stroke', 'currentColor');
+      el.setAttribute('stroke-width', '2');
+      el.setAttribute('stroke-linecap', 'round');
+      el.setAttribute('stroke-linejoin', 'round');
+      el.setAttribute('aria-hidden', 'true');
+      el.setAttribute('focusable', 'false');
+      el.classList.add('xft-i');
+      el.innerHTML = LUCIDE[p.name] || '';
       const st = { name: p.name, size: p.size === undefined ? null : p.size };
       if (st.size !== null) { el.style.width = st.size + 'px'; el.style.height = st.size + 'px'; }
       el.ui = (patch) => {
@@ -743,6 +757,12 @@
         if ('children' in q) { el.replaceChildren(); uiAppend(el, q.children); }
         if ('className' in q) el.className = ((st.className || '') + ' xft-frame').trim();
         if ('fit' in q) el.classList.toggle('xft-vfit', !!st.fit);
+        // box: the frame's own pixel size (the viewer image slot is sized to the image's aspect)
+        if ('box' in q) {
+          const bx = q.box;
+          if (!bx) { el.style.removeProperty('width'); el.style.removeProperty('height'); }
+          else { el.style.width = bx.w + 'px'; el.style.height = bx.h + 'px'; }
+        }
         if ('state' in q || 'className' in q) paintState();
       };
       el.ui(p);
@@ -1038,6 +1058,9 @@
         Object.assign(st, q);
         if ('url' in q && (el.tagName === 'IMG' || el.tagName === 'VIDEO')) { if (st.url === null) el.removeAttribute('src'); else el.src = st.url; }
         if ('poster' in q && el.tagName === 'VIDEO') { if (!st.poster) el.removeAttribute('poster'); else el.setAttribute('poster', st.poster); }
+        // fill: the element fills its frame box completely (a small image is
+        // upscaled to the viewer slot instead of leaving a black border)
+        if ('fill' in q && el.tagName === 'IMG') { el.style.width = '100%'; el.style.height = '100%'; el.style.objectFit = 'contain'; }
       };
       return el;
     }

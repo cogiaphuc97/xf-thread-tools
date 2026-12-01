@@ -133,8 +133,7 @@
       const fit = (ar) => {
         const hMax = Math.min(window.innerHeight * 0.8, window.innerHeight - 160); // = the stage height in CSS
         const h = Math.min(hMax, Math.min(window.innerWidth * 0.92, 1120) / ar);
-        slot.style.width = Math.round(Math.max(120, h * ar)) + 'px';
-        slot.style.height = Math.round(Math.max(120, h)) + 'px';
+        slot.ui({ box: { w: Math.round(Math.max(120, h * ar)), h: Math.round(Math.max(120, h)) } });
       };
       const ar = img.naturalWidth / img.naturalHeight;
       if (isFinite(ar) && ar > 0) fit(ar);
@@ -143,9 +142,7 @@
         const b = img.getBoundingClientRect();
         if (b.width > 20 && b.height > 20) {
           fit(b.width / b.height);
-          img.style.width = '100%';
-          img.style.height = '100%';
-          img.style.objectFit = 'contain';
+          img.ui({ fill: true });
         }
       });
     }
