@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.37.0
+// @version      0.38.0
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -3132,9 +3132,174 @@
         if (last < s.length) el.appendChild(document.createTextNode(s.slice(last)));
       }
 
+      // ---- uiSurface: a panel, the viewer, the settings drawer (0.38.0) ----
+      // kind (panel | viewer | settings — fixed at creation: panel writes
+      // #xft-panel.xft-panel, viewer #xft-viewer, settings .xft-settings),
+      // open (true = show; false = the close animation then hide / remove;
+      // 'instant' = hide / remove at once, the navigation swap and the Save),
+      // onClose (called when a close finished), children (a replacement
+      // patch). The component owns the animation classes: xft-open on the
+      // panel (a slide, no removal), xft-vwin / xft-vclose on the viewer and
+      // the settings drawer, and the timed removal on close (160ms). A close
+      // that is interrupted by an open cancels the timer.
+      const UI_SURFACE = { panel: { id: 'xft-panel', className: 'xft-panel' }, viewer: { id: 'xft-viewer', className: '' }, settings: { id: null, className: 'xft-settings' } };
+      function uiSurface(props) {
+        const p = props || {};
+        const k = UI_SURFACE[p.kind] ? p.kind : 'panel';
+        const st = { kind: k, open: false, onClose: null, children: p.children === undefined ? [] : p.children };
+        const el = uiEl({ tag: 'div', className: k === 'settings' ? 'xft-settings' : (k === 'viewer' ? '' : 'xft-panel'), attrs: UI_SURFACE[k].id ? { id: UI_SURFACE[k].id } : {}, children: p.children });
+        let timer = null;
+        const clearTimer = () => { if (timer) { clearTimeout(timer); timer = null; } };
+        const closeNow = () => { if (k === 'viewer') el.remove(); else el.hidden = true; if (st.onClose) st.onClose(); };
+        el.ui = (patch) => {
+          if (patch === undefined) return st;
+          const q = patch || {};
+          const was = st.open; // the state before this patch (a close only acts on an open surface)
+          Object.assign(st, q);
+          if ('children' in q) { el.replaceChildren(); uiAppend(el, q.children); }
+          if ('open' in q) {
+            if (k === 'panel') el.classList.toggle('xft-open', q.open === true);
+            else if (q.open === false && was === false) { /* never opened: nothing to close */ }
+            else {
+              clearTimer(); // a close interrupted by an open (or Save) cancels the timer
+              if (q.open === true) {
+                el.classList.remove('xft-vclose');
+                el.hidden = false;
+                requestAnimationFrame(() => { if (st.open === true) el.classList.add('xft-vwin'); });
+              } else if (q.open === 'instant') { el.classList.remove('xft-vwin'); closeNow(); }
+              else {
+                el.classList.remove('xft-vwin');
+                el.classList.add('xft-vclose');
+                timer = setTimeout(() => { timer = null; el.classList.remove('xft-vclose'); closeNow(); }, 160);
+              }
+            }
+          }
+        };
+        el.ui(p);
+        // the drawer starts closed (hidden); the panel and the viewer never
+        // carry [hidden]
+        if (k === 'settings') el.hidden = true;
+        return el;
+      }
+
+      // ---- uiMessage: one AI chat bubble (0.38.0) ----
+      // role (user | assistant | note | error | pending: the legacy class
+      // pair on one node), children (a string is ONE text node written in
+      // place — a user line, a note, an error; nodes / arrays replace the
+      // content — an assistant reply is uiRichText output). A pending bubble
+      // with node content ends in a uiCaret (created once, kept across
+      // patches); the bare '…' placeholder has none.
+      const UI_MESSAGE_ROLE = { user: 'xft-ai-user', assistant: 'xft-ai-asst', note: 'xft-ai-note', error: 'xft-ai-err', pending: 'xft-ai-asst xft-ai-pend' };
+      function uiMessage(props) {
+        const p = props || {};
+        const el = uiEl({ tag: 'div', className: 'xft-ai-m', children: p.children });
+        const st = { role: p.role || 'user', children: p.children === undefined ? [] : p.children };
+        let tn = null, caret = null;
+        el.ui = (patch) => {
+          if (patch === undefined) return st;
+          const q = patch || {};
+          Object.assign(st, q);
+          if ('children' in q) {
+            if (caret) { caret.remove(); caret = null; }
+            if (typeof q.children === 'string') {
+              if (!tn) { el.replaceChildren(); tn = document.createTextNode(''); el.appendChild(tn); }
+              if (tn.nodeValue !== q.children) tn.nodeValue = q.children;
+            } else { tn = null; el.replaceChildren(); uiAppend(el, q.children); }
+          }
+          const cls = 'xft-ai-m ' + (UI_MESSAGE_ROLE[st.role] || UI_MESSAGE_ROLE.user);
+          if (el.className !== cls) el.className = cls;
+          // the caret: a pending bubble with node content ends in one, the
+          // '…' placeholder and every other role do not
+          const wantCaret = st.role === 'pending' && tn === null && el.childNodes.length > 0;
+          if (wantCaret && !caret) { caret = uiCaret(); el.appendChild(caret); }
+          else if (!wantCaret && caret) { caret.remove(); caret = null; }
+        };
+        el.ui(p);
+        return el;
+      }
+
+      // ---- uiCaret: the streaming caret at the end of a pending bubble ----
+      function uiCaret() {
+        const el = uiEl({ tag: 'span', className: 'xft-ai-caret' });
+        const st = {};
+        el.ui = (patch) => st; // no props: ui() is a read
+        return el;
+      }
+
+      // ---- uiRichText: the markdown renderer (0.38.0; was mdRenderInto in ----
+      // rt-aitab.js). uiRichText(target, blocks) clears `target` and writes
+      // the blocks (pure mdParse tokens) into it through uiEl — elements and
+      // text nodes only, never innerHTML. Without a target it returns a fresh
+      // DocumentFragment holding the nodes (a uiMessage children value). The
+      // tag set is fixed: hr, pre, code, h2-h4, blockquote, ul, ol, li, p,
+      // strong, em, a, br
+      function mdInlineInto(el, segs) {
+        for (const s of segs) {
+          if (s.c === 'code') el.appendChild(uiEl({ tag: 'code', className: 'xft-ai-icode', children: s.s }));
+          else if (s.c === 'strong') el.appendChild(uiEl({ tag: 'strong', children: s.s }));
+          else if (s.c === 'em') el.appendChild(uiEl({ tag: 'em', children: s.s }));
+          else if (s.c === 'link') el.appendChild(uiEl({ tag: 'a', attrs: { href: s.href, target: '_blank', rel: 'noopener noreferrer' }, children: s.s })); // http(s) only, enforced at token level
+          else {
+            const parts = String(s.s).split('\n'); // soft newlines -> <br>
+            for (let k2 = 0; k2 < parts.length; k2++) {
+              if (k2) el.appendChild(uiEl({ tag: 'br' }));
+              if (parts[k2]) el.appendChild(document.createTextNode(parts[k2]));
+            }
+          }
+        }
+      }
+      function mdRenderInto(el, blocks) {
+        for (const b of blocks) {
+          if (b.t === 'hr') { el.appendChild(uiEl({ tag: 'hr' })); continue; }
+          if (b.t === 'code') { el.appendChild(uiEl({ tag: 'pre', className: 'xft-ai-code', children: uiEl({ tag: 'code', children: b.text }) })); continue; }
+          let wrap;
+          if (b.t === 'h') wrap = uiEl({ tag: 'h' + Math.min(4, Math.max(2, b.level)) });
+          else if (b.t === 'quote') wrap = uiEl({ tag: 'blockquote' });
+          else if (b.t === 'ul' || b.t === 'ol') {
+            wrap = uiEl({ tag: b.t });
+            for (const item of b.items) { const li = uiEl({ tag: 'li' }); mdInlineInto(li, item); wrap.appendChild(li); }
+            el.appendChild(wrap);
+            continue;
+          } else wrap = uiEl({ tag: 'p' });
+          mdInlineInto(wrap, b.segs);
+          el.appendChild(wrap);
+        }
+      }
+      function uiRichText(target, blocks) {
+        const into = target === undefined || target === null ? document.createDocumentFragment() : target;
+        if (into.replaceChildren) into.replaceChildren();
+        mdRenderInto(into, blocks || []);
+        return into;
+      }
+
+      // ---- uiComposer: the AI input bar (0.38.0) ----
+      // placeholder, value (the draft; typing updates it — call sites read
+      // .value on the bar's textarea, never write it), sendLabel, sendIcon,
+      // sendTitle (the send button), disabled (true = a request is in flight:
+      // the button is the Stop control and a click runs onStop; Enter still
+      // runs onSend — the call site decides what a pending Enter means), onSend
+      // (Enter without Shift, or the button), onStop. Structure: textarea +
+      // one icon-only uiButton (xft-ai-send), never rebuilt
+      function uiComposer(props) {
+        const p = props || {};
+        const st = { placeholder: null, value: '', sendLabel: '', sendIcon: null, sendTitle: null, disabled: false, onSend: null, onStop: null };
+        const ta = uiTextArea({ rows: 2, placeholder: p.placeholder, value: p.value, onInput: () => { st.value = ta.value; }, onKeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); st.value = ta.value; if (st.onSend) st.onSend(); } } });
+        const btn = uiButton({ iconOnly: true, className: 'xft-btn xft-ai-send', onClick: () => { if (st.disabled) { if (st.onStop) st.onStop(); } else if (st.onSend) st.onSend(); } });
+        const el = uiEl({ tag: 'div', className: 'xft-ai-bar', children: [ta, btn] });
+        el.ui = (patch) => {
+          if (patch === undefined) return st;
+          const q = patch || {};
+          Object.assign(st, q);
+          if ('placeholder' in q || 'value' in q) ta.ui({ placeholder: st.placeholder, value: st.value });
+          if ('sendLabel' in q || 'sendIcon' in q || 'sendTitle' in q) btn.ui({ label: st.sendLabel, icon: st.sendIcon, title: st.sendTitle });
+        };
+        el.ui(p);
+        return el;
+      }
+
       // test hook (the probes' only way to reach main()-scope functions):
       // the component constructors, for the contract checks in tests/ui-headless.mjs
-      window.__XFT_UI_FOR_TESTS = { uiEl, uiIcon, uiSpinner, uiText, uiBadge, uiButton, uiLayout, uiProgress, uiProgressRow, uiNote, uiEmpty, uiTextInput, uiTextArea, uiCheckbox, uiField, uiCollapsible, uiTabs, uiMenu, uiEdgeTab, uiIconBox, uiGroupHeader, uiLinkRow, uiMedia, uiMediaFrame, uiTable };
+      window.__XFT_UI_FOR_TESTS = { uiEl, uiIcon, uiSpinner, uiText, uiBadge, uiButton, uiLayout, uiProgress, uiProgressRow, uiNote, uiEmpty, uiTextInput, uiTextArea, uiCheckbox, uiField, uiCollapsible, uiTabs, uiMenu, uiEdgeTab, uiIconBox, uiGroupHeader, uiLinkRow, uiMedia, uiMediaFrame, uiTable, uiSurface, uiMessage, uiRichText, uiCaret, uiComposer };
       // Design system: shadcn/ui's token set (zinc palette, HSL custom
       // properties, --radius scale) ported to plain CSS. Everything is
       // scoped with the --xft-* prefix so the host page is untouched;
@@ -3509,7 +3674,6 @@
         '.xft-btn.xft-v-destructive:hover{background:hsl(var(--xft-destructive)/.85);color:hsl(var(--xft-primary-fg))}',
         '.xft-btn.xft-v-inverse{background:hsl(var(--xft-fg));color:hsl(var(--xft-bg))}',
         '.xft-btn.xft-v-inverse:hover{background:hsl(var(--xft-fg)/.85);color:hsl(var(--xft-bg))}',
-        '.xft-btn.xft-v-chip{height:22px;padding:0 10px;border-radius:9999px;font-size:11px}',
         '.xft-btn.xft-size-xs{height:20px}.xft-btn.xft-size-sm{height:22px}.xft-btn.xft-size-md{height:26px}.xft-btn.xft-size-lg{height:32px}.xft-btn.xft-size-xl{height:48px}',
         '.xft-btn.xft-size-xs.xft-btn-icon{width:20px}.xft-btn.xft-size-sm.xft-btn-icon{width:22px}.xft-btn.xft-size-md.xft-btn-icon{width:26px}.xft-btn.xft-size-lg.xft-btn-icon{width:32px}.xft-btn.xft-size-xl.xft-btn-icon{width:48px}',
         // ---- uiTextInput / uiTextArea (0.35.0): the legacy rules above key on
@@ -4354,6 +4518,7 @@
       // ---------- step 8: media panel ----------
       let panel = null;
       let progressEl = null;
+      let progressSpinEl = null, progressTextEl = null; // the fetch indicator inside progressEl (a uiSpinner + a uiText, 0.38.0)
       let panelBodyEl = null;
       let panelJumpsHidden = false; // AI tab: both jump buttons hide (its chat keeps its own scroll)
       let panelJumpTopHide = true, panelJumpBottomHide = false; // 400px rule, as last computed on scroll
@@ -7295,9 +7460,10 @@
         const t = hub.progress.total ? (hub.progress.done + '/' + hub.progress.total) : '';
         const busy = !!hub.fetchRunning;
         if (progressEl) {
-          // the bare '3/3' pair said nothing about WHAT was counted
-          if (busy) progressEl.innerHTML = '<span class="xft-spinner" aria-hidden="true"></span>' + (t ? 'Page ' + t + '…' : '');
-          else progressEl.textContent = t ? 'Pages ' + t : '–';
+          // the bare '3/3' pair said nothing about WHAT was counted. The
+          // spinner inside the progress span and its text are patched (0.38.0)
+          progressSpinEl.ui({ hidden: !busy });
+          progressTextEl.ui({ value: busy ? (t ? 'Page ' + t + '…' : '') : (t ? 'Pages ' + t : '–') });
         }
         // while a fetch is in flight Refresh locks (no re-Refresh mid-run).
         // Stop ONLY works mid-fetch — abortRef halts the page walk into a
@@ -7336,7 +7502,7 @@
         if (panelOrdSel) panelOrdSel.ui({ hidden: t === 'ai' }); // sorting orders nothing on the AI tab
         panelJumpsHidden = t === 'ai'; // AI chat keeps its own scroll
         paintJumpBtns();
-        if (linksBarEl) linksBarEl.hidden = t !== 'links';
+        if (linksBarEl) linksBarEl.ui({ attrs: { hidden: t !== 'links' } });
         renderPanelBody();
       }
 
@@ -7381,9 +7547,9 @@
         };
         if (subtabsEl) subtabsEl.ui({ items: ['all', 'image', 'video', 'album'].map((k) => ({ value: k, label: labels[k] })) });
         if (panelCountEl && exact !== null) {
-          panelCountEl.textContent = panelSubTab === 'album'
+          panelCountEl.ui({ value: panelSubTab === 'album'
             ? c.album + ' items in ' + (c.albums || 0) + ((c.albums || 0) === 1 ? ' album' : ' albums')
-            : exact + ' items';
+            : exact + ' items' });
         }
         // Download affordance re-evaluates with the counts (0.21): an empty
         // active list means nothing to zip. Mid-run the button IS the stop
@@ -7401,10 +7567,9 @@
           viewerKeyHandler = null;
         }
         if (!v) return;
-        if (!instant) {
-          v.classList.add('xft-vclose');
-          setTimeout(() => v.remove(), 160);
-        } else v.remove();
+        // the viewer is a uiSurface (0.38.0): a close runs the 160ms xft-vclose
+        // animation and removes it; a navigation swap is instant
+        v.ui({ open: instant ? 'instant' : false });
       }
 
       function openViewerAt(i) {
@@ -7413,8 +7578,7 @@
         viewerIndex = i;
         const it = viewerItems[i];
         closeViewer(true); // navigation swaps instantly — no close animation
-        const v = uiEl({ tag: 'div', attrs: { id: 'xft-viewer' } });
-        if (!nav) v.classList.add('xft-vwin'); // animate only a fresh open
+        const v = uiSurface({ kind: 'viewer' }); // opened below: xft-vwin only on a fresh open
         const media = uiMedia({ kind: it.kind, url: it.url, thumb: false, pageUrl: it.page || '', poster: it.poster || '' });
         // every viewer media sits in a FIXED-HEIGHT stage so paging next/prev
         // never shifts the bar/filmstrip; the slot inside is sized to the
@@ -7448,7 +7612,7 @@
         fit.setAttribute('aria-pressed', 'false'); // 1:1 has no meaning for an embed player
         const close = uiButton({ label: 'Close', icon: 'x', iconOnly: true, onClick: closeViewer });
         bar.append(info, prev, next, go, dlOne, openOrig, fit, close);
-        v.append(bar, stage || mediaBox);
+        const kids = [bar, stage || mediaBox];
         if (viewerItems.length > 1) {
           const strip = uiEl({ tag: 'div', className: 'xft-viewer-strip' });
           const from = Math.max(0, viewerIndex - 15);
@@ -7465,7 +7629,7 @@
             th.addEventListener('click', () => openViewerAt(idx));
             strip.appendChild(th);
           }
-          v.appendChild(strip);
+          kids.push(strip);
           requestAnimationFrame(() => {
             const act = strip.querySelector('.xft-vthumb-active');
             if (act) act.scrollIntoView({ inline: 'center', block: 'nearest' });
@@ -7477,6 +7641,7 @@
         // controls (click = play/pause, not close).
         v.addEventListener('click', (e) => { if (e.target === v || e.target === stage) closeViewer(); });
         if (it.kind === 'image') media.addEventListener('click', () => closeViewer());
+        v.ui({ children: kids, open: !nav }); // animate only a fresh open
         document.body.appendChild(v);
         // cached-complete images never fire load — size their slot now
         if (it.kind === 'image' && media.complete && media.naturalWidth) {
@@ -7758,9 +7923,9 @@
           }
         }
         if (panelTab !== 'media') { // media count text is written by updateSubTabCounts (album wording)
-          panelCountEl.textContent = panelTab === 'links' && filtered.length !== items.length
+          panelCountEl.ui({ value: panelTab === 'links' && filtered.length !== items.length
             ? filtered.length + '/' + items.length + ' items'
-            : items.length + ' items';
+            : items.length + ' items' });
         }
         // build the new body OFF to the side — the old content must stay
         // mounted while building: wiping first (`textContent=''`) collapses the
@@ -7867,7 +8032,9 @@
         noteEl.ui({ hidden: !notes.length, children: notes.join(' ') });
       }
       function buildSettingsView() {
-        const wrap = uiEl({ tag: 'div', className: 'xft-settings' });
+        // the drawer is a uiSurface (0.38.0): xft-vwin / xft-vclose and the
+        // 160ms close timer live in the component; Save hides it at once
+        const wrap = uiSurface({ kind: 'settings' });
         // one row = a uiField (label span + control). `parent` lets the two
         // groups share it; the field is returned so Save / Reset can reach
         // its control (reads .value / .checked, writes through ui())
@@ -7915,7 +8082,7 @@
           settings.gofileSalt = inGfileSalt.value.trim().slice(0, 64);
           applyAnimOverride();
           saveSettings();
-          wrap.hidden = true;
+          wrap.ui({ open: 'instant' });
           setTab(panelTab);
         } });
         // Reset only fills the form with the defaults — nothing is stored
@@ -7931,8 +8098,7 @@
           inGfileSalt.ui({ value: DEFAULT_SETTINGS.gofileSalt });
         } });
         const foot = uiEl({ tag: 'div', className: 'xft-set-foot', children: [save, reset] });
-        wrap.append(general, advanced, foot);
-        wrap.hidden = true;
+        wrap.ui({ children: [general, advanced, foot] });
         return wrap;
       }
       // ---------- AI chat tab (v0.10.0) ----------
@@ -7944,6 +8110,10 @@
       let aiLogEl = null;
       let aiCtxEl = null;
       let aiInputEl = null;
+      let aiComposerEl = null;
+      let aiClearBtn = null;
+      let aiLogEls = [];   // one uiMessage per aiChat.msgs entry — the SAME node across a reply (0.38.0)
+      let aiPendEl = null; // the pending bubble, patched in place on every throttled stream paint
       let aiSeq = 0; // bump = rebuild the AI view (fetch ticks must not wipe drafts)
       const aiChat = { msgs: [], pending: false, abort: null, models: [], modelsLoading: false, cfgOpen: false, streamText: '', ctxLens: {} };
 
@@ -8053,8 +8223,7 @@
         aiChat.msgs.push({ role: 'user', content: question });
         aiChat.pending = true;
         aiChat.streamText = '';
-        aiSeq++;
-        renderAiTab(true);
+        aiPaintChat(); // the log + the composer patch in place: the user bubble keeps its node
         dispatchAi(question, null);
       }
       // follow = { kw, posts } for the SEARCH re-ask; null for a fresh question.
@@ -8094,7 +8263,7 @@
           if (!acc) return;
           aiChat.streamText = acc;
           const now = Date.now();
-          if (now - lastPaint >= 150) { lastPaint = now; aiSeq++; renderAiTab(true); } // throttled live bubble
+          if (now - lastPaint >= 150) { lastPaint = now; aiPaintChat(); } // throttled live bubble: only the pending bubble's content changes
         };
         aiChat.abort = aiRequest('POST', native ? aiNativeChatUrl(ep.base) : ep.chat, body, (res) => {
           aiChat.pending = false;
@@ -8125,22 +8294,20 @@
               ? '⟳ searching the full thread for "' + kw + '" — ' + found.length + ' posts found, asking again…'
               : '⟳ searched the full thread for "' + kw + '" — no cached posts match; the answer may be on uncrawled pages' });
             aiChat.streamText = '';
-            aiSeq++;
             if (found.length) {
               aiChat.pending = true; // one user action, two requests — the pend bubble stays
-              renderAiTab(true);
+              aiPaintChat();
               dispatchAi(question, { kw: kw, posts: found });
               return;
             }
-            renderAiTab(true);
+            aiPaintChat();
             return;
           }
           if (fin) aiChat.msgs.push({ role: 'assistant', content: fin.text });
           else if (acc && res && res.error === 'stopped') aiChat.msgs.push({ role: 'assistant', content: acc }); // keep the partial on Stop
           else aiChat.msgs.push({ role: 'error', content: 'AI: ' + ((res && res.error) || 'failed') });
           aiChat.streamText = '';
-          aiSeq++;
-          renderAiTab(true);
+          aiPaintChat();
         }, onChunk);
       }
       function aiTestConn(base) {
@@ -8168,77 +8335,52 @@
           renderAiTab(true);
         });
       }
-      // assistant markdown -> DOM: tokens built by the pure mdParse; elements
-      // and text nodes only (no innerHTML anywhere on this path)
-      function mdInlineInto(el, segs) {
-        for (const s of segs) {
-          if (s.c === 'code') {
-            const c = document.createElement('code');
-            c.className = 'xft-ai-icode';
-            c.textContent = s.s;
-            el.appendChild(c);
-          } else if (s.c === 'strong') {
-            const b = document.createElement('strong');
-            b.textContent = s.s;
-            el.appendChild(b);
-          } else if (s.c === 'em') {
-            const e = document.createElement('em');
-            e.textContent = s.s;
-            el.appendChild(e);
-          } else if (s.c === 'link') {
-            const a = document.createElement('a');
-            a.href = s.href; // http(s) only, enforced at token level
-            a.target = '_blank';
-            a.rel = 'noopener noreferrer';
-            a.textContent = s.s;
-            el.appendChild(a);
-          } else {
-            const parts = String(s.s).split('\n'); // soft newlines -> <br>
-            for (let k = 0; k < parts.length; k++) {
-              if (k) el.appendChild(document.createElement('br'));
-              if (parts[k]) el.appendChild(document.createTextNode(parts[k]));
-            }
-          }
-        }
+      // assistant markdown -> DOM: uiRichText in rt-ui.js (0.38.0; the
+      // renderer moved there) — tokens built by the pure mdParse, elements
+      // and text nodes only, no innerHTML anywhere on this path
+
+      // seqKey drives view rebuilds — provider/base/model/cfg affect the UI,
+      // the KEY does not (Save bumps aiSeq) and must never appear in the DOM
+      function aiSeqKey() {
+        return aiSeq + ':' + settings.aiProvider + ':' + settings.aiModel + ':' + settings.aiBase + ':' + (aiChat.testMsg || '') + ':' + (aiChat.cfgOpen ? 'c' : '-');
       }
-      function mdRenderInto(el, blocks) {
-        for (const b of blocks) {
-          if (b.t === 'hr') { el.appendChild(document.createElement('hr')); continue; }
-          if (b.t === 'code') {
-            const pre = document.createElement('pre');
-            pre.className = 'xft-ai-code';
-            const code = document.createElement('code');
-            code.textContent = b.text;
-            pre.appendChild(code);
-            el.appendChild(pre);
-            continue;
-          }
-          let wrap;
-          if (b.t === 'h') wrap = document.createElement('h' + Math.min(4, Math.max(2, b.level)));
-          else if (b.t === 'quote') { wrap = document.createElement('blockquote'); }
-          else if (b.t === 'ul' || b.t === 'ol') {
-            wrap = document.createElement(b.t);
-            for (const item of b.items) {
-              const li = document.createElement('li');
-              mdInlineInto(li, item);
-              wrap.appendChild(li);
-            }
-            el.appendChild(wrap);
-            continue;
-          } else wrap = document.createElement('p');
-          mdInlineInto(wrap, b.segs);
-          el.appendChild(wrap);
+      // reconcile the log with aiChat.msgs + the pending flag WITHOUT a view
+      // rebuild (0.38.0): every message keeps its node (the probe holds the
+      // user bubble across a reply), the pending bubble is one node whose
+      // content is replaced on each throttled paint, and the finished reply
+      // takes over that node. Falls back to a full rebuild when the view on
+      // screen is not the current one
+      function aiPaintChat() {
+        if (!aiViewEl || !aiViewEl.isConnected || aiViewEl.dataset.seq !== aiSeqKey() || !aiLogEl) { aiSeq++; renderAiTab(true); return; }
+        const msgs = aiChat.msgs;
+        // the empty-state line goes the moment the first message lands
+        if (!aiLogEls.length && !aiPendEl && aiLogEl.firstChild) aiLogEl.replaceChildren();
+        for (let i = aiLogEls.length; i < msgs.length; i++) {
+          const m = msgs[i];
+          let d = null;
+          // the finished streamed reply reuses the pending bubble's node
+          if (aiPendEl && m.role === 'assistant') { d = aiPendEl; aiPendEl = null; }
+          else d = uiMessage({ role: m.role });
+          if (d.parentNode !== aiLogEl) aiLogEl.insertBefore(d, aiPendEl);
+          aiLogEls.push(d);
+          d.ui({ role: m.role, children: m.role === 'assistant' ? uiRichText(null, mdParse(m.content)) : m.content });
         }
+        if (aiChat.pending) {
+          if (!aiPendEl) { aiPendEl = uiMessage({ role: 'pending', children: '…' }); aiLogEl.appendChild(aiPendEl); }
+          aiPendEl.ui({ children: aiChat.streamText ? uiRichText(null, mdParse(aiChat.streamText)) : '…' });
+          aiLogEl.appendChild(aiPendEl); // a SEARCH re-ask: the new note + reply sit before it
+        } else if (aiPendEl) { aiPendEl.remove(); aiPendEl = null; }
+        if (aiClearBtn) aiClearBtn.ui({ disabled: aiChat.pending });
+        if (aiComposerEl) aiComposerEl.ui({ disabled: !!aiChat.pending, sendLabel: aiChat.pending ? 'Stop' : 'Send', sendIcon: aiChat.pending ? 'square' : 'send', sendTitle: aiChat.pending ? 'Stop' : 'Send' });
+        aiLogEl.scrollTop = aiLogEl.scrollHeight;
       }
 
       function renderAiTab(force) {
         if (!panelBodyEl) return;
-        if (panelCountEl) panelCountEl.textContent = 'AI';
-        // seqKey drives view rebuilds — provider/base/model/cfg affect the UI,
-        // the KEY does not (Save bumps aiSeq) and must never appear in the DOM
-        const seqKey = aiSeq + ':' + settings.aiProvider + ':' + settings.aiModel + ':' + settings.aiBase + ':' + (aiChat.testMsg || '') + ':' + (aiChat.cfgOpen ? 'c' : '-');
+        if (panelCountEl) panelCountEl.ui({ value: 'AI' });
+        const seqKey = aiSeqKey();
         if (!force && aiViewEl && aiViewEl.isConnected && aiViewEl.dataset.seq === seqKey) {
-          if (aiCtxEl) aiCtxEl.textContent = aiCtxText(); // post count grows while crawling
+          if (aiCtxEl) aiCtxEl.ui({ value: aiCtxText() }); // post count grows while crawling
           return;
         }
         // stash the live media window BEFORE the swap (same contract as the
@@ -8250,21 +8392,20 @@
         }
         vRowsEl = null;
         const draft = aiInputEl && aiInputEl.isConnected ? aiInputEl.value : null; // live-rebuild safe
-        const wrap = document.createElement('div');
-        wrap.className = 'xft-ai';
-        wrap.dataset.seq = seqKey;
+        // the view is components (0.38.0): structural boxes are uiEl, the
+        // context line a uiText, bubbles uiMessage, the input bar a uiComposer
+        const wrap = uiEl({ tag: 'div', className: 'xft-ai', attrs: { 'data-seq': seqKey } });
 
         // config strip (collapsible) — Ollama-only phase: base URL + Test + model.
         // Everything commits the moment it changes: a rebuild (Test round-trip)
         // must never revert a control to a stale stored value.
-        const cfg = document.createElement('div');
-        cfg.className = 'xft-ai-cfg';
-        cfg.hidden = !aiChat.cfgOpen;
+        const cfg = uiEl({ tag: 'div', className: 'xft-ai-cfg', attrs: { hidden: !aiChat.cfgOpen } });
         const OLLAMA_BASE = aiEndpoint({ provider: 'ollama' }).base;
         // the rows are uiFields; the dropdowns are uiMenus in select mode (0.35.0)
+        const cfgKids = [];
         const mkRow = (labelText, control) => {
           const row = uiField({ label: labelText, control });
-          cfg.appendChild(row);
+          cfgKids.push(row);
           return row;
         };
         const baseInp = uiTextInput({ value: settings.aiBase || OLLAMA_BASE, placeholder: OLLAMA_BASE }); // autofilled, editable
@@ -8284,7 +8425,7 @@
             settings.aiModel = v || '';
             saveSettings();
             // no rebuild — the base input may hold uncommitted edits
-            if (aiCtxEl) aiCtxEl.textContent = aiCtxText();
+            if (aiCtxEl) aiCtxEl.ui({ value: aiCtxText() });
           }
         });
         mkRow('Model', modelSel);
@@ -8305,30 +8446,21 @@
           onChange: (v) => {
             settings.aiCtxTokens = parseInt(v, 10) || 0;
             saveSettings();
-            if (aiCtxEl) aiCtxEl.textContent = aiCtxText(); // bigger window = bigger slice, no rebuild needed
+            if (aiCtxEl) aiCtxEl.ui({ value: aiCtxText() }); // bigger window = bigger slice, no rebuild needed
           }
         });
         mkRow('Context', ctxSel);
         if (aiChat.testMsg) {
-          const st = document.createElement('div');
-          st.className = 'xft-ai-testmsg' + (aiChat.testBad ? ' xft-ai-testbad' : '');
-          st.append(iconEl(aiChat.testBad ? 'x' : 'check'), document.createTextNode(aiChat.testMsg));
-          cfg.appendChild(st);
+          cfgKids.push(uiEl({ tag: 'div', className: 'xft-ai-testmsg' + (aiChat.testBad ? ' xft-ai-testbad' : ''), children: [uiIcon(aiChat.testBad ? 'x' : 'check'), aiChat.testMsg] }));
         }
-        const hint = document.createElement('div');
-        hint.className = 'xft-ai-hint';
-        hint.textContent = 'Ollama only for now — the model list and chat run against the Base URL above. Post texts are sent to that endpoint. Chat uses Ollama\'s native API with thinking off (think:false) — gemma4/qwen3.5 answer instantly.';
-        cfg.appendChild(hint);
+        cfgKids.push(uiEl({ tag: 'div', className: 'xft-ai-hint', children: 'Ollama only for now — the model list and chat run against the Base URL above. Post texts are sent to that endpoint. Chat uses Ollama\'s native API with thinking off (think:false) — gemma4/qwen3.5 answer instantly.' }));
+        cfg.ui({ children: cfgKids });
 
         // context status + config toggle
-        const ctxRow = document.createElement('div');
-        ctxRow.className = 'xft-ai-ctxrow';
-        aiCtxEl = document.createElement('span');
-        aiCtxEl.className = 'xft-ai-ctx';
-        aiCtxEl.textContent = aiCtxText();
-        ctxRow.append(
+        aiCtxEl = uiText({ className: 'xft-ai-ctx', value: aiCtxText() });
+        const ctxRow = uiEl({ tag: 'div', className: 'xft-ai-ctxrow', children: [
           aiCtxEl,
-          uiButton({ label: 'New chat', icon: 'plus', className: 'xft-btn xft-ai-clear', title: 'New chat', disabled: aiChat.pending, onClick: () => {
+          aiClearBtn = uiButton({ label: 'New chat', icon: 'plus', className: 'xft-btn xft-ai-clear', title: 'New chat', disabled: aiChat.pending, onClick: () => {
             if (aiChat.pending) return; // Stop first — never drop a live stream
             aiChat.msgs = [];
             aiChat.streamText = '';
@@ -8336,13 +8468,16 @@
             renderAiTab(true);
           } }),
           uiButton({ label: 'AI settings', icon: 'settings', onClick: () => { aiChat.cfgOpen = !aiChat.cfgOpen; aiSeq++; renderAiTab(true); } })
-        );
+        ] });
 
-        // message log (session history; roles user/assistant/error)
-        aiLogEl = document.createElement('div');
-        aiLogEl.className = 'xft-ai-log';
+        // message log (session history; roles user/assistant/error/note) —
+        // one uiMessage per entry; an assistant reply is markdown, the rest
+        // stay literal
+        const logs = [];
+        aiLogEls = [];
+        aiPendEl = null;
         if (!aiChat.msgs.length && !aiChat.pending) {
-          aiLogEl.appendChild(uiEmpty({
+          logs.push(uiEmpty({
             className: 'xft-ai-empty',
             message: aiCfgReady()
               ? 'Ask anything about this thread — it summarizes, finds posts, explains comments.'
@@ -8350,62 +8485,49 @@
           }));
         }
         for (const m of aiChat.msgs) {
-          const d = document.createElement('div');
-          d.className = 'xft-ai-m ' + (m.role === 'user' ? 'xft-ai-user' : m.role === 'assistant' ? 'xft-ai-asst' : m.role === 'note' ? 'xft-ai-note' : 'xft-ai-err');
-          if (m.role === 'assistant') mdRenderInto(d, mdParse(m.content));
-          else d.textContent = m.content; // user input + notes + errors stay literal
-          aiLogEl.appendChild(d);
+          const d = uiMessage({ role: m.role }); // user input + notes + errors stay literal; an assistant reply is markdown
+          d.ui({ children: m.role === 'assistant' ? uiRichText(null, mdParse(m.content)) : m.content });
+          aiLogEls.push(d);
+          logs.push(d);
         }
         if (aiChat.pending) {
-          const d = document.createElement('div');
-          d.className = 'xft-ai-m xft-ai-asst xft-ai-pend';
-          if (aiChat.streamText) { // live-streamed reply, re-marked-down on each throttled paint
-            mdRenderInto(d, mdParse(aiChat.streamText));
-            const caret = document.createElement('span');
-            caret.className = 'xft-ai-caret';
-            d.appendChild(caret);
-          } else {
-            d.textContent = '…';
-          }
-          aiLogEl.appendChild(d);
+          // live-streamed reply, re-marked-down on each throttled paint; the
+          // pending bubble ends in the caret (uiMessage, role pending)
+          aiPendEl = uiMessage({ role: 'pending' });
+          aiPendEl.ui({ children: aiChat.streamText ? uiRichText(null, mdParse(aiChat.streamText)) : '…' });
+          logs.push(aiPendEl);
         }
+        aiLogEl = uiEl({ tag: 'div', className: 'xft-ai-log', children: logs });
 
         // quick prompts + input bar
-        const quick = document.createElement('div');
-        quick.className = 'xft-ai-quick';
         const vi = settings.aiLang === 'vi';
-        quick.append(
+        const quick = uiEl({ tag: 'div', className: 'xft-ai-quick', children: [
           uiButton({ label: vi ? 'Tóm tắt' : 'Summarize', onClick: () => aiSend(vi
             ? 'Tóm tắt chủ đề này đến giờ: chủ đề chính, các bài đáng chú ý, cảm nhận chung.'
             : 'Summarize this thread so far: main topics, notable posts, overall sentiment.') }),
           uiButton({ label: vi ? 'Bài nổi bật' : 'Top posts', onClick: () => aiSend(vi
             ? 'Những bài viết nào quan trọng hoặc thú vị nhất, vì sao? Trích dẫn theo #số và tên tác giả.'
             : 'Which posts are most important or interesting, and why? Reference them by #number and author.') })
-        );
-        const bar = document.createElement('div');
-        bar.className = 'xft-ai-bar';
-        aiInputEl = uiTextArea({
-          value: '', rows: 2,
-          placeholder: 'Ask about this thread… (Enter = send, Shift+Enter = newline)',
-          onKeydown: (e) => {
-            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); act(); }
-          }
-        });
+        ] });
         const act = () => {
-          if (aiChat.pending) { if (aiChat.abort) aiChat.abort(); return; }
+          if (aiChat.pending) { if (aiChat.abort) aiChat.abort.abort(); return; } // aiRequest returns { abort } — the bare call threw (0.38.0)
           const v = aiInputEl.value;
-          aiInputEl.ui({ value: '' });
+          aiComposerEl.ui({ value: '' });
           aiSend(v);
         };
         // the AI view is rebuilt on every state change, so the icon / label
         // swap happens through a fresh build; a later in-place swap would patch
-        const sendBtn = uiButton({ label: aiChat.pending ? 'Stop' : 'Send', icon: aiChat.pending ? 'square' : 'send', iconOnly: true, title: aiChat.pending ? 'Stop' : 'Send', className: 'xft-btn xft-ai-send', onClick: act });
-        bar.append(aiInputEl, sendBtn);
+        aiComposerEl = uiComposer({
+          value: '', placeholder: 'Ask about this thread… (Enter = send, Shift+Enter = newline)',
+          sendLabel: aiChat.pending ? 'Stop' : 'Send', sendIcon: aiChat.pending ? 'square' : 'send', sendTitle: aiChat.pending ? 'Stop' : 'Send',
+          disabled: !!aiChat.pending, onSend: act, onStop: act
+        });
+        aiInputEl = aiComposerEl.querySelector('textarea'); // read-only handle on the draft (.value)
 
-        wrap.append(cfg, ctxRow, aiLogEl, quick, bar);
+        wrap.ui({ children: [cfg, ctxRow, aiLogEl, quick, aiComposerEl] });
         panelBodyEl.replaceChildren(wrap);
         aiViewEl = wrap;
-        if (draft !== null && aiInputEl) aiInputEl.ui({ value: draft });
+        if (draft !== null && aiInputEl) aiComposerEl.ui({ value: draft });
         aiLogEl.scrollTop = aiLogEl.scrollHeight;
         panelBodyEl.scrollTop = scrollMemory[viewKey()] || 0;
       }
@@ -8473,8 +8595,8 @@
 
       function setPanelOpen(open) {
         if (!panel) return;
-        panel.classList.toggle('xft-open', open);
         if (edgeTabEl) edgeTabEl.ui({ hidden: open });
+        panel.ui({ open });
         if (open) {
           rowLimit = settings.rowCap;
           renderPanelBody();
@@ -8497,8 +8619,7 @@
       // Links-tab toolbar: search box (matches link URL or author) + the two
       // column filters. Sits below the tab row, always visible on Links.
       function buildLinksBar() {
-        const bar = document.createElement('div');
-        bar.className = 'xft-linksbar';
+        const bar = uiEl({ tag: 'div', className: 'xft-linksbar', attrs: { hidden: true } });
         let debounce = 0;
         linkSearchEl = uiTextInput({ type: 'search', placeholder: 'Search link or user…', onInput: () => {
           clearTimeout(debounce);
@@ -8527,7 +8648,6 @@
           }
           return vals;
         }, () => linkDomainSel, (s) => { linkDomainSel = s; renderPanelBody(); }));
-        bar.hidden = true;
         return bar;
       }
 
@@ -8539,39 +8659,23 @@
       }
 
       // settings drawer: slide/drop in on open, fade out on close (the plain
-      // hidden flip is instant and reads as a glitch)
-      let settingsCloseTimer = null;
+      // hidden flip is instant and reads as a glitch). A uiSurface (0.38.0)
+      // owns the classes and the 160ms timer
       function toggleSettings() {
         if (!settingsView) return;
-        if (settingsCloseTimer) { clearTimeout(settingsCloseTimer); settingsCloseTimer = null; }
-        if (settingsView.hidden) {
-          settingsView.hidden = false;
-          settingsView.classList.remove('xft-vclose');
-          requestAnimationFrame(() => settingsView.classList.add('xft-vwin'));
-        } else {
-          settingsView.classList.remove('xft-vwin');
-          settingsView.classList.add('xft-vclose');
-          settingsCloseTimer = setTimeout(() => {
-            settingsCloseTimer = null;
-            settingsView.hidden = true;
-            settingsView.classList.remove('xft-vclose');
-          }, 160);
-        }
+        settingsView.ui({ open: settingsView.hidden });
       }
 
       function buildPanel() {
-        panel = document.createElement('div');
-        panel.id = 'xft-panel';
-        panel.className = 'xft-panel';
-
-        const head = document.createElement('div');
-        head.className = 'xft-head';
-        const title = document.createElement('span');
-        title.className = 'xft-title';
-        title.textContent = 'xf-thread-tools';
-        progressEl = document.createElement('span');
-        progressEl.className = 'xft-progress';
-        progressEl.textContent = '–';
+        // the shell is a uiSurface (0.38.0): #xft-panel.xft-panel, open =
+        // the xft-open slide. The header's texts are uiText with their legacy
+        // classes; the fetch indicator is a uiSpinner inside the progress
+        // span (rt-chrome patches both, never innerHTML)
+        panel = uiSurface({ kind: 'panel' });
+        const head = uiEl({ tag: 'div', className: 'xft-head' });
+        const title = uiText({ className: 'xft-title', value: 'xf-thread-tools' });
+        progressSpinEl = uiSpinner({ hidden: true });
+        progressEl = uiEl({ tag: 'span', className: 'xft-progress', children: [progressSpinEl, progressTextEl = uiText({ value: '–' })] });
         const cancelBtn = uiButton({ label: 'Stop', icon: 'square', onClick: () => { if (hub.abortRef) hub.abortRef.aborted = true; } });
         const refreshBtn = uiButton({ label: 'Refresh', onClick: () => {
           // Refresh = re-check EVERYTHING. Session failure state (broken marks,
@@ -8596,13 +8700,11 @@
         panelResumeBtn = resumeBtn;
         const gearBtn = uiButton({ label: 'Settings', icon: 'settings', iconOnly: true, onClick: () => toggleSettings() });
         const closeBtn = uiButton({ label: 'Close', icon: 'x', iconOnly: true, onClick: () => setPanelOpen(false) });
-        head.append(title, progressEl, cancelBtn, refreshBtn, resumeBtn, gearBtn, closeBtn);
+        head.ui({ children: [title, progressEl, cancelBtn, refreshBtn, resumeBtn, gearBtn, closeBtn] });
 
         const tabs = uiTabs({ items: [{ value: 'media', label: 'Media' }, { value: 'links', label: 'Links' }, { value: 'ai', label: 'AI' }], value: 'media', onChange: (v) => setTab(v) });
         tabsEl = tabs;
-        panelCountEl = document.createElement('span');
-        panelCountEl.className = 'xft-count';
-        panelCountEl.textContent = '0 items';
+        panelCountEl = uiText({ className: 'xft-count', value: '0 items' });
         // item-order control (0.23.0): ONE control for every tab — media
         // (all sub-tabs, all group modes) and links. Sits right of the item
         // count in the tab row; the count owns margin-left:auto, so this
@@ -8648,8 +8750,7 @@
         const dlBtn = uiButton({ label: 'Download', className: 'xft-btn xft-dlbtn', onClick: startBulkDownload });
         dlBtnEl = dlBtn;
         updateDlBtn();
-        const subR = document.createElement('div');
-        subR.className = 'xft-subr';
+        const subR = uiEl({ tag: 'div', className: 'xft-subr' });
         // tile selection menu: All / None over the current list (Ctrl+click
         // and Shift+click on tiles do the rest). Media tab only.
         selWrapEl = uiMenu({
@@ -8660,7 +8761,7 @@
             paintSelection();
           }
         });
-        subR.append(groupMenu, selWrapEl, dlBtn);
+        subR.ui({ children: [groupMenu, selWrapEl, dlBtn] });
         // media sub-tabs (All / Image / Video / Album), below the main tab row
         subtabsEl = uiTabs({
           className: 'xft-subtabs', itemClassName: 'xft-btn xft-subtab', variant: 'subtab', value: 'all', hidden: true,
@@ -8689,8 +8790,7 @@
         linksBarEl = buildLinksBar();
 
         settingsView = buildSettingsView();
-        panelBodyEl = document.createElement('div');
-        panelBodyEl.className = 'xft-body';
+        panelBodyEl = uiEl({ tag: 'div', className: 'xft-body' });
         // go-to-top / go-to-bottom shortcuts: each a floating uiButton (no
         // .xft-jumps wrapper). They are children of the PANEL, next to the
         // body, for two measured reasons: the body wipes its children on every
@@ -8707,7 +8807,7 @@
         // patches its text and visibility (0.36.0)
         noteEl = uiNote({ tone: 'warning', hidden: true });
 
-        panel.append(head, tabs, subtabsEl, dlBarEl, linksBarEl, settingsView, panelBodyEl, jumpTop, jumpBottom, noteEl);
+        panel.ui({ children: [head, tabs, subtabsEl, dlBarEl, linksBarEl, settingsView, panelBodyEl, jumpTop, jumpBottom, noteEl] });
         document.body.appendChild(panel);
         setTab('media');
         buildEdgeButton();

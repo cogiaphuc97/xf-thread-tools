@@ -374,7 +374,6 @@
       '.xft-btn.xft-v-destructive:hover{background:hsl(var(--xft-destructive)/.85);color:hsl(var(--xft-primary-fg))}',
       '.xft-btn.xft-v-inverse{background:hsl(var(--xft-fg));color:hsl(var(--xft-bg))}',
       '.xft-btn.xft-v-inverse:hover{background:hsl(var(--xft-fg)/.85);color:hsl(var(--xft-bg))}',
-      '.xft-btn.xft-v-chip{height:22px;padding:0 10px;border-radius:9999px;font-size:11px}',
       '.xft-btn.xft-size-xs{height:20px}.xft-btn.xft-size-sm{height:22px}.xft-btn.xft-size-md{height:26px}.xft-btn.xft-size-lg{height:32px}.xft-btn.xft-size-xl{height:48px}',
       '.xft-btn.xft-size-xs.xft-btn-icon{width:20px}.xft-btn.xft-size-sm.xft-btn-icon{width:22px}.xft-btn.xft-size-md.xft-btn-icon{width:26px}.xft-btn.xft-size-lg.xft-btn-icon{width:32px}.xft-btn.xft-size-xl.xft-btn-icon{width:48px}',
       // ---- uiTextInput / uiTextArea (0.35.0): the legacy rules above key on

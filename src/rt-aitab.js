@@ -9,6 +9,10 @@
     let aiLogEl = null;
     let aiCtxEl = null;
     let aiInputEl = null;
+    let aiComposerEl = null;
+    let aiClearBtn = null;
+    let aiLogEls = [];   // one uiMessage per aiChat.msgs entry — the SAME node across a reply (0.38.0)
+    let aiPendEl = null; // the pending bubble, patched in place on every throttled stream paint
     let aiSeq = 0; // bump = rebuild the AI view (fetch ticks must not wipe drafts)
     const aiChat = { msgs: [], pending: false, abort: null, models: [], modelsLoading: false, cfgOpen: false, streamText: '', ctxLens: {} };
 
@@ -118,8 +122,7 @@
       aiChat.msgs.push({ role: 'user', content: question });
       aiChat.pending = true;
       aiChat.streamText = '';
-      aiSeq++;
-      renderAiTab(true);
+      aiPaintChat(); // the log + the composer patch in place: the user bubble keeps its node
       dispatchAi(question, null);
     }
     // follow = { kw, posts } for the SEARCH re-ask; null for a fresh question.
@@ -159,7 +162,7 @@
         if (!acc) return;
         aiChat.streamText = acc;
         const now = Date.now();
-        if (now - lastPaint >= 150) { lastPaint = now; aiSeq++; renderAiTab(true); } // throttled live bubble
+        if (now - lastPaint >= 150) { lastPaint = now; aiPaintChat(); } // throttled live bubble: only the pending bubble's content changes
       };
       aiChat.abort = aiRequest('POST', native ? aiNativeChatUrl(ep.base) : ep.chat, body, (res) => {
         aiChat.pending = false;
@@ -190,22 +193,20 @@
             ? '⟳ searching the full thread for "' + kw + '" — ' + found.length + ' posts found, asking again…'
             : '⟳ searched the full thread for "' + kw + '" — no cached posts match; the answer may be on uncrawled pages' });
           aiChat.streamText = '';
-          aiSeq++;
           if (found.length) {
             aiChat.pending = true; // one user action, two requests — the pend bubble stays
-            renderAiTab(true);
+            aiPaintChat();
             dispatchAi(question, { kw: kw, posts: found });
             return;
           }
-          renderAiTab(true);
+          aiPaintChat();
           return;
         }
         if (fin) aiChat.msgs.push({ role: 'assistant', content: fin.text });
         else if (acc && res && res.error === 'stopped') aiChat.msgs.push({ role: 'assistant', content: acc }); // keep the partial on Stop
         else aiChat.msgs.push({ role: 'error', content: 'AI: ' + ((res && res.error) || 'failed') });
         aiChat.streamText = '';
-        aiSeq++;
-        renderAiTab(true);
+        aiPaintChat();
       }, onChunk);
     }
     function aiTestConn(base) {
@@ -233,77 +234,52 @@
         renderAiTab(true);
       });
     }
-    // assistant markdown -> DOM: tokens built by the pure mdParse; elements
-    // and text nodes only (no innerHTML anywhere on this path)
-    function mdInlineInto(el, segs) {
-      for (const s of segs) {
-        if (s.c === 'code') {
-          const c = document.createElement('code');
-          c.className = 'xft-ai-icode';
-          c.textContent = s.s;
-          el.appendChild(c);
-        } else if (s.c === 'strong') {
-          const b = document.createElement('strong');
-          b.textContent = s.s;
-          el.appendChild(b);
-        } else if (s.c === 'em') {
-          const e = document.createElement('em');
-          e.textContent = s.s;
-          el.appendChild(e);
-        } else if (s.c === 'link') {
-          const a = document.createElement('a');
-          a.href = s.href; // http(s) only, enforced at token level
-          a.target = '_blank';
-          a.rel = 'noopener noreferrer';
-          a.textContent = s.s;
-          el.appendChild(a);
-        } else {
-          const parts = String(s.s).split('\n'); // soft newlines -> <br>
-          for (let k = 0; k < parts.length; k++) {
-            if (k) el.appendChild(document.createElement('br'));
-            if (parts[k]) el.appendChild(document.createTextNode(parts[k]));
-          }
-        }
-      }
+    // assistant markdown -> DOM: uiRichText in rt-ui.js (0.38.0; the
+    // renderer moved there) — tokens built by the pure mdParse, elements
+    // and text nodes only, no innerHTML anywhere on this path
+
+    // seqKey drives view rebuilds — provider/base/model/cfg affect the UI,
+    // the KEY does not (Save bumps aiSeq) and must never appear in the DOM
+    function aiSeqKey() {
+      return aiSeq + ':' + settings.aiProvider + ':' + settings.aiModel + ':' + settings.aiBase + ':' + (aiChat.testMsg || '') + ':' + (aiChat.cfgOpen ? 'c' : '-');
     }
-    function mdRenderInto(el, blocks) {
-      for (const b of blocks) {
-        if (b.t === 'hr') { el.appendChild(document.createElement('hr')); continue; }
-        if (b.t === 'code') {
-          const pre = document.createElement('pre');
-          pre.className = 'xft-ai-code';
-          const code = document.createElement('code');
-          code.textContent = b.text;
-          pre.appendChild(code);
-          el.appendChild(pre);
-          continue;
-        }
-        let wrap;
-        if (b.t === 'h') wrap = document.createElement('h' + Math.min(4, Math.max(2, b.level)));
-        else if (b.t === 'quote') { wrap = document.createElement('blockquote'); }
-        else if (b.t === 'ul' || b.t === 'ol') {
-          wrap = document.createElement(b.t);
-          for (const item of b.items) {
-            const li = document.createElement('li');
-            mdInlineInto(li, item);
-            wrap.appendChild(li);
-          }
-          el.appendChild(wrap);
-          continue;
-        } else wrap = document.createElement('p');
-        mdInlineInto(wrap, b.segs);
-        el.appendChild(wrap);
+    // reconcile the log with aiChat.msgs + the pending flag WITHOUT a view
+    // rebuild (0.38.0): every message keeps its node (the probe holds the
+    // user bubble across a reply), the pending bubble is one node whose
+    // content is replaced on each throttled paint, and the finished reply
+    // takes over that node. Falls back to a full rebuild when the view on
+    // screen is not the current one
+    function aiPaintChat() {
+      if (!aiViewEl || !aiViewEl.isConnected || aiViewEl.dataset.seq !== aiSeqKey() || !aiLogEl) { aiSeq++; renderAiTab(true); return; }
+      const msgs = aiChat.msgs;
+      // the empty-state line goes the moment the first message lands
+      if (!aiLogEls.length && !aiPendEl && aiLogEl.firstChild) aiLogEl.replaceChildren();
+      for (let i = aiLogEls.length; i < msgs.length; i++) {
+        const m = msgs[i];
+        let d = null;
+        // the finished streamed reply reuses the pending bubble's node
+        if (aiPendEl && m.role === 'assistant') { d = aiPendEl; aiPendEl = null; }
+        else d = uiMessage({ role: m.role });
+        if (d.parentNode !== aiLogEl) aiLogEl.insertBefore(d, aiPendEl);
+        aiLogEls.push(d);
+        d.ui({ role: m.role, children: m.role === 'assistant' ? uiRichText(null, mdParse(m.content)) : m.content });
       }
+      if (aiChat.pending) {
+        if (!aiPendEl) { aiPendEl = uiMessage({ role: 'pending', children: '…' }); aiLogEl.appendChild(aiPendEl); }
+        aiPendEl.ui({ children: aiChat.streamText ? uiRichText(null, mdParse(aiChat.streamText)) : '…' });
+        aiLogEl.appendChild(aiPendEl); // a SEARCH re-ask: the new note + reply sit before it
+      } else if (aiPendEl) { aiPendEl.remove(); aiPendEl = null; }
+      if (aiClearBtn) aiClearBtn.ui({ disabled: aiChat.pending });
+      if (aiComposerEl) aiComposerEl.ui({ disabled: !!aiChat.pending, sendLabel: aiChat.pending ? 'Stop' : 'Send', sendIcon: aiChat.pending ? 'square' : 'send', sendTitle: aiChat.pending ? 'Stop' : 'Send' });
+      aiLogEl.scrollTop = aiLogEl.scrollHeight;
     }
 
     function renderAiTab(force) {
       if (!panelBodyEl) return;
-      if (panelCountEl) panelCountEl.textContent = 'AI';
-      // seqKey drives view rebuilds — provider/base/model/cfg affect the UI,
-      // the KEY does not (Save bumps aiSeq) and must never appear in the DOM
-      const seqKey = aiSeq + ':' + settings.aiProvider + ':' + settings.aiModel + ':' + settings.aiBase + ':' + (aiChat.testMsg || '') + ':' + (aiChat.cfgOpen ? 'c' : '-');
+      if (panelCountEl) panelCountEl.ui({ value: 'AI' });
+      const seqKey = aiSeqKey();
       if (!force && aiViewEl && aiViewEl.isConnected && aiViewEl.dataset.seq === seqKey) {
-        if (aiCtxEl) aiCtxEl.textContent = aiCtxText(); // post count grows while crawling
+        if (aiCtxEl) aiCtxEl.ui({ value: aiCtxText() }); // post count grows while crawling
         return;
       }
       // stash the live media window BEFORE the swap (same contract as the
@@ -315,21 +291,20 @@
       }
       vRowsEl = null;
       const draft = aiInputEl && aiInputEl.isConnected ? aiInputEl.value : null; // live-rebuild safe
-      const wrap = document.createElement('div');
-      wrap.className = 'xft-ai';
-      wrap.dataset.seq = seqKey;
+      // the view is components (0.38.0): structural boxes are uiEl, the
+      // context line a uiText, bubbles uiMessage, the input bar a uiComposer
+      const wrap = uiEl({ tag: 'div', className: 'xft-ai', attrs: { 'data-seq': seqKey } });
 
       // config strip (collapsible) — Ollama-only phase: base URL + Test + model.
       // Everything commits the moment it changes: a rebuild (Test round-trip)
       // must never revert a control to a stale stored value.
-      const cfg = document.createElement('div');
-      cfg.className = 'xft-ai-cfg';
-      cfg.hidden = !aiChat.cfgOpen;
+      const cfg = uiEl({ tag: 'div', className: 'xft-ai-cfg', attrs: { hidden: !aiChat.cfgOpen } });
       const OLLAMA_BASE = aiEndpoint({ provider: 'ollama' }).base;
       // the rows are uiFields; the dropdowns are uiMenus in select mode (0.35.0)
+      const cfgKids = [];
       const mkRow = (labelText, control) => {
         const row = uiField({ label: labelText, control });
-        cfg.appendChild(row);
+        cfgKids.push(row);
         return row;
       };
       const baseInp = uiTextInput({ value: settings.aiBase || OLLAMA_BASE, placeholder: OLLAMA_BASE }); // autofilled, editable
@@ -349,7 +324,7 @@
           settings.aiModel = v || '';
           saveSettings();
           // no rebuild — the base input may hold uncommitted edits
-          if (aiCtxEl) aiCtxEl.textContent = aiCtxText();
+          if (aiCtxEl) aiCtxEl.ui({ value: aiCtxText() });
         }
       });
       mkRow('Model', modelSel);
@@ -370,30 +345,21 @@
         onChange: (v) => {
           settings.aiCtxTokens = parseInt(v, 10) || 0;
           saveSettings();
-          if (aiCtxEl) aiCtxEl.textContent = aiCtxText(); // bigger window = bigger slice, no rebuild needed
+          if (aiCtxEl) aiCtxEl.ui({ value: aiCtxText() }); // bigger window = bigger slice, no rebuild needed
         }
       });
       mkRow('Context', ctxSel);
       if (aiChat.testMsg) {
-        const st = document.createElement('div');
-        st.className = 'xft-ai-testmsg' + (aiChat.testBad ? ' xft-ai-testbad' : '');
-        st.append(iconEl(aiChat.testBad ? 'x' : 'check'), document.createTextNode(aiChat.testMsg));
-        cfg.appendChild(st);
+        cfgKids.push(uiEl({ tag: 'div', className: 'xft-ai-testmsg' + (aiChat.testBad ? ' xft-ai-testbad' : ''), children: [uiIcon(aiChat.testBad ? 'x' : 'check'), aiChat.testMsg] }));
       }
-      const hint = document.createElement('div');
-      hint.className = 'xft-ai-hint';
-      hint.textContent = 'Ollama only for now — the model list and chat run against the Base URL above. Post texts are sent to that endpoint. Chat uses Ollama\'s native API with thinking off (think:false) — gemma4/qwen3.5 answer instantly.';
-      cfg.appendChild(hint);
+      cfgKids.push(uiEl({ tag: 'div', className: 'xft-ai-hint', children: 'Ollama only for now — the model list and chat run against the Base URL above. Post texts are sent to that endpoint. Chat uses Ollama\'s native API with thinking off (think:false) — gemma4/qwen3.5 answer instantly.' }));
+      cfg.ui({ children: cfgKids });
 
       // context status + config toggle
-      const ctxRow = document.createElement('div');
-      ctxRow.className = 'xft-ai-ctxrow';
-      aiCtxEl = document.createElement('span');
-      aiCtxEl.className = 'xft-ai-ctx';
-      aiCtxEl.textContent = aiCtxText();
-      ctxRow.append(
+      aiCtxEl = uiText({ className: 'xft-ai-ctx', value: aiCtxText() });
+      const ctxRow = uiEl({ tag: 'div', className: 'xft-ai-ctxrow', children: [
         aiCtxEl,
-        uiButton({ label: 'New chat', icon: 'plus', className: 'xft-btn xft-ai-clear', title: 'New chat', disabled: aiChat.pending, onClick: () => {
+        aiClearBtn = uiButton({ label: 'New chat', icon: 'plus', className: 'xft-btn xft-ai-clear', title: 'New chat', disabled: aiChat.pending, onClick: () => {
           if (aiChat.pending) return; // Stop first — never drop a live stream
           aiChat.msgs = [];
           aiChat.streamText = '';
@@ -401,13 +367,16 @@
           renderAiTab(true);
         } }),
         uiButton({ label: 'AI settings', icon: 'settings', onClick: () => { aiChat.cfgOpen = !aiChat.cfgOpen; aiSeq++; renderAiTab(true); } })
-      );
+      ] });
 
-      // message log (session history; roles user/assistant/error)
-      aiLogEl = document.createElement('div');
-      aiLogEl.className = 'xft-ai-log';
+      // message log (session history; roles user/assistant/error/note) —
+      // one uiMessage per entry; an assistant reply is markdown, the rest
+      // stay literal
+      const logs = [];
+      aiLogEls = [];
+      aiPendEl = null;
       if (!aiChat.msgs.length && !aiChat.pending) {
-        aiLogEl.appendChild(uiEmpty({
+        logs.push(uiEmpty({
           className: 'xft-ai-empty',
           message: aiCfgReady()
             ? 'Ask anything about this thread — it summarizes, finds posts, explains comments.'
@@ -415,62 +384,49 @@
         }));
       }
       for (const m of aiChat.msgs) {
-        const d = document.createElement('div');
-        d.className = 'xft-ai-m ' + (m.role === 'user' ? 'xft-ai-user' : m.role === 'assistant' ? 'xft-ai-asst' : m.role === 'note' ? 'xft-ai-note' : 'xft-ai-err');
-        if (m.role === 'assistant') mdRenderInto(d, mdParse(m.content));
-        else d.textContent = m.content; // user input + notes + errors stay literal
-        aiLogEl.appendChild(d);
+        const d = uiMessage({ role: m.role }); // user input + notes + errors stay literal; an assistant reply is markdown
+        d.ui({ children: m.role === 'assistant' ? uiRichText(null, mdParse(m.content)) : m.content });
+        aiLogEls.push(d);
+        logs.push(d);
       }
       if (aiChat.pending) {
-        const d = document.createElement('div');
-        d.className = 'xft-ai-m xft-ai-asst xft-ai-pend';
-        if (aiChat.streamText) { // live-streamed reply, re-marked-down on each throttled paint
-          mdRenderInto(d, mdParse(aiChat.streamText));
-          const caret = document.createElement('span');
-          caret.className = 'xft-ai-caret';
-          d.appendChild(caret);
-        } else {
-          d.textContent = '…';
-        }
-        aiLogEl.appendChild(d);
+        // live-streamed reply, re-marked-down on each throttled paint; the
+        // pending bubble ends in the caret (uiMessage, role pending)
+        aiPendEl = uiMessage({ role: 'pending' });
+        aiPendEl.ui({ children: aiChat.streamText ? uiRichText(null, mdParse(aiChat.streamText)) : '…' });
+        logs.push(aiPendEl);
       }
+      aiLogEl = uiEl({ tag: 'div', className: 'xft-ai-log', children: logs });
 
       // quick prompts + input bar
-      const quick = document.createElement('div');
-      quick.className = 'xft-ai-quick';
       const vi = settings.aiLang === 'vi';
-      quick.append(
+      const quick = uiEl({ tag: 'div', className: 'xft-ai-quick', children: [
         uiButton({ label: vi ? 'Tóm tắt' : 'Summarize', onClick: () => aiSend(vi
           ? 'Tóm tắt chủ đề này đến giờ: chủ đề chính, các bài đáng chú ý, cảm nhận chung.'
           : 'Summarize this thread so far: main topics, notable posts, overall sentiment.') }),
         uiButton({ label: vi ? 'Bài nổi bật' : 'Top posts', onClick: () => aiSend(vi
           ? 'Những bài viết nào quan trọng hoặc thú vị nhất, vì sao? Trích dẫn theo #số và tên tác giả.'
           : 'Which posts are most important or interesting, and why? Reference them by #number and author.') })
-      );
-      const bar = document.createElement('div');
-      bar.className = 'xft-ai-bar';
-      aiInputEl = uiTextArea({
-        value: '', rows: 2,
-        placeholder: 'Ask about this thread… (Enter = send, Shift+Enter = newline)',
-        onKeydown: (e) => {
-          if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); act(); }
-        }
-      });
+      ] });
       const act = () => {
-        if (aiChat.pending) { if (aiChat.abort) aiChat.abort(); return; }
+        if (aiChat.pending) { if (aiChat.abort) aiChat.abort.abort(); return; } // aiRequest returns { abort } — the bare call threw (0.38.0)
         const v = aiInputEl.value;
-        aiInputEl.ui({ value: '' });
+        aiComposerEl.ui({ value: '' });
         aiSend(v);
       };
       // the AI view is rebuilt on every state change, so the icon / label
       // swap happens through a fresh build; a later in-place swap would patch
-      const sendBtn = uiButton({ label: aiChat.pending ? 'Stop' : 'Send', icon: aiChat.pending ? 'square' : 'send', iconOnly: true, title: aiChat.pending ? 'Stop' : 'Send', className: 'xft-btn xft-ai-send', onClick: act });
-      bar.append(aiInputEl, sendBtn);
+      aiComposerEl = uiComposer({
+        value: '', placeholder: 'Ask about this thread… (Enter = send, Shift+Enter = newline)',
+        sendLabel: aiChat.pending ? 'Stop' : 'Send', sendIcon: aiChat.pending ? 'square' : 'send', sendTitle: aiChat.pending ? 'Stop' : 'Send',
+        disabled: !!aiChat.pending, onSend: act, onStop: act
+      });
+      aiInputEl = aiComposerEl.querySelector('textarea'); // read-only handle on the draft (.value)
 
-      wrap.append(cfg, ctxRow, aiLogEl, quick, bar);
+      wrap.ui({ children: [cfg, ctxRow, aiLogEl, quick, aiComposerEl] });
       panelBodyEl.replaceChildren(wrap);
       aiViewEl = wrap;
-      if (draft !== null && aiInputEl) aiInputEl.ui({ value: draft });
+      if (draft !== null && aiInputEl) aiComposerEl.ui({ value: draft });
       aiLogEl.scrollTop = aiLogEl.scrollHeight;
       panelBodyEl.scrollTop = scrollMemory[viewKey()] || 0;
     }

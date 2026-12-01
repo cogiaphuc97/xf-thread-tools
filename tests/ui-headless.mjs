@@ -9,6 +9,7 @@
 //   stop  — header state across a mid-fetch Stop (needs a slow, long fetch)
 // Requires Chrome (headless) + the BUILT bundle. Not part of npm test.
 import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
 import { readFileSync, mkdirSync, rmSync } from 'node:fs';
 import { startFixtureServer } from './fixture-server.mjs';
 
@@ -48,11 +49,18 @@ window.GM_xmlhttpRequest = function (o) {
   const t = o.timeout ? setTimeout(() => { try { ctl.abort(); } catch (e) {} if (o.ontimeout) o.ontimeout(o); }, o.timeout) : 0;
   const hs = Object.assign({}, o.headers || {});
   const ref = hs.Referer; delete hs.Referer;
-  fetch(o.url, Object.assign({ method: o.method || 'GET', signal: ctl.signal, headers: hs, credentials: 'omit' }, ref ? { referrer: ref } : { referrerPolicy: 'no-referrer' }))
+  fetch(o.url, Object.assign({ method: o.method || 'GET', signal: ctl.signal, headers: hs, credentials: 'omit', body: o.data }, ref ? { referrer: ref } : { referrerPolicy: 'no-referrer' }))
     .then(async (r) => {
       clearTimeout(t);
       const res = { status: r.status, responseHeaders: [...r.headers.entries()].map(([k2, v2]) => k2 + ': ' + v2).join('\\r\\n') };
-      if (o.responseType === 'blob' && o.onprogress && r.body) {
+      if (o.responseType === 'stream' && r.body) {
+        // 0.38.0: a text stream (the AI chat) is handed over like Tampermonkey's
+        // responseType 'stream': the reader on onloadstart sees each chunk as it
+        // arrives, and onload still receives the whole text
+        const [live, copy] = r.body.tee();
+        if (o.onloadstart) o.onloadstart({ status: r.status, response: live });
+        res.responseText = await new Response(copy).text();
+      } else if (o.responseType === 'blob' && o.onprogress && r.body) {
         // 0.36.0: stream progress events (the download speed / ETA readout is
         // fed by onprogress; a plain r.blob() never fires one, so the dashboard
         // always read 0 B/s under the stub)
@@ -611,6 +619,98 @@ async function phaseMain() {
       return bad.length ? bad : true;
     });
 
+    // ---------- 0.38.0 (US-005): surfaces and chat — the contract ----------
+    await ac('AC-0h', 'component contract (surfaces + chat): create with props, patch every prop — same child nodes, new values live', async () => {
+      const r = await ev(cdp, `(async () => {
+        const U = window.__XFT_UI_FOR_TESTS;
+        const host = document.createElement('div'); host.id = 'xft-ctest5'; document.body.prepend(host); window.scrollTo(0, 0);
+        const out = {};
+        const tick = (ms) => new Promise((res) => setTimeout(res, ms || 0));
+        const frame = () => new Promise((res) => requestAnimationFrame(() => res()));
+        // uiSurface, settings kind: hidden at creation; open drops it in (xft-vwin), close animates (xft-vclose) then hides
+        let closed = 0;
+        const s1 = U.uiEl({ tag: 'b', children: 'one' }), s2 = U.uiEl({ tag: 'i', children: 'two' });
+        const sf = U.uiSurface({ kind: 'settings', open: false, onClose: () => closed++, children: [s1] }); host.appendChild(sf);
+        out.settings0 = { hidden: sf.hidden, cls: sf.className, kids: sf.childNodes.length, first: sf.firstChild === s1 };
+        sf.ui({ open: true, children: [s1, s2] }); await frame(); await frame();
+        out.settings1 = { hidden: sf.hidden, cls: sf.className, kids: sf.childNodes.length, same: [sf.childNodes[0] === s1, sf.childNodes[1] === s2], read: sf.ui().open };
+        sf.ui({ open: false });
+        out.settings2 = { cls: sf.className, hidden: sf.hidden };
+        await tick(220);
+        out.settings3 = { hidden: sf.hidden, cls: sf.className, closed };
+        // the viewer kind: #xft-viewer, removed from its parent after the close animation; 'instant' removes at once
+        const vw = U.uiSurface({ kind: 'viewer', open: true, onClose: () => closed++ }); host.appendChild(vw); await frame(); await frame();
+        out.viewer1 = { id: vw.id, cls: vw.className, hidden: vw.hidden, attached: vw.isConnected };
+        vw.ui({ open: false }); out.viewer2 = { cls: vw.className, attached: vw.isConnected }; await tick(60); out.viewer2.attached60 = vw.isConnected; await tick(200);
+        out.viewer3 = { attached: vw.isConnected, closed };
+        const vw2 = U.uiSurface({ kind: 'viewer' }); host.appendChild(vw2); vw2.ui({ open: 'instant' }); out.viewer4 = { attached: vw2.isConnected };
+        // the panel kind: #xft-panel.xft-panel; open toggles xft-open only (no hidden, no removal)
+        const pn = U.uiSurface({ kind: 'panel', open: true, children: 'x' }); host.appendChild(pn);
+        out.panel1 = { id: pn.id, cls: pn.className, hidden: pn.hidden, text: pn.textContent };
+        pn.ui({ open: false, onClose: () => {} }); out.panel2 = { cls: pn.className, attached: pn.isConnected, hidden: pn.hidden };
+        // uiMessage: role classes on one node; a string is written in place; nodes replace; pending + nodes = a caret
+        const m = U.uiMessage({ role: 'user', children: 'hi' }); host.appendChild(m);
+        const tn = m.firstChild;
+        m.ui({ role: 'note', children: 'n2' });
+        out.msg1 = { cls: m.className, text: m.textContent, same: m.firstChild === tn, kids: m.childNodes.length };
+        const n1 = U.uiEl({ tag: 'b', children: 'n1' });
+        m.ui({ role: 'assistant', children: [n1] });
+        out.msg2 = { cls: m.className, kids: m.childNodes.length, same: m.firstChild === n1 };
+        const n2 = U.uiEl({ tag: 'i', children: 'n2' });
+        m.ui({ role: 'pending', children: [n2] });
+        out.msg3 = { cls: m.className, kids: m.childNodes.length, same: m.firstChild === n2, caret: m.lastChild.className, caretTag: m.lastChild.tagName };
+        m.ui({ role: 'pending', children: '…' });
+        out.msg4 = { cls: m.className, kids: m.childNodes.length, text: m.textContent, caretGone: !m.querySelector('.xft-ai-caret') };
+        m.ui({ role: 'error', children: 'e' }); m.ui({ role: 'pending', children: 'p' });
+        out.msg5 = { cls: m.className, kids: m.childNodes.length, caretGone: !m.querySelector('.xft-ai-caret') };
+        // uiRichText: a fragment without a target, a cleared target with one; the tag set is the base set
+        const blocks = [{ t: 'h', level: 1, segs: [{ c: 'text', s: 'H' }] }, { t: 'h', level: 3, segs: [{ c: 'text', s: 'H' }] }, { t: 'h', level: 5, segs: [{ c: 'text', s: 'H' }] }, { t: 'p', segs: [{ c: 'text', s: 'a\\nb' }, { c: 'strong', s: 'x' }, { c: 'em', s: 'y' }, { c: 'code', s: 'z' }, { c: 'link', s: 'l', href: 'https://example.test/' }] }, { t: 'ul', items: [[{ c: 'text', s: 'i' }]] }, { t: 'ol', items: [[{ c: 'text', s: 'j' }]] }, { t: 'quote', segs: [{ c: 'text', s: 'q' }] }, { t: 'code', text: 'pre' }, { t: 'hr' }];
+        const frag = U.uiRichText(null, blocks);
+        out.rich1 = { n: frag.nodeType, kids: frag.childNodes.length, tags: [...frag.querySelectorAll('*')].map((e) => e.tagName).sort().join(',') };
+        const tgt = U.uiEl({ tag: 'div', children: 'stale' }); U.uiRichText(tgt, blocks);
+        out.rich2 = { kids: tgt.childNodes.length, first: tgt.firstChild.tagName, tags: [...tgt.querySelectorAll('*')].map((e) => e.tagName).sort().join(',') === out.rich1.tags, href: tgt.querySelector('a').getAttribute('href'), icode: tgt.querySelector('code').className };
+        // uiCaret
+        const ct = U.uiCaret(); out.caret = { tag: ct.tagName, cls: ct.className, ui: typeof ct.ui };
+        // uiComposer: textarea + one icon-only send button; Enter sends, a click sends, disabled = Stop
+        const evs = [];
+        const co = U.uiComposer({ placeholder: 'ph', value: 'v', sendLabel: 'Send', sendIcon: 'send', sendTitle: 'Send here', disabled: false, onSend: () => evs.push('send1'), onStop: () => evs.push('stop1') }); host.appendChild(co);
+        const ta = co.querySelector('textarea'), bt = co.querySelector('button');
+        out.comp1 = { cls: co.className, kids: co.childNodes.length, taCls: ta.className, ph: ta.placeholder, val: ta.value, label: bt.textContent, title: bt.title, iconOnly: bt.classList.contains('xft-btn-icon'), sendCls: bt.className, svg: bt.querySelector('svg') && bt.querySelector('svg').innerHTML === U.uiIcon('send').innerHTML, disp: getComputedStyle(bt).display };
+        ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }));
+        ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true, cancelable: true }));
+        bt.click();
+        out.compKeys = evs.slice();
+        co.ui({ placeholder: 'ph2', value: 'v2', sendLabel: 'Stop', sendIcon: 'square', sendTitle: 'Stop now', disabled: true, onSend: () => evs.push('send2'), onStop: () => evs.push('stop2') });
+        bt.click();
+        ta.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        out.comp2 = { taSame: co.querySelector('textarea') === ta, btnSame: co.querySelector('button') === bt, ph: ta.placeholder, val: ta.value, label: bt.textContent, title: bt.title, svg: bt.querySelector('svg').innerHTML === U.uiIcon('square').innerHTML, evs: evs.slice(), read: co.ui().sendLabel + '|' + co.ui().disabled };
+        host.remove(); // its #xft-panel / #xft-viewer must not shadow the real ones
+        const bad = [];
+        if (out.settings0.hidden !== true || out.settings0.cls !== 'xft-settings' || out.settings0.kids !== 1 || !out.settings0.first) bad.push('uiSurface settings0 ' + JSON.stringify(out.settings0));
+        if (out.settings1.hidden !== false || !/xft-vwin/.test(out.settings1.cls) || /xft-vclose/.test(out.settings1.cls) || out.settings1.kids !== 2 || out.settings1.same.join() !== 'true,true' || out.settings1.read !== true) bad.push('uiSurface settings1 ' + JSON.stringify(out.settings1));
+        if (!/xft-vclose/.test(out.settings2.cls) || /xft-vwin/.test(out.settings2.cls) || out.settings2.hidden !== false) bad.push('uiSurface settings2 ' + JSON.stringify(out.settings2));
+        if (out.settings3.hidden !== true || out.settings3.cls !== 'xft-settings' || out.settings3.closed !== 1) bad.push('uiSurface settings3 ' + JSON.stringify(out.settings3));
+        if (out.viewer1.id !== 'xft-viewer' || out.viewer1.cls !== 'xft-vwin' || out.viewer1.hidden !== false || !out.viewer1.attached) bad.push('uiSurface viewer1 ' + JSON.stringify(out.viewer1));
+        if (out.viewer2.cls !== 'xft-vclose' || !out.viewer2.attached || !out.viewer2.attached60) bad.push('uiSurface viewer2 ' + JSON.stringify(out.viewer2));
+        if (out.viewer3.attached || out.viewer3.closed !== 2 || out.viewer4.attached) bad.push('uiSurface viewer3 ' + JSON.stringify(out.viewer3) + JSON.stringify(out.viewer4));
+        if (out.panel1.id !== 'xft-panel' || out.panel1.cls !== 'xft-panel xft-open' || out.panel1.hidden !== false || out.panel1.text !== 'x' || out.panel2.cls !== 'xft-panel' || !out.panel2.attached) bad.push('uiSurface panel ' + JSON.stringify(out.panel1) + JSON.stringify(out.panel2));
+        if (out.msg1.cls !== 'xft-ai-m xft-ai-note' || out.msg1.text !== 'n2' || !out.msg1.same || out.msg1.kids !== 1) bad.push('uiMessage 1 ' + JSON.stringify(out.msg1));
+        if (out.msg2.cls !== 'xft-ai-m xft-ai-asst' || out.msg2.kids !== 1 || !out.msg2.same) bad.push('uiMessage 2 ' + JSON.stringify(out.msg2));
+        if (out.msg3.cls !== 'xft-ai-m xft-ai-asst xft-ai-pend' || out.msg3.kids !== 2 || !out.msg3.same || out.msg3.caret !== 'xft-ai-caret' || out.msg3.caretTag !== 'SPAN') bad.push('uiMessage 3 ' + JSON.stringify(out.msg3));
+        if (out.msg4.cls !== 'xft-ai-m xft-ai-asst xft-ai-pend' || out.msg4.kids !== 1 || out.msg4.text !== '…' || !out.msg4.caretGone) bad.push('uiMessage 4 ' + JSON.stringify(out.msg4));
+        if (out.msg5.cls !== 'xft-ai-m xft-ai-asst xft-ai-pend' || out.msg5.kids !== 1 || !out.msg5.caretGone) bad.push('uiMessage 5 ' + JSON.stringify(out.msg5));
+        if (out.rich1.n !== 11 || out.rich1.kids !== 9 || out.rich1.tags !== 'A,BLOCKQUOTE,BR,CODE,CODE,EM,H2,H3,H4,HR,LI,LI,OL,P,PRE,STRONG,UL') bad.push('uiRichText 1 ' + JSON.stringify(out.rich1));
+        if (out.rich2.kids !== 9 || out.rich2.first !== 'H2' || !out.rich2.tags || out.rich2.href !== 'https://example.test/' || out.rich2.icode !== 'xft-ai-icode') bad.push('uiRichText 2 ' + JSON.stringify(out.rich2));
+        if (out.caret.tag !== 'SPAN' || out.caret.cls !== 'xft-ai-caret' || out.caret.ui !== 'function') bad.push('uiCaret ' + JSON.stringify(out.caret));
+        if (out.comp1.cls !== 'xft-ai-bar' || out.comp1.kids !== 2 || out.comp1.taCls !== 'xft-ai-input' || out.comp1.ph !== 'ph' || out.comp1.val !== 'v' || out.comp1.label !== 'Send' || out.comp1.title !== 'Send here' || !out.comp1.iconOnly || out.comp1.sendCls !== 'xft-btn xft-ai-send xft-btn-icon' || !out.comp1.svg) bad.push('uiComposer 1 ' + JSON.stringify(out.comp1));
+        if (JSON.stringify(out.compKeys) !== '["send1","send1"]') bad.push('uiComposer keys ' + JSON.stringify(out.compKeys));
+        if (!out.comp2.taSame || !out.comp2.btnSame || out.comp2.ph !== 'ph2' || out.comp2.val !== 'v2' || out.comp2.label !== 'Stop' || out.comp2.title !== 'Stop now' || !out.comp2.svg || JSON.stringify(out.comp2.evs) !== '["send1","send1","stop2","send2"]' || out.comp2.read !== 'Stop|true') bad.push('uiComposer 2 ' + JSON.stringify(out.comp2));
+        return bad.length ? bad : true;
+      })()`);
+      return r;
+    });
+
     // ---------- US-003: header state while idle + complete ----------
     await ac('AC-S1-1', 'Stop hidden while idle', async () => {
       const d = await ev(cdp, `(() => { const s = window.__ui.headBtn('Stop'); return s ? getComputedStyle(s).display : 'missing'; })()`);
@@ -912,6 +1012,68 @@ async function phaseMain() {
       const bad = r.lines.filter(([, n]) => n > 2);
       const generalBad = r.lines.slice(0, 5).filter(([, n]) => n !== 1);
       return Math.abs(r.w - 480) <= 2 && bad.length === 0 && generalBad.length === 0 ? true : r;
+    });
+
+    // 0.38.0 (AC-25): the open / close animations keep their classes and
+    // durations — the settings drawer (xft-vwin in, xft-vclose 160ms out,
+    // hidden after), Save hides it at once, the viewer removes itself after
+    // its close animation, the panel slides on xft-open
+    await ac('AC-25', 'open / close animations: xft-open on the panel, xft-vwin / xft-vclose on Settings with a 160ms hide, the viewer gone 160ms after close, Settings hidden after Save', async () => {
+      const sv = () => ev(cdp, `(() => { const el = document.querySelector('#xft-panel .xft-settings'); return el ? { hidden: el.hidden, disp: getComputedStyle(el).display, cls: el.className, ui: typeof el.ui } : null; })()`);
+      await ev(cdp, `window.__ui.headBtn('Close').click(); true`); await sleep(400);
+      const closed = await ev(cdp, `(() => { const p = document.getElementById('xft-panel'); return { open: p.classList.contains('xft-open'), ui: typeof p.ui, disp: getComputedStyle(p).display }; })()`);
+      await ev(cdp, `document.getElementById('xft-edge-btn').click(); true`); await sleep(60);
+      const opening = await ev(cdp, `document.getElementById('xft-panel').classList.contains('xft-open')`);
+      await sleep(500);
+      const s0 = await sv();
+      await gear();
+      await sleep(40);
+      const s1 = await sv();
+      await sleep(300);
+      const s1b = await sv();
+      // close: xft-vclose at once, hidden ~160ms later. Not gear(): its own 350ms wait would land after the hide
+      await ev(cdp, `window.__ui.headBtn('Settings').click(); true`);
+      await sleep(40);
+      const s2 = await sv();
+      await sleep(400);
+      const s3 = await sv();
+      await gear(); await sleep(300);
+      await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-set-foot button')].find((b) => b.textContent.trim() === 'Save').click(); true`);
+      const s4 = await sv(); // Save hides at once (no animation), as at base
+      await sleep(400);
+      const s5 = await sv();
+      // the viewer: Close adds xft-vclose, the node is still there at 60ms, gone by 400ms
+      await scrollBody(cdp, 0, 500);
+      await ev(cdp, `window.__ui.click(window.__ui.mediaCells()[0]); true`); await sleep(500);
+      const v0 = await ev(cdp, `(() => { const v = document.getElementById('xft-viewer'); return { ui: typeof v.ui, cls: v.className, win: v.classList.contains('xft-vwin') }; })()`);
+      // Escape is the animated close (the Close button passes its click event
+      // to closeViewer, which reads as `instant` — as at base)
+      await ev(cdp, `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); true`); await sleep(30);
+      const v1 = await ev(cdp, `(() => { const v = document.getElementById('xft-viewer'); return v ? { cls: v.className, close: v.classList.contains('xft-vclose') } : null; })()`);
+      await sleep(60);
+      const v2 = await ev(cdp, `!!document.getElementById('xft-viewer')`);
+      await sleep(400);
+      const v3 = await ev(cdp, `!!document.getElementById('xft-viewer')`);
+      // the Close button: removed either way by 400ms (base: instant)
+      await ev(cdp, `window.__ui.click(window.__ui.mediaCells()[0]); true`); await sleep(500);
+      await ev(cdp, `[...document.querySelectorAll('#xft-viewer .xft-viewer-bar button')].pop().click(); true`); await sleep(400);
+      const v4 = await ev(cdp, `!!document.getElementById('xft-viewer')`);
+      const css = await ev(cdp, `[...document.styleSheets].flatMap((sh) => { try { return [...sh.cssRules]; } catch (e) { return []; } }).map((r) => r.cssText).filter((t) => /xft-vclose|xft-vwin|panel\\.xft-open/.test(t)).join(' | ')`);
+      const bad = [];
+      if (closed.open !== false || closed.ui !== 'function' || closed.disp === 'none') bad.push('panel closed ' + JSON.stringify(closed));
+      if (opening !== true) bad.push('panel did not open on xft-open');
+      if (!s0 || s0.hidden !== true || s0.disp !== 'none' || s0.ui !== 'function') bad.push('settings idle ' + JSON.stringify(s0));
+      if (!s1 || s1.hidden !== false || s1.disp === 'none' || !/xft-vwin/.test(s1.cls) || /xft-vclose/.test(s1.cls)) bad.push('settings open ' + JSON.stringify(s1));
+      if (!s1b || s1b.disp === 'none' || !/xft-vwin/.test(s1b.cls)) bad.push('settings open settled ' + JSON.stringify(s1b));
+      if (!s2 || /xft-vwin/.test(s2.cls) || !/xft-vclose/.test(s2.cls) || s2.hidden !== false) bad.push('settings closing ' + JSON.stringify(s2));
+      if (!s3 || s3.hidden !== true || s3.disp !== 'none' || s3.cls !== 'xft-settings') bad.push('settings closed ' + JSON.stringify(s3));
+      if (!s4 || s4.hidden !== true || s4.disp !== 'none') bad.push('settings after Save ' + JSON.stringify(s4));
+      if (!s5 || s5.hidden !== true || s5.disp !== 'none') bad.push('settings after Save settled ' + JSON.stringify(s5));
+      if (!v0 || v0.ui !== 'function' || v0.win !== true) bad.push('viewer open ' + JSON.stringify(v0));
+      if (!v1 || !v1.close || /xft-vwin/.test(v1.cls)) bad.push('viewer closing ' + JSON.stringify(v1));
+      if (v2 !== true || v3 !== false || v4 !== false) bad.push('viewer removal timing: at 90ms ' + v2 + ', at 490ms ' + v3 + ', after the Close button ' + v4);
+            if (!/#xft-viewer\.xft-vclose\s*\{[^}]*(?:\.|0\.)16s[^}]*xft-out/.test(css) || !/#xft-viewer\.xft-vwin\s*\{[^}]*(?:\.|0\.)2s[^}]*xft-pop/.test(css) || !/#xft-panel\.xft-open\s*\{\s*transform:\s*translateX\(0(?:px)?\)/.test(css)) bad.push('animation rules: ' + css);
+      return bad.length ? bad : true;
     });
 
     // ---------- US-002 (0.35.0): the three menus + the search box ----------
@@ -1495,12 +1657,148 @@ async function phaseEmpty() {
   }
 }
 
+// 0.38.0 (US-005): the AI tab against a tiny local chat endpoint (the
+// native NDJSON wire shape, no external service): the streaming cadence and
+// the caret, the bubble identity across a reply, the renderer's tag set, the
+// composer. `slow` in a question makes the stream long enough to Stop
+async function startAiServer() {
+  const reqs = [];
+  const srv = createServer((req, res) => {
+    let body = '';
+    req.on('data', (c) => { body += c; });
+    req.on('end', () => {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*' }); res.end(); return; }
+      if (req.url === '/api/tags') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ models: [{ name: 'probe-model', details: { context_length: 8192 } }] })); return; }
+      if (req.url === '/api/chat' && req.method === 'POST') {
+        let b = {};
+        try { b = JSON.parse(body || '{}'); } catch (e) {}
+        const q = (b.messages || []).map((m) => String(m.content || '')).join('\n');
+        reqs.push({ stream: b.stream, think: b.think, model: b.model, n: (b.messages || []).length, thinkOff: 'think' in b });
+        const slow = /slow/.test(q);
+        const parts = slow ? ['**Hello** ', ...Array.from({ length: 40 }, (_, i) => 'w' + i + ' ')] : ['## Head\n', '**bold** *em* [link](https://example.test/x) `code`\n', 'line two\n\n', '- a\n- b\n\n1. c\n\n', '> quote\n\n', '```\npre\n```\n\n', '---\n', '### Sub\n\n#### Deep4\n\n##### Deep5\n\n', 'end'];
+        res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
+        let i = 0;
+        const t = setInterval(() => {
+          i++;
+          if (i <= parts.length) res.write(JSON.stringify({ message: { content: parts[i - 1] } }) + '\n');
+          else { res.write(JSON.stringify({ done: true }) + '\n'); clearInterval(t); res.end(); }
+        }, slow ? 120 : 70);
+        res.on('close', () => clearInterval(t)); // the client went away (Stop)
+        return;
+      }
+      res.writeHead(404); res.end();
+    });
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  return { port: srv.address().port, reqs, close: () => new Promise((r) => srv.close(() => r())) };
+}
+
+async function phaseAi() {
+  const fx = await startFixtureServer({ pages: 1, perPage: 3, imgUrl: () => [] });
+  const ai = await startAiServer();
+  const base = 'http://127.0.0.1:' + ai.port;
+  const b = await launch(9433, TMP + '/p5');
+  const { cdp } = b;
+  const logState = () => ev(cdp, `(() => { const log = document.querySelector('#xft-panel .xft-ai-log'); if (!log) return null; const pend = log.querySelector('.xft-ai-pend'); const btn = document.querySelector('#xft-panel .xft-ai-send'); return { kids: log.childNodes.length, roles: [...log.children].map((c) => c.classList.contains('xft-ai-pend') ? 'pend' : (c.className.match(/xft-ai-(user|asst|note|err)/) || ['', '?'])[1]).join(','), pend: pend ? pend.textContent : null, caret: pend ? !!pend.querySelector('.xft-ai-caret') : null, btn: btn.textContent, btnTitle: btn.title, disabled: document.querySelector('#xft-panel .xft-ai-clear').disabled, val: document.querySelector('#xft-panel .xft-ai-input').value }; })()`);
+  const type = (v) => ev(cdp, `(() => { const ta = document.querySelector('#xft-panel .xft-ai-input'); ta.ui({ value: ${JSON.stringify(v)} }); return true; })()`);
+  const key = (shift) => ev(cdp, `(() => { const ta = document.querySelector('#xft-panel .xft-ai-input'); const e = new KeyboardEvent('keydown', { key: 'Enter', shiftKey: ${shift ? 'true' : 'false'}, bubbles: true, cancelable: true }); ta.dispatchEvent(e); return e.defaultPrevented; })()`);
+  const waitDone = async (maxMs) => { let st = null; const t0 = Date.now(); for (; Date.now() - t0 < (maxMs || 8000); st = await logState(), await sleep(60)) { st = await logState(); if (st && !/pend/.test(st.roles) && st.kids > 0) break; } return st; };
+  try {
+    await boot(cdp, fx, { autoFetch: 0, rowCap: 500, mediaGroup: 'flat', aiModel: 'probe-model', aiBase: base }, { early: true });
+    await ev(cdp, `window.__ui.tab('ai').click(); true`); await sleep(500);
+    const sendSel = '#xft-panel .xft-ai-send';
+    const idle = await ev(cdp, `(() => { const ta = document.querySelector('#xft-panel .xft-ai-input'), btn = document.querySelector('${sendSel}'), bar = document.querySelector('#xft-panel .xft-ai-bar'); return { barCls: bar.className, barUi: typeof bar.ui, kids: bar.childNodes.length, taCls: ta.className, ph: ta.placeholder, btnText: btn.textContent, btnTitle: btn.title, btnUi: typeof btn.ui, icon: btn.querySelector('svg') && btn.querySelector('svg').innerHTML === window.__XFT_UI_FOR_TESTS.uiIcon('send').innerHTML, clearDis: document.querySelector('#xft-panel .xft-ai-clear').disabled }; })()`);
+    const PH = 'Ask about this thread… (Enter = send, Shift+Enter = newline)';
+    const bad = [];
+    if (idle.barCls !== 'xft-ai-bar' || idle.barUi !== 'function' || idle.kids !== 2 || idle.taCls !== 'xft-ai-input' || idle.ph !== PH || idle.btnText !== 'Send' || idle.btnTitle !== 'Send' || idle.btnUi !== 'function' || !idle.icon || idle.clearDis !== false) bad.push('composer idle ' + JSON.stringify(idle));
+    // Shift+Enter inserts a newline (not cancelled), Enter is cancelled = send
+    await type('line one');
+    const shiftPrevented = await key(true);
+    const n0 = ai.reqs.length;
+    // the observer records every log mutation: the pending text and the caret
+    await ev(cdp, `(() => { window.__aiPaints = []; const log = document.querySelector('#xft-panel .xft-ai-log'); new MutationObserver(() => { const pend = log.querySelector('.xft-ai-pend'); window.__aiPaints.push({ t: performance.now(), pend: pend ? pend.textContent : null, caret: pend ? !!pend.querySelector('.xft-ai-caret') : null, userSame: !window.__aiUser || log.querySelector('.xft-ai-user') === window.__aiUser }); }).observe(log, { childList: true, subtree: true, characterData: true }); window.__aiT0 = performance.now(); return true; })()`);
+    const enterPrevented = await key(false);
+    await ev(cdp, `window.__aiUser = document.querySelector('#xft-panel .xft-ai-user'); window.__aiPend = document.querySelector('#xft-panel .xft-ai-pend'); true`);
+    const justSent = await logState();
+    const running = await ev(cdp, `(() => { const btn = document.querySelector('${sendSel}'); return { btn: btn.textContent, title: btn.title, icon: btn.querySelector('svg').innerHTML === window.__XFT_UI_FOR_TESTS.uiIcon('square').innerHTML, clearDis: document.querySelector('#xft-panel .xft-ai-clear').disabled }; })()`);
+    const done = await waitDone();
+    const reqsFirst = ai.reqs.length; // read before the Stop and button sends below add their own
+    await sleep(200);
+    const paints = await ev(cdp, `window.__aiPaints`);
+    const final = await ev(cdp, `(() => { const log = document.querySelector('#xft-panel .xft-ai-log'); const asst = log.querySelector('.xft-ai-asst'); const tags = new Set(); for (const e of log.querySelectorAll('*')) tags.add(e.tagName); return { userSame: log.querySelector('.xft-ai-user') === window.__aiUser, userText: window.__aiUser.textContent, asstSame: asst === window.__aiPend, tags: [...tags].sort().join(','), strong: asst.querySelector('strong') && asst.querySelector('strong').textContent, h2: asst.querySelector('h2') && asst.querySelector('h2').textContent, h3: !!asst.querySelector('h3'), h4: !!asst.querySelector('h4'), noH5: !asst.querySelector('h5'), li: asst.querySelectorAll('li').length, a: asst.querySelector('a') && [asst.querySelector('a').getAttribute('href'), asst.querySelector('a').target, asst.querySelector('a').rel].join(' '), pre: asst.querySelector('pre code') && asst.querySelector('pre code').textContent, hr: !!asst.querySelector('hr'), quote: !!asst.querySelector('blockquote'), icode: asst.querySelector('code.xft-ai-icode') && asst.querySelector('code.xft-ai-icode').textContent, html: log.innerHTML.includes('<script') || log.innerHTML.includes('<img'), caretGone: !log.querySelector('.xft-ai-caret'), val: document.querySelector('#xft-panel .xft-ai-input').value, reqs: null }; })()`);
+    // Stop: a long stream, Stop keeps the partial and the button flips back to Send
+    await type('please be slow');
+    await key(false);
+    await sleep(1000); // 40 chunks at 120ms: still streaming, well past the first throttled paint
+    const mid = await logState();
+    await ev(cdp, `document.querySelector('${sendSel}').click(); true`);
+    await sleep(300);
+    const stopped = await logState();
+    const stoppedInfo = await ev(cdp, `(() => { const log = document.querySelector('#xft-panel .xft-ai-log'); const asst = [...log.querySelectorAll('.xft-ai-asst')].pop(); return { btn: document.querySelector('${sendSel}').textContent, title: document.querySelector('${sendSel}').title, starts: asst.textContent.slice(0, 8), kids: log.childNodes.length, pend: !!log.querySelector('.xft-ai-pend'), userSame: log.querySelector('.xft-ai-user') === window.__aiUser }; })()`);
+    // the button sends too (a click with a draft)
+    await type('via button'); await ev(cdp, `document.querySelector('${sendSel}').click(); true`); await sleep(100);
+    const viaBtn = await logState();
+    await waitDone();
+    // the caret span exists only while a reply is pending; after it lands the log holds no span
+    const BASE_TAGS = 'A,BLOCKQUOTE,BR,CODE,DIV,EM,H2,H3,H4,HR,LI,OL,P,PRE,STRONG,UL';
+    const pendPaints = paints.filter((p) => p.pend && p.pend !== '…');
+    const gaps = pendPaints.slice(1).map((p, i) => Math.round(p.t - pendPaints[i].t));
+    const sent = ai.reqs[0] || {};
+    // the three criteria read the same run
+    await ac('AC-27', 'streaming keeps the 150ms cadence and the caret; the user bubble is the same node before and after the reply; the pending bubble becomes the answer', async () => {
+      const b2 = [];
+      if (!done || done.roles !== 'user,asst' || done.kids !== 2) b2.push('after the reply ' + JSON.stringify(done));
+      if (!justSent || justSent.roles !== 'user,pend') b2.push('right after send ' + JSON.stringify(justSent));
+      if (!sent.stream || reqsFirst !== 1) b2.push('request shape ' + JSON.stringify(ai.reqs.slice(0, 1)) + ' count ' + reqsFirst);
+      // one paint per ~150ms at most (chunks arrive every 70ms), never one per chunk
+      if (pendPaints.length < 2 || gaps.some((g) => g < 100)) b2.push('cadence ' + JSON.stringify({ n: pendPaints.length, gaps }));
+      if (pendPaints.some((p) => p.caret !== true)) b2.push('caret ' + JSON.stringify(pendPaints.map((p) => p.caret)));
+      if (paints.some((p) => p.userSame === false)) b2.push('the user bubble node changed during the reply: ' + paints.filter((p) => !p.userSame).length + ' paints');
+      if (!final.userSame || final.userText !== 'line one' || !final.asstSame) b2.push('node identity ' + JSON.stringify({ userSame: final.userSame, userText: final.userText, asstSame: final.asstSame }));
+      if (!final.caretGone || final.val !== '') b2.push('after the reply ' + JSON.stringify({ caretGone: final.caretGone, val: final.val }));
+      return b2.length ? b2 : true;
+    });
+    await ac('AC-28', 'the markdown renderer goes through uiEl only: the base tag set, links locked to http(s) with target/rel, no innerHTML', async () => {
+      const b2 = [];
+      if (final.tags !== BASE_TAGS) b2.push('tags ' + final.tags);
+      if (final.strong !== 'bold' || final.h2 !== 'Head' || !final.h3 || !final.h4 || !final.noH5 || final.li !== 3 || final.a !== 'https://example.test/x _blank noopener noreferrer' || final.pre !== 'pre' || !final.hr || !final.quote || final.icode !== 'code') b2.push('render ' + JSON.stringify(final));
+      if (final.html) b2.push('raw html in the log');
+      const src = readFileSync(new URL('../src/rt-aitab.js', import.meta.url), 'utf8');
+      if (/document\.createElement|\.innerHTML\s*=/.test(src)) b2.push('rt-aitab.js still creates elements or writes innerHTML');
+      return b2.length ? b2 : true;
+    });
+    await ac('AC-28b', 'the composer keeps its placeholder; Enter sends, Shift+Enter is a newline (not cancelled), the button sends, and Send / Stop flip with the request', async () => {
+      const b2 = bad.slice();
+      if (n0 !== 0) b2.push('Shift+Enter sent a request');
+      if (enterPrevented !== true) b2.push('Enter was not cancelled (defaultPrevented ' + enterPrevented + ')');
+      if (sent.stream !== true || sent.think !== false || sent.model !== 'probe-model') b2.push('wire shape ' + JSON.stringify(ai.reqs));
+      if (!running || running.btn !== 'Stop' || running.title !== 'Stop' || !running.icon || running.clearDis !== true) b2.push('while running ' + JSON.stringify(running));
+      if (!done || done.btn !== 'Send' || done.btnTitle !== 'Send' || done.disabled !== false) b2.push('after the reply ' + JSON.stringify(done));
+      if (!mid || !/pend/.test(mid.roles) || !/^(\*\*Hello\*\*|Hello)/.test((mid.pend || '').replace(/\*/g, '')) || mid.btn !== 'Stop') b2.push('mid-stream ' + JSON.stringify(mid));
+      if (stoppedInfo.btn !== 'Send' || stoppedInfo.title !== 'Send' || !stoppedInfo.starts.startsWith('Hello') || stoppedInfo.pend || stoppedInfo.kids !== 4 || !stoppedInfo.userSame) b2.push('after Stop ' + JSON.stringify(stoppedInfo));
+      if (!viaBtn || !/user,pend/.test(viaBtn.roles) || ai.reqs.length < 3) b2.push('send by click ' + JSON.stringify(viaBtn) + ' reqs ' + ai.reqs.length);
+      return b2.length ? b2 : true;
+    });
+    const errs = await ev(cdp, `window.__uiJSErrors`);
+    check('no uncaught errors (AI phase)', errs.length === 0, errs.slice(0, 5).join(' ; '));
+  } finally {
+    b.kill();
+    await fx.close();
+    await ai.close();
+  }
+}
+
 rmSync(TMP, { recursive: true, force: true });
 mkdirSync(TMP, { recursive: true });
-await phaseMain();
-await phaseStop();
-await phaseDash();
-await phaseEmpty();
+// UI_PHASES=main,stop,dash,empty,ai (comma list) runs a subset — for iterating on one phase
+const only = process.env.UI_PHASES ? process.env.UI_PHASES.split(',').map((s) => s.trim()) : null;
+const phase = (name, fn) => (!only || only.includes(name)) ? fn() : null;
+await phase('main', phaseMain);
+await phase('stop', phaseStop);
+await phase('dash', phaseDash);
+await phase('empty', phaseEmpty);
+await phase('ai', phaseAi);
 const failed = results.filter((r) => !r.ok).length;
 console.log(`\n${results.length - failed}/${results.length} checks passed`);
 process.exit(failed ? 1 : 0);

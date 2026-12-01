@@ -34,7 +34,7 @@ test('bundle copy lock: no leaked ids, no lowercase settings labels', () => {
 test('bundle is a userscript with current version header', () => {
   const text = readFileSync(bundlePath, 'utf8');
   assert.ok(text.startsWith('// ==UserScript=='), 'meta header first');
-  assert.match(text, /@version\s+0\.37\.0/);
+  assert.match(text, /@version\s+0\.38\.0/);
   // 0.28.2: gofile albums default-on — the shipped default must carry the host
   assert.match(text, /albumHosts:\s*\['gofile\.io'\]/);
   assert.match(text, /@grant\s+GM_xmlhttpRequest/);
@@ -131,31 +131,77 @@ test('every input, textarea, label, details, summary and button comes from src/u
   assert.ok(!/createElement\(\s*['"]option['"]\s*\)/.test(bundle), 'bundle creates an <option>');
 });
 
-// 0.37.0 (AC-23b): the content migration — cells, headers, link rows, the
-// media builders, the viewer media and the replies widget create nothing
-// outside src/ui/rt-ui.js. The stage-5 / stage-6 files (surfaces, AI tab,
-// page widgets, the download save anchor, the thumb canvas) still create
-// elements and are listed here until their stage; stage 6 (L1) drops the list
-test('content migration: no document.createElement outside src/ui/rt-ui.js in the migrated files (AC-23b)', () => {
-  const PENDING = { 'rt-panel.js': 'stage 5 (uiSurface)', 'rt-aitab.js': 'stage 5 (uiMessage / uiRichText)', 'rt-sorter.js': 'stage 6 (page widgets)', 'rt-download.js': 'stage 6 (the save anchor)', 'rt-thumbcache.js': 'the OffscreenCanvas fallback canvas (media, not UI)' };
+// 0.37.0 (AC-23b) + 0.38.0: the content migration and the surface migration
+// — every file creates its DOM only through src/ui/rt-ui.js, apart from the
+// allowed sites below with their exact counts. The stage-6 files (page
+// widgets, the download save anchor, the thumb canvas) are listed until
+// their stage; a new site anywhere else fails here
+const CREATE_ALLOWED = {
+  'rt-boot.js': 1,        // the one <style> injection
+  'rt-sorter.js': 4,      // stage 6 (page widgets): the clone article, its head, its body, the marker
+  'rt-download.js': 1,    // stage 6 (the save anchor)
+  'rt-thumbcache.js': 1   // the OffscreenCanvas fallback canvas (media, not UI)
+};
+test('element creation: document.createElement only in src/ui/rt-ui.js and the allowed sites, with exact counts (AC-23b, AC-30)', () => {
   const seen = {};
   for (const [f, text] of listFragments()) {
     const n = (text.match(/document\.createElement\b/g) || []).length;
     if (n) seen[f] = n;
     if (f === 'ui/rt-ui.js') { assert.ok(n >= 1, 'rt-ui.js is the creation site'); continue; }
-    if (f === 'rt-boot.js') { assert.equal(n, 1, 'rt-boot.js creates the one <style> element'); assert.match(text, /createElement\('style'\)/); continue; }
-    if (PENDING[f]) continue;
-    assert.equal(n, 0, f + ' still calls document.createElement');
+    if (f === 'rt-boot.js') { assert.match(text, /createElement\('style'\)/); }
+    assert.equal(n, CREATE_ALLOWED[f] || 0, f + ' calls document.createElement ' + n + ' times (allowed: ' + (CREATE_ALLOWED[f] || 0) + ')');
   }
-  for (const f of Object.keys(PENDING)) assert.ok(seen[f], 'pending list is stale: ' + f + ' no longer creates elements — drop it');
+  for (const f of Object.keys(CREATE_ALLOWED)) assert.equal(seen[f], CREATE_ALLOWED[f], 'allow-list is stale for ' + f + ': found ' + (seen[f] || 0));
   // the one named exception: the SVG namespace call in the icon builder
   const icons = read('rt-icons.js');
   assert.equal((icons.match(/createElementNS\(/g) || []).length, 1, 'rt-icons.js builds its svg with createElementNS');
-  // the builders this story moved are gone from the fragments (rt-ui.js
+  // the builders the stories moved are gone from the fragments (rt-ui.js
   // only names the old one in a comment)
-  for (const [f, text] of listFragments()) if (f !== 'ui/rt-ui.js') assert.ok(!/\bbuildMediaEl\b|\bfaviconFor\b/.test(text), f + ' still names a builder that moved into rt-ui.js');
+  for (const [f, text] of listFragments()) if (f !== 'ui/rt-ui.js') assert.ok(!/\bbuildMediaEl\b|\bfaviconFor\b|\bmdRenderInto\b|\bmdInlineInto\b/.test(text), f + ' still names a builder that moved into rt-ui.js');
   const bundle = readFileSync(bundlePath, 'utf8');
   assert.ok(!/function buildMediaEl|\bfaviconFor\b/.test(bundle), 'bundle still holds buildMediaEl / faviconFor');
+});
+
+// 0.38.0 (AC-25, AC-27, AC-28): the surfaces and the AI tab are
+// component-built and written through ui() only: no innerHTML, no class /
+// text / hidden write on the migrated handles, the markdown renderer lives
+// in rt-ui.js
+test('surfaces and AI tab: panel, viewer and settings are uiSurface, the header texts uiText, the AI log uiMessage + uiRichText, the bar uiComposer; no innerHTML, no direct write on the migrated handles (AC-25, AC-27, AC-28)', () => {
+  const panel = read('rt-panel.js'), chrome = read('rt-chrome.js'), sv = read('rt-settingsview.js'), ai = read('rt-aitab.js'), render = read('rt-render.js'), ui = read('ui/rt-ui.js');
+  assert.match(panel, /panel = uiSurface\(\{ kind: 'panel' \}\)/);
+  assert.match(panel, /panel\.ui\(\{ open \}\)/);
+  assert.match(panel, /progressSpinEl = uiSpinner\(\{ hidden: true \}\)/);
+  assert.match(panel, /title = uiText\(\{ className: 'xft-title', value: 'xf-thread-tools' \}\)/);
+  assert.match(panel, /panelCountEl = uiText\(\{ className: 'xft-count', value: '0 items' \}\)/);
+  assert.match(panel, /settingsView\.ui\(\{ open: settingsView\.hidden \}\)/);
+  assert.match(chrome, /v = uiSurface\(\{ kind: 'viewer' \}\)/);
+  assert.match(chrome, /v\.ui\(\{ open: instant \? 'instant' : false \}\)/);
+  assert.match(chrome, /progressSpinEl\.ui\(\{ hidden: !busy \}\)/);
+  assert.match(sv, /uiSurface\(\{ kind: 'settings' \}\)/);
+  assert.match(sv, /wrap\.ui\(\{ open: 'instant' \}\)/);
+  assert.match(ai, /aiCtxEl = uiText\(\{ className: 'xft-ai-ctx'/);
+  assert.match(ai, /aiComposerEl = uiComposer\(\{/);
+  assert.ok((ai.match(/uiMessage\(\{/g) || []).length >= 3, 'the bubbles are uiMessage');
+  assert.ok((ai.match(/uiRichText\(null, mdParse\(/g) || []).length >= 3, 'assistant / pending content goes through uiRichText');
+  assert.match(ai, /uiMessage\(\{ role: 'pending'/); // its caret is the uiCaret inside uiMessage
+  // the renderer is in rt-ui.js and nowhere else; its tag set is the base set
+  assert.match(ui, /function uiRichText\(target, blocks\)/);
+  assert.match(ui, /function mdRenderInto\(/);
+  for (const [f, text] of [['rt-panel.js', panel], ['rt-chrome.js', chrome], ['rt-settingsview.js', sv], ['rt-aitab.js', ai], ['rt-render.js', render]]) {
+    assert.ok(!/\.innerHTML\s*=/.test(text), f + ' writes innerHTML');
+  }
+  const tags = [...ui.slice(ui.indexOf('function mdInlineInto'), ui.indexOf('function uiComposer')).matchAll(/tag: '([a-z0-9]+)'/g)].map((m) => m[1]);
+  for (const t of ['hr', 'pre', 'code', 'blockquote', 'li', 'p', 'strong', 'em', 'a', 'br']) assert.ok(tags.includes(t), 'renderer lost <' + t + '>');
+  assert.match(ui, /uiEl\(\{ tag: b\.t \}\)/); // ul / ol
+  assert.match(ui, /tag: 'h' \+ Math\.min\(4, Math\.max\(2, b\.level\)\)/);
+  assert.ok(!/innerHTML/.test(ui.slice(ui.indexOf('function mdInlineInto'), ui.indexOf('function uiComposer'))), 'renderer touches innerHTML');
+  // every later write on a migrated handle is a patch
+  for (const [f, text] of [['rt-panel.js', panel], ['rt-chrome.js', chrome], ['rt-settingsview.js', sv], ['rt-aitab.js', ai], ['rt-render.js', render]]) {
+    for (const v of ['progressEl', 'progressTextEl', 'progressSpinEl', 'panelCountEl', 'aiCtxEl', 'aiInputEl', 'aiComposerEl', 'linksBarEl', 'settingsView', 'panel']) {
+      assert.ok(!new RegExp('\\b' + v + '\\s*\\.\\s*(textContent|className|innerHTML)\\s*=|\\b' + v + '\\s*\\.\\s*hidden\\s*=|\\b' + v + '\\s*\\.\\s*classList\\.(add|remove|toggle)\\(').test(text), f + ' writes ' + v + ' outside ui()');
+    }
+  }
+  assert.ok(!/settingsCloseTimer/.test(panel), 'the settings close timer lives in uiSurface now');
 });
 
 // 0.37.0 (R19 / L6): every component function in src/ui/rt-ui.js has a row

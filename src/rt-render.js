@@ -253,9 +253,9 @@
         }
       }
       if (panelTab !== 'media') { // media count text is written by updateSubTabCounts (album wording)
-        panelCountEl.textContent = panelTab === 'links' && filtered.length !== items.length
+        panelCountEl.ui({ value: panelTab === 'links' && filtered.length !== items.length
           ? filtered.length + '/' + items.length + ' items'
-          : items.length + ' items';
+          : items.length + ' items' });
       }
       // build the new body OFF to the side — the old content must stay
       // mounted while building: wiping first (`textContent=''`) collapses the

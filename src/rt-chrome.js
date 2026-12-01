@@ -4,9 +4,10 @@
       const t = hub.progress.total ? (hub.progress.done + '/' + hub.progress.total) : '';
       const busy = !!hub.fetchRunning;
       if (progressEl) {
-        // the bare '3/3' pair said nothing about WHAT was counted
-        if (busy) progressEl.innerHTML = '<span class="xft-spinner" aria-hidden="true"></span>' + (t ? 'Page ' + t + '…' : '');
-        else progressEl.textContent = t ? 'Pages ' + t : '–';
+        // the bare '3/3' pair said nothing about WHAT was counted. The
+        // spinner inside the progress span and its text are patched (0.38.0)
+        progressSpinEl.ui({ hidden: !busy });
+        progressTextEl.ui({ value: busy ? (t ? 'Page ' + t + '…' : '') : (t ? 'Pages ' + t : '–') });
       }
       // while a fetch is in flight Refresh locks (no re-Refresh mid-run).
       // Stop ONLY works mid-fetch — abortRef halts the page walk into a
@@ -45,7 +46,7 @@
       if (panelOrdSel) panelOrdSel.ui({ hidden: t === 'ai' }); // sorting orders nothing on the AI tab
       panelJumpsHidden = t === 'ai'; // AI chat keeps its own scroll
       paintJumpBtns();
-      if (linksBarEl) linksBarEl.hidden = t !== 'links';
+      if (linksBarEl) linksBarEl.ui({ attrs: { hidden: t !== 'links' } });
       renderPanelBody();
     }
 
@@ -90,9 +91,9 @@
       };
       if (subtabsEl) subtabsEl.ui({ items: ['all', 'image', 'video', 'album'].map((k) => ({ value: k, label: labels[k] })) });
       if (panelCountEl && exact !== null) {
-        panelCountEl.textContent = panelSubTab === 'album'
+        panelCountEl.ui({ value: panelSubTab === 'album'
           ? c.album + ' items in ' + (c.albums || 0) + ((c.albums || 0) === 1 ? ' album' : ' albums')
-          : exact + ' items';
+          : exact + ' items' });
       }
       // Download affordance re-evaluates with the counts (0.21): an empty
       // active list means nothing to zip. Mid-run the button IS the stop
@@ -110,10 +111,9 @@
         viewerKeyHandler = null;
       }
       if (!v) return;
-      if (!instant) {
-        v.classList.add('xft-vclose');
-        setTimeout(() => v.remove(), 160);
-      } else v.remove();
+      // the viewer is a uiSurface (0.38.0): a close runs the 160ms xft-vclose
+      // animation and removes it; a navigation swap is instant
+      v.ui({ open: instant ? 'instant' : false });
     }
 
     function openViewerAt(i) {
@@ -122,8 +122,7 @@
       viewerIndex = i;
       const it = viewerItems[i];
       closeViewer(true); // navigation swaps instantly — no close animation
-      const v = uiEl({ tag: 'div', attrs: { id: 'xft-viewer' } });
-      if (!nav) v.classList.add('xft-vwin'); // animate only a fresh open
+      const v = uiSurface({ kind: 'viewer' }); // opened below: xft-vwin only on a fresh open
       const media = uiMedia({ kind: it.kind, url: it.url, thumb: false, pageUrl: it.page || '', poster: it.poster || '' });
       // every viewer media sits in a FIXED-HEIGHT stage so paging next/prev
       // never shifts the bar/filmstrip; the slot inside is sized to the
@@ -157,7 +156,7 @@
       fit.setAttribute('aria-pressed', 'false'); // 1:1 has no meaning for an embed player
       const close = uiButton({ label: 'Close', icon: 'x', iconOnly: true, onClick: closeViewer });
       bar.append(info, prev, next, go, dlOne, openOrig, fit, close);
-      v.append(bar, stage || mediaBox);
+      const kids = [bar, stage || mediaBox];
       if (viewerItems.length > 1) {
         const strip = uiEl({ tag: 'div', className: 'xft-viewer-strip' });
         const from = Math.max(0, viewerIndex - 15);
@@ -174,7 +173,7 @@
           th.addEventListener('click', () => openViewerAt(idx));
           strip.appendChild(th);
         }
-        v.appendChild(strip);
+        kids.push(strip);
         requestAnimationFrame(() => {
           const act = strip.querySelector('.xft-vthumb-active');
           if (act) act.scrollIntoView({ inline: 'center', block: 'nearest' });
@@ -186,6 +185,7 @@
       // controls (click = play/pause, not close).
       v.addEventListener('click', (e) => { if (e.target === v || e.target === stage) closeViewer(); });
       if (it.kind === 'image') media.addEventListener('click', () => closeViewer());
+      v.ui({ children: kids, open: !nav }); // animate only a fresh open
       document.body.appendChild(v);
       // cached-complete images never fire load — size their slot now
       if (it.kind === 'image' && media.complete && media.naturalWidth) {

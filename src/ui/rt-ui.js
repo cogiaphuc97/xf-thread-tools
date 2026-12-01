@@ -1,4 +1,4 @@
-// rt-ui: UI components: uiEl, uiIcon, uiSpinner, uiText, uiBadge, uiButton, uiLayout, uiProgress, uiProgressRow, uiNote, uiEmpty, uiTextInput, uiTextArea, uiCheckbox, uiField, uiCollapsible, uiTabs, uiMenu, uiEdgeTab, uiIconBox, uiMediaFrame, uiMedia, uiGroupHeader, uiLinkRow, uiTable — the only element-creation site; el.ui(patch) updates never rebuild nodes.
+// rt-ui: UI components: uiEl, uiIcon, uiSpinner, uiText, uiBadge, uiButton, uiLayout, uiProgress, uiProgressRow, uiNote, uiEmpty, uiTextInput, uiTextArea, uiCheckbox, uiField, uiCollapsible, uiTabs, uiMenu, uiEdgeTab, uiIconBox, uiMediaFrame, uiMedia, uiGroupHeader, uiLinkRow, uiTable, uiSurface, uiMessage, uiRichText, uiCaret, uiComposer — the only element-creation site; el.ui(patch) updates never rebuild nodes.
 // Order-preserving slice of main()'s body — shares main() scope; no imports.
     // Contract (src/ui/CLAUDE.md): uiX(props) returns ONE element that
     // carries el.ui(patch). A patch names only the props that changed and
@@ -1198,6 +1198,171 @@
       if (last < s.length) el.appendChild(document.createTextNode(s.slice(last)));
     }
 
+    // ---- uiSurface: a panel, the viewer, the settings drawer (0.38.0) ----
+    // kind (panel | viewer | settings — fixed at creation: panel writes
+    // #xft-panel.xft-panel, viewer #xft-viewer, settings .xft-settings),
+    // open (true = show; false = the close animation then hide / remove;
+    // 'instant' = hide / remove at once, the navigation swap and the Save),
+    // onClose (called when a close finished), children (a replacement
+    // patch). The component owns the animation classes: xft-open on the
+    // panel (a slide, no removal), xft-vwin / xft-vclose on the viewer and
+    // the settings drawer, and the timed removal on close (160ms). A close
+    // that is interrupted by an open cancels the timer.
+    const UI_SURFACE = { panel: { id: 'xft-panel', className: 'xft-panel' }, viewer: { id: 'xft-viewer', className: '' }, settings: { id: null, className: 'xft-settings' } };
+    function uiSurface(props) {
+      const p = props || {};
+      const k = UI_SURFACE[p.kind] ? p.kind : 'panel';
+      const st = { kind: k, open: false, onClose: null, children: p.children === undefined ? [] : p.children };
+      const el = uiEl({ tag: 'div', className: k === 'settings' ? 'xft-settings' : (k === 'viewer' ? '' : 'xft-panel'), attrs: UI_SURFACE[k].id ? { id: UI_SURFACE[k].id } : {}, children: p.children });
+      let timer = null;
+      const clearTimer = () => { if (timer) { clearTimeout(timer); timer = null; } };
+      const closeNow = () => { if (k === 'viewer') el.remove(); else el.hidden = true; if (st.onClose) st.onClose(); };
+      el.ui = (patch) => {
+        if (patch === undefined) return st;
+        const q = patch || {};
+        const was = st.open; // the state before this patch (a close only acts on an open surface)
+        Object.assign(st, q);
+        if ('children' in q) { el.replaceChildren(); uiAppend(el, q.children); }
+        if ('open' in q) {
+          if (k === 'panel') el.classList.toggle('xft-open', q.open === true);
+          else if (q.open === false && was === false) { /* never opened: nothing to close */ }
+          else {
+            clearTimer(); // a close interrupted by an open (or Save) cancels the timer
+            if (q.open === true) {
+              el.classList.remove('xft-vclose');
+              el.hidden = false;
+              requestAnimationFrame(() => { if (st.open === true) el.classList.add('xft-vwin'); });
+            } else if (q.open === 'instant') { el.classList.remove('xft-vwin'); closeNow(); }
+            else {
+              el.classList.remove('xft-vwin');
+              el.classList.add('xft-vclose');
+              timer = setTimeout(() => { timer = null; el.classList.remove('xft-vclose'); closeNow(); }, 160);
+            }
+          }
+        }
+      };
+      el.ui(p);
+      // the drawer starts closed (hidden); the panel and the viewer never
+      // carry [hidden]
+      if (k === 'settings') el.hidden = true;
+      return el;
+    }
+
+    // ---- uiMessage: one AI chat bubble (0.38.0) ----
+    // role (user | assistant | note | error | pending: the legacy class
+    // pair on one node), children (a string is ONE text node written in
+    // place — a user line, a note, an error; nodes / arrays replace the
+    // content — an assistant reply is uiRichText output). A pending bubble
+    // with node content ends in a uiCaret (created once, kept across
+    // patches); the bare '…' placeholder has none.
+    const UI_MESSAGE_ROLE = { user: 'xft-ai-user', assistant: 'xft-ai-asst', note: 'xft-ai-note', error: 'xft-ai-err', pending: 'xft-ai-asst xft-ai-pend' };
+    function uiMessage(props) {
+      const p = props || {};
+      const el = uiEl({ tag: 'div', className: 'xft-ai-m', children: p.children });
+      const st = { role: p.role || 'user', children: p.children === undefined ? [] : p.children };
+      let tn = null, caret = null;
+      el.ui = (patch) => {
+        if (patch === undefined) return st;
+        const q = patch || {};
+        Object.assign(st, q);
+        if ('children' in q) {
+          if (caret) { caret.remove(); caret = null; }
+          if (typeof q.children === 'string') {
+            if (!tn) { el.replaceChildren(); tn = document.createTextNode(''); el.appendChild(tn); }
+            if (tn.nodeValue !== q.children) tn.nodeValue = q.children;
+          } else { tn = null; el.replaceChildren(); uiAppend(el, q.children); }
+        }
+        const cls = 'xft-ai-m ' + (UI_MESSAGE_ROLE[st.role] || UI_MESSAGE_ROLE.user);
+        if (el.className !== cls) el.className = cls;
+        // the caret: a pending bubble with node content ends in one, the
+        // '…' placeholder and every other role do not
+        const wantCaret = st.role === 'pending' && tn === null && el.childNodes.length > 0;
+        if (wantCaret && !caret) { caret = uiCaret(); el.appendChild(caret); }
+        else if (!wantCaret && caret) { caret.remove(); caret = null; }
+      };
+      el.ui(p);
+      return el;
+    }
+
+    // ---- uiCaret: the streaming caret at the end of a pending bubble ----
+    function uiCaret() {
+      const el = uiEl({ tag: 'span', className: 'xft-ai-caret' });
+      const st = {};
+      el.ui = (patch) => st; // no props: ui() is a read
+      return el;
+    }
+
+    // ---- uiRichText: the markdown renderer (0.38.0; was mdRenderInto in ----
+    // rt-aitab.js). uiRichText(target, blocks) clears `target` and writes
+    // the blocks (pure mdParse tokens) into it through uiEl — elements and
+    // text nodes only, never innerHTML. Without a target it returns a fresh
+    // DocumentFragment holding the nodes (a uiMessage children value). The
+    // tag set is fixed: hr, pre, code, h2-h4, blockquote, ul, ol, li, p,
+    // strong, em, a, br
+    function mdInlineInto(el, segs) {
+      for (const s of segs) {
+        if (s.c === 'code') el.appendChild(uiEl({ tag: 'code', className: 'xft-ai-icode', children: s.s }));
+        else if (s.c === 'strong') el.appendChild(uiEl({ tag: 'strong', children: s.s }));
+        else if (s.c === 'em') el.appendChild(uiEl({ tag: 'em', children: s.s }));
+        else if (s.c === 'link') el.appendChild(uiEl({ tag: 'a', attrs: { href: s.href, target: '_blank', rel: 'noopener noreferrer' }, children: s.s })); // http(s) only, enforced at token level
+        else {
+          const parts = String(s.s).split('\n'); // soft newlines -> <br>
+          for (let k2 = 0; k2 < parts.length; k2++) {
+            if (k2) el.appendChild(uiEl({ tag: 'br' }));
+            if (parts[k2]) el.appendChild(document.createTextNode(parts[k2]));
+          }
+        }
+      }
+    }
+    function mdRenderInto(el, blocks) {
+      for (const b of blocks) {
+        if (b.t === 'hr') { el.appendChild(uiEl({ tag: 'hr' })); continue; }
+        if (b.t === 'code') { el.appendChild(uiEl({ tag: 'pre', className: 'xft-ai-code', children: uiEl({ tag: 'code', children: b.text }) })); continue; }
+        let wrap;
+        if (b.t === 'h') wrap = uiEl({ tag: 'h' + Math.min(4, Math.max(2, b.level)) });
+        else if (b.t === 'quote') wrap = uiEl({ tag: 'blockquote' });
+        else if (b.t === 'ul' || b.t === 'ol') {
+          wrap = uiEl({ tag: b.t });
+          for (const item of b.items) { const li = uiEl({ tag: 'li' }); mdInlineInto(li, item); wrap.appendChild(li); }
+          el.appendChild(wrap);
+          continue;
+        } else wrap = uiEl({ tag: 'p' });
+        mdInlineInto(wrap, b.segs);
+        el.appendChild(wrap);
+      }
+    }
+    function uiRichText(target, blocks) {
+      const into = target === undefined || target === null ? document.createDocumentFragment() : target;
+      if (into.replaceChildren) into.replaceChildren();
+      mdRenderInto(into, blocks || []);
+      return into;
+    }
+
+    // ---- uiComposer: the AI input bar (0.38.0) ----
+    // placeholder, value (the draft; typing updates it — call sites read
+    // .value on the bar's textarea, never write it), sendLabel, sendIcon,
+    // sendTitle (the send button), disabled (true = a request is in flight:
+    // the button is the Stop control and a click runs onStop; Enter still
+    // runs onSend — the call site decides what a pending Enter means), onSend
+    // (Enter without Shift, or the button), onStop. Structure: textarea +
+    // one icon-only uiButton (xft-ai-send), never rebuilt
+    function uiComposer(props) {
+      const p = props || {};
+      const st = { placeholder: null, value: '', sendLabel: '', sendIcon: null, sendTitle: null, disabled: false, onSend: null, onStop: null };
+      const ta = uiTextArea({ rows: 2, placeholder: p.placeholder, value: p.value, onInput: () => { st.value = ta.value; }, onKeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); st.value = ta.value; if (st.onSend) st.onSend(); } } });
+      const btn = uiButton({ iconOnly: true, className: 'xft-btn xft-ai-send', onClick: () => { if (st.disabled) { if (st.onStop) st.onStop(); } else if (st.onSend) st.onSend(); } });
+      const el = uiEl({ tag: 'div', className: 'xft-ai-bar', children: [ta, btn] });
+      el.ui = (patch) => {
+        if (patch === undefined) return st;
+        const q = patch || {};
+        Object.assign(st, q);
+        if ('placeholder' in q || 'value' in q) ta.ui({ placeholder: st.placeholder, value: st.value });
+        if ('sendLabel' in q || 'sendIcon' in q || 'sendTitle' in q) btn.ui({ label: st.sendLabel, icon: st.sendIcon, title: st.sendTitle });
+      };
+      el.ui(p);
+      return el;
+    }
+
     // test hook (the probes' only way to reach main()-scope functions):
     // the component constructors, for the contract checks in tests/ui-headless.mjs
-    window.__XFT_UI_FOR_TESTS = { uiEl, uiIcon, uiSpinner, uiText, uiBadge, uiButton, uiLayout, uiProgress, uiProgressRow, uiNote, uiEmpty, uiTextInput, uiTextArea, uiCheckbox, uiField, uiCollapsible, uiTabs, uiMenu, uiEdgeTab, uiIconBox, uiGroupHeader, uiLinkRow, uiMedia, uiMediaFrame, uiTable };
+    window.__XFT_UI_FOR_TESTS = { uiEl, uiIcon, uiSpinner, uiText, uiBadge, uiButton, uiLayout, uiProgress, uiProgressRow, uiNote, uiEmpty, uiTextInput, uiTextArea, uiCheckbox, uiField, uiCollapsible, uiTabs, uiMenu, uiEdgeTab, uiIconBox, uiGroupHeader, uiLinkRow, uiMedia, uiMediaFrame, uiTable, uiSurface, uiMessage, uiRichText, uiCaret, uiComposer };

@@ -64,8 +64,8 @@
 
     function setPanelOpen(open) {
       if (!panel) return;
-      panel.classList.toggle('xft-open', open);
       if (edgeTabEl) edgeTabEl.ui({ hidden: open });
+      panel.ui({ open });
       if (open) {
         rowLimit = settings.rowCap;
         renderPanelBody();
@@ -88,8 +88,7 @@
     // Links-tab toolbar: search box (matches link URL or author) + the two
     // column filters. Sits below the tab row, always visible on Links.
     function buildLinksBar() {
-      const bar = document.createElement('div');
-      bar.className = 'xft-linksbar';
+      const bar = uiEl({ tag: 'div', className: 'xft-linksbar', attrs: { hidden: true } });
       let debounce = 0;
       linkSearchEl = uiTextInput({ type: 'search', placeholder: 'Search link or user…', onInput: () => {
         clearTimeout(debounce);
@@ -118,7 +117,6 @@
         }
         return vals;
       }, () => linkDomainSel, (s) => { linkDomainSel = s; renderPanelBody(); }));
-      bar.hidden = true;
       return bar;
     }
 
@@ -130,39 +128,23 @@
     }
 
     // settings drawer: slide/drop in on open, fade out on close (the plain
-    // hidden flip is instant and reads as a glitch)
-    let settingsCloseTimer = null;
+    // hidden flip is instant and reads as a glitch). A uiSurface (0.38.0)
+    // owns the classes and the 160ms timer
     function toggleSettings() {
       if (!settingsView) return;
-      if (settingsCloseTimer) { clearTimeout(settingsCloseTimer); settingsCloseTimer = null; }
-      if (settingsView.hidden) {
-        settingsView.hidden = false;
-        settingsView.classList.remove('xft-vclose');
-        requestAnimationFrame(() => settingsView.classList.add('xft-vwin'));
-      } else {
-        settingsView.classList.remove('xft-vwin');
-        settingsView.classList.add('xft-vclose');
-        settingsCloseTimer = setTimeout(() => {
-          settingsCloseTimer = null;
-          settingsView.hidden = true;
-          settingsView.classList.remove('xft-vclose');
-        }, 160);
-      }
+      settingsView.ui({ open: settingsView.hidden });
     }
 
     function buildPanel() {
-      panel = document.createElement('div');
-      panel.id = 'xft-panel';
-      panel.className = 'xft-panel';
-
-      const head = document.createElement('div');
-      head.className = 'xft-head';
-      const title = document.createElement('span');
-      title.className = 'xft-title';
-      title.textContent = 'xf-thread-tools';
-      progressEl = document.createElement('span');
-      progressEl.className = 'xft-progress';
-      progressEl.textContent = '–';
+      // the shell is a uiSurface (0.38.0): #xft-panel.xft-panel, open =
+      // the xft-open slide. The header's texts are uiText with their legacy
+      // classes; the fetch indicator is a uiSpinner inside the progress
+      // span (rt-chrome patches both, never innerHTML)
+      panel = uiSurface({ kind: 'panel' });
+      const head = uiEl({ tag: 'div', className: 'xft-head' });
+      const title = uiText({ className: 'xft-title', value: 'xf-thread-tools' });
+      progressSpinEl = uiSpinner({ hidden: true });
+      progressEl = uiEl({ tag: 'span', className: 'xft-progress', children: [progressSpinEl, progressTextEl = uiText({ value: '–' })] });
       const cancelBtn = uiButton({ label: 'Stop', icon: 'square', onClick: () => { if (hub.abortRef) hub.abortRef.aborted = true; } });
       const refreshBtn = uiButton({ label: 'Refresh', onClick: () => {
         // Refresh = re-check EVERYTHING. Session failure state (broken marks,
@@ -187,13 +169,11 @@
       panelResumeBtn = resumeBtn;
       const gearBtn = uiButton({ label: 'Settings', icon: 'settings', iconOnly: true, onClick: () => toggleSettings() });
       const closeBtn = uiButton({ label: 'Close', icon: 'x', iconOnly: true, onClick: () => setPanelOpen(false) });
-      head.append(title, progressEl, cancelBtn, refreshBtn, resumeBtn, gearBtn, closeBtn);
+      head.ui({ children: [title, progressEl, cancelBtn, refreshBtn, resumeBtn, gearBtn, closeBtn] });
 
       const tabs = uiTabs({ items: [{ value: 'media', label: 'Media' }, { value: 'links', label: 'Links' }, { value: 'ai', label: 'AI' }], value: 'media', onChange: (v) => setTab(v) });
       tabsEl = tabs;
-      panelCountEl = document.createElement('span');
-      panelCountEl.className = 'xft-count';
-      panelCountEl.textContent = '0 items';
+      panelCountEl = uiText({ className: 'xft-count', value: '0 items' });
       // item-order control (0.23.0): ONE control for every tab — media
       // (all sub-tabs, all group modes) and links. Sits right of the item
       // count in the tab row; the count owns margin-left:auto, so this
@@ -239,8 +219,7 @@
       const dlBtn = uiButton({ label: 'Download', className: 'xft-btn xft-dlbtn', onClick: startBulkDownload });
       dlBtnEl = dlBtn;
       updateDlBtn();
-      const subR = document.createElement('div');
-      subR.className = 'xft-subr';
+      const subR = uiEl({ tag: 'div', className: 'xft-subr' });
       // tile selection menu: All / None over the current list (Ctrl+click
       // and Shift+click on tiles do the rest). Media tab only.
       selWrapEl = uiMenu({
@@ -251,7 +230,7 @@
           paintSelection();
         }
       });
-      subR.append(groupMenu, selWrapEl, dlBtn);
+      subR.ui({ children: [groupMenu, selWrapEl, dlBtn] });
       // media sub-tabs (All / Image / Video / Album), below the main tab row
       subtabsEl = uiTabs({
         className: 'xft-subtabs', itemClassName: 'xft-btn xft-subtab', variant: 'subtab', value: 'all', hidden: true,
@@ -280,8 +259,7 @@
       linksBarEl = buildLinksBar();
 
       settingsView = buildSettingsView();
-      panelBodyEl = document.createElement('div');
-      panelBodyEl.className = 'xft-body';
+      panelBodyEl = uiEl({ tag: 'div', className: 'xft-body' });
       // go-to-top / go-to-bottom shortcuts: each a floating uiButton (no
       // .xft-jumps wrapper). They are children of the PANEL, next to the
       // body, for two measured reasons: the body wipes its children on every
@@ -298,7 +276,7 @@
       // patches its text and visibility (0.36.0)
       noteEl = uiNote({ tone: 'warning', hidden: true });
 
-      panel.append(head, tabs, subtabsEl, dlBarEl, linksBarEl, settingsView, panelBodyEl, jumpTop, jumpBottom, noteEl);
+      panel.ui({ children: [head, tabs, subtabsEl, dlBarEl, linksBarEl, settingsView, panelBodyEl, jumpTop, jumpBottom, noteEl] });
       document.body.appendChild(panel);
       setTab('media');
       buildEdgeButton();

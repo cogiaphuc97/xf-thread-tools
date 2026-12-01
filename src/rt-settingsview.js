@@ -1,7 +1,9 @@
 // rt-settingsview: Settings form (General + Advanced groups, checkboxes for 1/0 flags, Save / Reset to defaults).
 // Order-preserving slice of main()'s scope — shares main() scope; no imports.
     function buildSettingsView() {
-      const wrap = uiEl({ tag: 'div', className: 'xft-settings' });
+      // the drawer is a uiSurface (0.38.0): xft-vwin / xft-vclose and the
+      // 160ms close timer live in the component; Save hides it at once
+      const wrap = uiSurface({ kind: 'settings' });
       // one row = a uiField (label span + control). `parent` lets the two
       // groups share it; the field is returned so Save / Reset can reach
       // its control (reads .value / .checked, writes through ui())
@@ -49,7 +51,7 @@
         settings.gofileSalt = inGfileSalt.value.trim().slice(0, 64);
         applyAnimOverride();
         saveSettings();
-        wrap.hidden = true;
+        wrap.ui({ open: 'instant' });
         setTab(panelTab);
       } });
       // Reset only fills the form with the defaults — nothing is stored
@@ -65,8 +67,7 @@
         inGfileSalt.ui({ value: DEFAULT_SETTINGS.gofileSalt });
       } });
       const foot = uiEl({ tag: 'div', className: 'xft-set-foot', children: [save, reset] });
-      wrap.append(general, advanced, foot);
-      wrap.hidden = true;
+      wrap.ui({ children: [general, advanced, foot] });
       return wrap;
     }
 

@@ -3,6 +3,7 @@
     // ---------- step 8: media panel ----------
     let panel = null;
     let progressEl = null;
+    let progressSpinEl = null, progressTextEl = null; // the fetch indicator inside progressEl (a uiSpinner + a uiText, 0.38.0)
     let panelBodyEl = null;
     let panelJumpsHidden = false; // AI tab: both jump buttons hide (its chat keeps its own scroll)
     let panelJumpTopHide = true, panelJumpBottomHide = false; // 400px rule, as last computed on scroll
