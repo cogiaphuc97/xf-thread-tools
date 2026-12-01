@@ -34,7 +34,7 @@ test('bundle copy lock: no leaked ids, no lowercase settings labels', () => {
 test('bundle is a userscript with current version header', () => {
   const text = readFileSync(bundlePath, 'utf8');
   assert.ok(text.startsWith('// ==UserScript=='), 'meta header first');
-  assert.match(text, /@version\s+0\.32\.1/);
+  assert.match(text, /@version\s+0\.32\.2/);
   // 0.28.2: gofile albums default-on — the shipped default must carry the host
   assert.match(text, /albumHosts:\s*\['gofile\.io'\]/);
   assert.match(text, /@grant\s+GM_xmlhttpRequest/);

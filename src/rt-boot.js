@@ -152,9 +152,8 @@
         '.xft-ghead.xft-gjump{cursor:pointer}',
         '.xft-glabel{font-size:12px;font-weight:600;color:hsl(var(--xft-fg));white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:70%}',
         '.xft-gline{flex:1 1 auto;border-top:1px solid hsl(var(--xft-border))}',
-        // video-tile hover (0.31): show the whole poster instead of its
-        // centre crop — CSS only, zero network
-        '.xft-cell:hover .xft-vtile img{object-fit:contain}',
+        // video-tile hover keeps the centre crop (cover): switching to
+        // contain on hover made a portrait poster shrink and pop (0.32.2)
         '.xft-vfit .xft-vslot img{max-width:none;max-height:none;width:auto;height:auto}',
         '.xft-vfit .xft-vslot{overflow:auto}',
         '.xft-galbum .xft-glabel{max-width:none;color:hsl(var(--xft-fg));text-decoration:none}',

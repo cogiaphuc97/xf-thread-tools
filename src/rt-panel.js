@@ -20,6 +20,8 @@
         if (performance.now() - programmaticScrollAt > 40) lastUserScrollAt = performance.now();
         // 400px rule (0.31): at the top of a list 'go to top' is a dead button
         if (panelJumpTop) panelJumpTop.hidden = panelBodyEl.scrollTop < 400;
+        // same 400px rule at the other end
+        if (panelJumpBottom) panelJumpBottom.hidden = panelBodyEl.scrollHeight - panelBodyEl.clientHeight - panelBodyEl.scrollTop < 400;
         queueRenderSlice();
       }, { passive: true });
       // wheel/touch input is UNAMBIGUOUSLY the user: rebuilds restore scroll
@@ -376,6 +378,7 @@
       panelJumpTop = jumpTop;
       jumpTop.hidden = true;
       jumpBottom.title = 'Go to bottom';
+      panelJumpBottom = jumpBottom;
       jumps.append(jumpTop, jumpBottom);
       panelJumpsEl = jumps;
       noteEl = document.createElement('div');

@@ -512,14 +512,17 @@ async function phaseMain() {
       // 101 rows = the 100 post links + the dual-listed album link; a favicon that 404s is removed, never counted
       return r.rows === 101 && r.fav >= 100 && r.copy === 101 && shown === 'Copied' && copied === firstHref && back === 'Copy' ? true : { r, shown, copied, firstHref, back };
     });
-    await ac('AC-S3-4', 'jump buttons: top hidden at scroll 0, visible at 1000', async () => {
+    await ac('AC-S3-4', 'jump buttons: each hidden within 400px of its end of the list', async () => {
+      const disp = (i) => ev(cdp, `getComputedStyle(document.querySelectorAll('#xft-panel .xft-jumpbtn')[${i}]).display`);
       await scrollBody(cdp, 0, 400);
-      const top0 = await ev(cdp, `getComputedStyle(document.querySelectorAll('#xft-panel .xft-jumpbtn')[0]).display`);
+      const top0 = await disp(0), bot0 = await disp(1);
       await scrollBody(cdp, 1000, 500);
-      const top1 = await ev(cdp, `getComputedStyle(document.querySelectorAll('#xft-panel .xft-jumpbtn')[0]).display`);
+      const top1 = await disp(0), bot1 = await disp(1);
       const size = await ev(cdp, `document.querySelectorAll('#xft-panel .xft-jumpbtn')[1].getBoundingClientRect().width`);
+      await ev(cdp, `(() => { const b = document.querySelector('#xft-panel .xft-body'); b.scrollTop = b.scrollHeight; return true; })()`); await sleep(500);
+      const topEnd = await disp(0), botEnd = await disp(1);
       await scrollBody(cdp, 0, 500);
-      return top0 === 'none' && top1 !== 'none' && size === 32 ? true : { top0, top1, size };
+      return top0 === 'none' && bot0 !== 'none' && top1 !== 'none' && bot1 !== 'none' && topEnd !== 'none' && botEnd === 'none' && size === 32 ? true : { top0, bot0, top1, bot1, topEnd, botEnd, size };
     });
     await ac('AC-S3-5', 'viewer Download saves exactly one file through the shared engine', async () => {
       await ev(cdp, `window.__uiSaves.length = 0; window.__ui.click(window.__ui.mediaCells()[2]); true`); await sleep(600);

@@ -6,6 +6,7 @@
     let panelBodyEl = null;
     let panelJumpsEl = null;
     let panelJumpTop = null;   // 'Go to top' — hidden until the body has scrolled
+    let panelJumpBottom = null; // 'Go to bottom' — hidden within 400px of the list end
     let panelCountEl = null;
     let panelCancelBtn = null;
     let panelRefreshBtn = null;
