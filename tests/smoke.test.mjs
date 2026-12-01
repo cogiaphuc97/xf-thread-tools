@@ -34,7 +34,7 @@ test('bundle copy lock: no leaked ids, no lowercase settings labels', () => {
 test('bundle is a userscript with current version header', () => {
   const text = readFileSync(bundlePath, 'utf8');
   assert.ok(text.startsWith('// ==UserScript=='), 'meta header first');
-  assert.match(text, /@version\s+0\.39\.0/);
+  assert.match(text, /@version\s+0\.39\.1/);
   // 0.28.2: gofile albums default-on — the shipped default must carry the host
   assert.match(text, /albumHosts:\s*\['gofile\.io'\]/);
   assert.match(text, /@grant\s+GM_xmlhttpRequest/);
@@ -215,7 +215,7 @@ test('every component in src/ui/rt-ui.js is documented in src/ui/CLAUDE.md and e
   const names = [...ui.matchAll(/^\s*function (ui[A-Z]\w*)\(/gm)].map((m) => m[1]).filter((n) => !HELPERS.includes(n));
   for (const must of ['uiTextInput', 'uiTextArea', 'uiCheckbox', 'uiField', 'uiCollapsible', 'uiTabs', 'uiMenu', 'uiEdgeTab']) assert.ok(names.includes(must), must + ' missing');
   const guidePath = path.join(SRC, 'ui', 'CLAUDE.md');
-  if (!require('fs').existsSync(guidePath)) return; // not committed: the lock skips when absent
+  if (!require('fs').existsSync(guidePath)) { console.log('NOTE: src/ui/CLAUDE.md is absent on this clone (it is never committed), so the guide lock (R19 / AC-33b) is not checked here'); return; }
   const guide = readFileSync(guidePath, 'utf8');
   for (const n of names) assert.ok(new RegExp('\\| `' + n + '` \\|').test(guide), n + ' has no row in src/ui/CLAUDE.md');
   const hook = ui.match(/window\.__XFT_UI_FOR_TESTS = \{([^}]*)\}/)[1];
@@ -269,7 +269,8 @@ test('L2: inline style writes live in src/ui/rt-ui.js; the virtualizer is the on
   const seen = {};
   for (const [f, text] of listFragments()) {
     if (f === 'ui/rt-ui.js') continue;
-    const w = (text.match(/\.style\.[a-zA-Z]+\s*=[^=]/g) || []).length;
+    // property writes, setProperty / removeProperty, cssText, bracket writes
+    const w = (text.match(/\.style\.(?:[a-zA-Z]+\s*=[^=]|(?:set|remove)Property\(|cssText\s*=[^=]|\[)/g) || []).length;
     if (w) seen[f] = w;
     assert.equal(w, STYLE_ALLOWED[f] || 0, f + ' writes an inline style ' + w + ' time(s) (allowed: ' + (STYLE_ALLOWED[f] || 0) + ')');
   }
@@ -314,7 +315,8 @@ const SINGLE_USE_OK = {
   uiCaret: 'built into uiMessage: the end of a streaming reply'
 };
 test('L5: every component is used at least twice, or is on the single-use allow-list (R6)', () => {
-  const all = listFragments().map(([f, t]) => t).join('\n');
+  // comments stripped: a component named in a comment is not a call site
+  const all = listFragments().map(([f, t]) => t.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|[^:])\/\/[^\n]*/g, '$1')).join('\n');
   const names = [...read('ui/rt-ui.js').matchAll(/^\s{4}function (ui[A-Z]\w*)\(/gm)].map((m) => m[1]);
   assert.ok(names.length >= 20, 'component count ' + names.length);
   for (const n of names) {

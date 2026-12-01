@@ -573,14 +573,14 @@ async function phaseMain() {
         out.mediaTiles = [vt.tagName, vt.className, et.tagName, et.className].join('|');
         // uiMediaFrame: the overlay is created on stalled / broken, removed on ok
         const a = U.uiEl({ tag: 'i', children: 'a' }), b = U.uiEl({ tag: 'b', children: 'b' });
-        const fr = U.uiMediaFrame({ state: 'loading', fit: false, className: 'xft-cell', attrs: { 'data-xft-url': 'u' }, children: [a, b] }); host.appendChild(fr);
+        const fr = U.uiMediaFrame({ state: 'loading', className: 'xft-cell', attrs: { 'data-xft-url': 'u' }, children: [a, b] }); host.appendChild(fr);
         const k0 = [...fr.childNodes];
-        fr.ui({ state: 'stalled', fit: true });
+        fr.ui({ state: 'stalled' });
         const note1 = fr.lastChild;
         out.frameStalled = { kids: [...fr.childNodes].slice(0, 2).every((n, i) => n === k0[i]), n: fr.childNodes.length, cls: fr.className, note: note1.className, text: note1.textContent, tn: note1.firstChild.firstChild.nodeType, fit: fr.classList.contains('xft-vfit'), url: fr.dataset.xftUrl };
         fr.ui({ state: 'broken' });
         out.frameBroken = { same: fr.lastChild === note1, text: note1.textContent, cls: fr.className };
-        fr.ui({ state: 'ok', fit: false });
+        fr.ui({ state: 'ok' });
         out.frameOk = { n: fr.childNodes.length, kidsSame: [...fr.childNodes].every((n, i) => n === k0[i]), cls: fr.className, read: fr.ui().state };
         const c2 = U.uiEl({ tag: 'i', children: 'c2' });
         fr.ui({ children: [c2] }); out.frameChildren = [fr.childNodes.length, fr.firstChild === c2].join('|');
@@ -610,8 +610,8 @@ async function phaseMain() {
       if (!L3 || L3.kids !== 1 || !L3.imgGone || L3.cls !== 'xft-lrow') bad.push('uiLinkRow cleared ' + JSON.stringify(L3));
       if (MI.tag !== 'IMG' || MI.src !== '/img/2.png' || MI.read !== 'video|true|/img/xyz|/p.jpg' || MI.cls !== '') bad.push('uiMedia ' + JSON.stringify(MI));
       if (MT !== 'DIV|xft-vtile|DIV|xft-vtile') bad.push('uiMedia tiles ' + MT);
-      if (!FS.kids || FS.n !== 3 || FS.cls !== 'xft-cell xft-frame xft-vfit xft-stalled' || FS.note !== 'xft-frame-note' || FS.text !== 'retrying' || FS.tn !== 3 || !FS.fit || FS.url !== 'u') bad.push('uiMediaFrame stalled ' + JSON.stringify(FS));
-      if (!FB.same || FB.text !== 'broken link' || FB.cls !== 'xft-cell xft-frame xft-vfit xft-broken') bad.push('uiMediaFrame broken ' + JSON.stringify(FB));
+      if (!FS.kids || FS.n !== 3 || FS.cls !== 'xft-cell xft-frame xft-stalled' || FS.note !== 'xft-frame-note' || FS.text !== 'retrying' || FS.tn !== 3 || FS.url !== 'u') bad.push('uiMediaFrame stalled ' + JSON.stringify(FS));
+      if (!FB.same || FB.text !== 'broken link' || FB.cls !== 'xft-cell xft-frame xft-broken') bad.push('uiMediaFrame broken ' + JSON.stringify(FB));
       if (!FO || FO.n !== 2 || !FO.kidsSame || FO.cls !== 'xft-cell xft-frame' || FO.read !== null) bad.push('uiMediaFrame ok ' + JSON.stringify(FO));
       if (FC !== '1|true') bad.push('uiMediaFrame children ' + FC);
       if (T.head !== 'X' || T.n !== 2 || !T.first || T.second !== '3' || T.cls !== 'xft-rtable xft-table xft-table-host' || T.read !== 'true|e2') bad.push('uiTable ' + JSON.stringify(T));
@@ -640,6 +640,8 @@ async function phaseMain() {
         out.settings3 = { hidden: sf.hidden, cls: sf.className, closed };
         // the viewer kind: #xft-viewer, removed from its parent after the close animation; 'instant' removes at once
         const vw = U.uiSurface({ kind: 'viewer', open: true, onClose: () => closed++ }); host.appendChild(vw); await frame(); await frame();
+        // fit belongs to the surface (0.39.1): the viewer's 1:1 toggle is xft-vfit on the viewer itself
+        vw.ui({ fit: true }); const fitOn = vw.classList.contains('xft-vfit'); vw.ui({ fit: false }); out.viewerFit = fitOn && !vw.classList.contains('xft-vfit') && vw.ui().fit === false;
         out.viewer1 = { id: vw.id, cls: vw.className, hidden: vw.hidden, attached: vw.isConnected };
         vw.ui({ open: false }); out.viewer2 = { cls: vw.className, attached: vw.isConnected }; await tick(60); out.viewer2.attached60 = vw.isConnected; await tick(200);
         out.viewer3 = { attached: vw.isConnected, closed };
@@ -694,6 +696,7 @@ async function phaseMain() {
         if (out.viewer1.id !== 'xft-viewer' || out.viewer1.cls !== 'xft-vwin' || out.viewer1.hidden !== false || !out.viewer1.attached) bad.push('uiSurface viewer1 ' + JSON.stringify(out.viewer1));
         if (out.viewer2.cls !== 'xft-vclose' || !out.viewer2.attached || !out.viewer2.attached60) bad.push('uiSurface viewer2 ' + JSON.stringify(out.viewer2));
         if (out.viewer3.attached || out.viewer3.closed !== 2 || out.viewer4.attached) bad.push('uiSurface viewer3 ' + JSON.stringify(out.viewer3) + JSON.stringify(out.viewer4));
+        if (out.viewerFit !== true) bad.push('uiSurface fit toggle ' + out.viewerFit);
         if (out.panel1.id !== 'xft-panel' || out.panel1.cls !== 'xft-panel xft-open' || out.panel1.hidden !== false || out.panel1.text !== 'x' || out.panel2.cls !== 'xft-panel' || !out.panel2.attached) bad.push('uiSurface panel ' + JSON.stringify(out.panel1) + JSON.stringify(out.panel2));
         if (out.msg1.cls !== 'xft-ai-m xft-ai-note' || out.msg1.text !== 'n2' || !out.msg1.same || out.msg1.kids !== 1) bad.push('uiMessage 1 ' + JSON.stringify(out.msg1));
         if (out.msg2.cls !== 'xft-ai-m xft-ai-asst' || out.msg2.kids !== 1 || !out.msg2.same) bad.push('uiMessage 2 ' + JSON.stringify(out.msg2));

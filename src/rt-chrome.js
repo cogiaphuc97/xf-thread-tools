@@ -149,7 +149,8 @@
       const openOrig = uiButton({ label: 'Open original', title: 'Open the file in a new tab', onClick: () => { try { window.open(it.url, '_blank', 'noopener'); } catch (e) {} } });
       // the label names the CURRENT mode; aria-pressed carries the state
       const fit = uiButton({ label: 'Fit', title: 'Switch between fit-to-stage and natural size', hidden: it.kind !== 'image', onClick: () => {
-        const on = v.classList.toggle('xft-vfit');
+        v.ui({ fit: !v.ui().fit }); // the viewer surface owns xft-vfit
+        const on = v.ui().fit;
         fit.ui({ label: on ? '1:1' : 'Fit' });
         fit.setAttribute('aria-pressed', on ? 'true' : 'false');
       } });

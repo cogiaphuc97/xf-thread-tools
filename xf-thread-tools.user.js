@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.39.0
+// @version      0.39.1
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -1950,6 +1950,10 @@
         if (st.className) el.className = st.className;
         uiSetAttrs(el, p.attrs || {});
         uiAppend(el, p.children);
+        // ui: false = the caller installs its own ui() on this element (every
+        // component does): the generic one would be allocated and thrown away,
+        // which on a tile means three dead closures per cell (R15)
+        if (p.ui === false) return el;
         el.ui = (patch) => {
           const q = patch || {};
           if ('className' in q && (q.className || '') !== st.className) { st.className = q.className || ''; el.className = st.className; }
@@ -1998,7 +2002,7 @@
       // ---- uiSpinner: fetch indicator (label is the tooltip) ----
       function uiSpinner(props) {
         const st = { label: null, hidden: false };
-        const el = uiEl({ tag: 'span', className: 'xft-spinner', attrs: { 'aria-hidden': 'true' } });
+        const el = uiEl({ ui: false, tag: 'span', className: 'xft-spinner', attrs: { 'aria-hidden': 'true' } });
         el.ui = (patch) => {
           Object.assign(st, patch || {});
           if (st.label === null || st.label === undefined) el.removeAttribute('title'); else el.setAttribute('title', String(st.label));
@@ -2044,7 +2048,7 @@
       function uiText(props) {
         const p = props || {};
         const tn = document.createTextNode('');
-        const el = uiEl({ tag: 'span', className: 'xft-text', children: tn });
+        const el = uiEl({ ui: false, tag: 'span', className: 'xft-text', children: tn });
         const state = { anchor: tn, tn, icon: null, iconNode: null };
         const st = { value: '', icon: null, tone: null, size: null, weight: null, numeric: false, truncate: false, align: null, title: null, grow: false, className: '' };
         let last = null;
@@ -2070,7 +2074,7 @@
       function uiBadge(props) {
         const p = props || {};
         const tn = document.createTextNode('');
-        const el = uiEl({ tag: 'span', className: 'xft-badge', children: tn });
+        const el = uiEl({ ui: false, tag: 'span', className: 'xft-badge', children: tn });
         const state = { anchor: tn, tn, icon: null, iconNode: null };
         const st = { label: '', icon: null, tone: null, size: null, title: null, corner: null, className: '' };
         let last = null;
@@ -2116,7 +2120,7 @@
         };
         const tn = document.createTextNode(st.label);
         const span = uiEl({ tag: 'span', children: tn });
-        const b = uiEl({ tag: 'button', attrs: Object.assign({ type: 'button' }, p.attrs || {}) });
+        const b = uiEl({ ui: false, tag: 'button', attrs: Object.assign({ type: 'button' }, p.attrs || {}) });
         const state = { anchor: span, tn, icon: null, iconNode: null, tail: null, tailIcon: null };
         b.appendChild(span);
         b.addEventListener('click', (e) => { if (st.onClick) st.onClick(e); });
@@ -2170,7 +2174,7 @@
       // direction, align, gap (px), grow, scroll, className, children
       function uiLayout(props) {
         const p = props || {};
-        const el = uiEl({ tag: 'div', className: 'xft-layout', children: p.children });
+        const el = uiEl({ ui: false, tag: 'div', className: 'xft-layout', children: p.children });
         const st = { direction: 'row', align: null, gap: null, grow: false, scroll: false, className: '' };
         let last = null;
         el.ui = (patch) => {
@@ -2197,7 +2201,7 @@
       function uiProgress(props) {
         const p = props || {};
         const fill = uiEl({ tag: p.fillTag || 'i', className: 'xft-progress-fill' });
-        const el = uiEl({ tag: 'div', className: 'xft-progress', children: fill });
+        const el = uiEl({ ui: false, tag: 'div', className: 'xft-progress', children: fill });
         const st = { value: 0, max: 0, tone: null, className: '' };
         let last = null;
         el.ui = (patch) => {
@@ -2227,7 +2231,7 @@
         const bar = uiProgress({ className: 'xft-dlrowbar', fillTag: 'b' });
         const pct = uiText({ className: 'xft-dlrowpct' });
         const meta = uiText({ className: 'xft-dlrowmeta' });
-        const el = uiEl({ tag: 'div', className: 'xft-progress-row xft-dlrow', children: [name, bar, pct, meta] });
+        const el = uiEl({ ui: false, tag: 'div', className: 'xft-progress-row xft-dlrow', children: [name, bar, pct, meta] });
         const st = { label: '', title: null, value: 0, max: 0, percent: null, icon: null, meta: '', badge: null, tone: null };
         el.ui = (patch) => {
           if (patch === undefined) return st;
@@ -2249,7 +2253,7 @@
       // the panel's note line; nodes / arrays replace the content)
       function uiNote(props) {
         const p = props || {};
-        const el = uiEl({ tag: 'div', className: 'xft-note', children: p.children });
+        const el = uiEl({ ui: false, tag: 'div', className: 'xft-note', children: p.children });
         const st = { tone: null, hidden: false, children: p.children === undefined ? [] : p.children };
         let tn = null;
         el.ui = (patch) => {
@@ -2276,7 +2280,7 @@
       function uiEmpty(props) {
         const p = props || {};
         const msg = uiText({ value: p.message });
-        const el = uiEl({ tag: 'div', className: 'xft-empty', children: msg });
+        const el = uiEl({ ui: false, tag: 'div', className: 'xft-empty', children: msg });
         const st = { message: '', busy: false, className: '' };
         el.ui = (patch) => {
           if (patch === undefined) return st;
@@ -2294,7 +2298,7 @@
       // updates the stored value; a patch writes it only when it differs
       function uiTextInput(props) {
         const p = props || {};
-        const el = uiEl({ tag: 'input', className: 'xft-input' });
+        const el = uiEl({ ui: false, tag: 'input', className: 'xft-input' });
         const st = { value: '', placeholder: null, type: 'text', size: null, grow: false, title: null, onInput: null, onChange: null };
         el.addEventListener('input', () => { st.value = el.value; if (st.onInput) st.onInput(); });
         el.addEventListener('change', () => { if (st.onChange) st.onChange(); });
@@ -2322,7 +2326,7 @@
       // value, placeholder, rows, grow, onInput, onKeydown
       function uiTextArea(props) {
         const p = props || {};
-        const el = uiEl({ tag: 'textarea', className: 'xft-ai-input' });
+        const el = uiEl({ ui: false, tag: 'textarea', className: 'xft-ai-input' });
         const st = { value: '', placeholder: null, rows: null, grow: false, onInput: null, onKeydown: null };
         el.addEventListener('input', () => { st.value = el.value; if (st.onInput) st.onInput(); });
         el.addEventListener('keydown', (e) => { if (st.onKeydown) st.onKeydown(e); });
@@ -2354,7 +2358,7 @@
       function uicbChange(e) { const f = uiCheckboxHandlers.get(e.currentTarget); if (f) f(); }
       function uiCheckbox(props) {
         const p = props || {};
-        const el = uiEl({ tag: 'input', attrs: { type: 'checkbox' } });
+        const el = uiEl({ ui: false, tag: 'input', attrs: { type: 'checkbox' } });
         const st = { checked: false, label: null, title: null, tabIndex: null, value: null, onChange: null, className: 'xft-check' };
         uiCheckboxHandlers.set(el, null);
         el.addEventListener('change', uicbChange);
@@ -2383,7 +2387,7 @@
       function uiField(props) {
         const p = props || {};
         const lab = uiText({ value: p.label });
-        const el = uiEl({ tag: 'label', className: 'xft-set-row', children: [lab] });
+        const el = uiEl({ ui: false, tag: 'label', className: 'xft-set-row', children: [lab] });
         const st = { label: '', control: null, hint: null };
         let ctrls = [], hintEl = null;
         el.ui = (patch) => {
@@ -2415,7 +2419,7 @@
         const p = props || {};
         const tn = document.createTextNode('');
         const body = uiEl({ tag: 'div', className: 'xft-set-group', children: p.children });
-        const el = uiEl({ tag: 'details', className: 'xft-set-adv', children: [uiEl({ tag: 'summary', children: tn }), body] });
+        const el = uiEl({ ui: false, tag: 'details', className: 'xft-set-adv', children: [uiEl({ tag: 'summary', children: tn }), body] });
         const st = { label: '', open: false, children: p.children === undefined ? [] : p.children };
         el.ui = (patch) => {
           if (patch === undefined) return st;
@@ -2440,7 +2444,7 @@
       function uiTabs(props) {
         const p = props || {};
         const st = { items: [], value: null, size: null, hidden: false, onChange: null, className: 'xft-tabs', itemClassName: 'xft-btn xft-tab', variant: 'tab', children: [] };
-        const el = uiEl({ tag: 'div', className: st.className });
+        const el = uiEl({ ui: false, tag: 'div', className: st.className });
         const btns = new Map();
         let trailing = [];
         const itemLabel = (it) => it.count === undefined || it.count === null ? it.label : it.label + ' ' + it.count;
@@ -2616,7 +2620,7 @@
       }
       function uiIconBox(props) {
         const p = props || {};
-        const el = uiEl({ tag: 'img', className: p.className || 'xft-iconbox', attrs: { alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' } });
+        const el = uiEl({ ui: false, tag: 'img', className: p.className || 'xft-iconbox', attrs: { alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' } });
         const st = { src: null, fallback: null, size: null, title: null, className: p.className || 'xft-iconbox' };
         let tn = null; // the fallback text node, once the img was replaced
         el.addEventListener('error', () => {
@@ -2656,8 +2660,8 @@
       const UI_FRAME_NOTE = { stalled: 'retrying', broken: 'broken link' };
       function uiMediaFrame(props) {
         const p = props || {};
-        const st = { state: null, fit: false, className: p.className || '' };
-        const el = uiEl({ tag: 'div', className: ((p.className || '') + ' xft-frame').trim(), attrs: p.attrs || {}, children: p.children });
+        const st = { state: null, className: p.className || '' };
+        const el = uiEl({ ui: false, tag: 'div', className: ((p.className || '') + ' xft-frame').trim(), attrs: p.attrs || {}, children: p.children });
         let note = null;
         const paintState = () => {
           const s = UI_FRAME_CLASS[st.state] ? st.state : null;
@@ -2674,7 +2678,6 @@
           Object.assign(st, q);
           if ('children' in q) { el.replaceChildren(); uiAppend(el, q.children); }
           if ('className' in q) el.className = ((st.className || '') + ' xft-frame').trim();
-          if ('fit' in q) el.classList.toggle('xft-vfit', !!st.fit);
           // box: the frame's own pixel size (the viewer image slot is sized to the image's aspect)
           if ('box' in q) {
             const bx = q.box;
@@ -2994,7 +2997,7 @@
         const p = props || {};
         const st = { icon: null, label: '', href: null, title: null, count: null, action: null, sub: false, onJump: null };
         const line = uiEl({ tag: 'span', className: 'xft-gline' });
-        const el = uiEl({ tag: 'div', className: 'xft-ghead xft-grouphead', children: line });
+        const el = uiEl({ ui: false, tag: 'div', className: 'xft-ghead xft-grouphead', children: line });
         let iconBox = null, labelEl = null, labelTn = null, countEl = null, countTn = null, actionEl = null;
         el.addEventListener('click', (e) => { if (st.onJump) st.onJump(e); });
         el.ui = (patch) => {
@@ -3049,7 +3052,7 @@
         const link = uiEl({ tag: 'a', attrs: { target: '_blank', rel: 'noopener noreferrer' }, children: tn });
         const copy = uiButton({ label: 'Copy', className: 'xft-btn xft-lcopy', onClick: (e) => { if (st.onCopy) st.onCopy(e); } });
         const cell = uiEl({ tag: 'div', className: 'xft-lcell-link', children: [link, copy] });
-        const row = uiEl({ tag: 'div', className: 'xft-lrow xft-linkrow', children: cell });
+        const row = uiEl({ ui: false, tag: 'div', className: 'xft-lrow xft-linkrow', children: cell });
         let favicon = null, noteEl = null, noteTn = null, spacerEl = null;
         row.ui = (patch) => {
           if (patch === undefined) return st;
@@ -3153,8 +3156,8 @@
       function uiSurface(props) {
         const p = props || {};
         const k = UI_SURFACE[p.kind] ? p.kind : 'panel';
-        const st = { kind: k, open: false, onClose: null, children: p.children === undefined ? [] : p.children };
-        const el = uiEl({ tag: 'div', className: k === 'settings' ? 'xft-settings' : (k === 'viewer' ? '' : 'xft-panel'), attrs: UI_SURFACE[k].id ? { id: UI_SURFACE[k].id } : {}, children: p.children });
+        const st = { kind: k, open: false, fit: false, onClose: null, children: p.children === undefined ? [] : p.children };
+        const el = uiEl({ ui: false, tag: 'div', className: k === 'settings' ? 'xft-settings' : (k === 'viewer' ? '' : 'xft-panel'), attrs: UI_SURFACE[k].id ? { id: UI_SURFACE[k].id } : {}, children: p.children });
         let timer = null;
         const clearTimer = () => { if (timer) { clearTimeout(timer); timer = null; } };
         const closeNow = () => { if (k === 'viewer') el.remove(); else el.hidden = true; if (st.onClose) st.onClose(); };
@@ -3164,6 +3167,8 @@
           const was = st.open; // the state before this patch (a close only acts on an open surface)
           Object.assign(st, q);
           if ('children' in q) { el.replaceChildren(); uiAppend(el, q.children); }
+          // fit: the viewer's 1:1 toggle (xft-vfit on the viewer; the CSS keys on it)
+          if ('fit' in q) el.classList.toggle('xft-vfit', !!st.fit);
           if ('open' in q) {
             if (k === 'panel') el.classList.toggle('xft-open', q.open === true);
             else if (q.open === false && was === false) { /* never opened: nothing to close */ }
@@ -3199,7 +3204,7 @@
       const UI_MESSAGE_ROLE = { user: 'xft-ai-user', assistant: 'xft-ai-asst', note: 'xft-ai-note', error: 'xft-ai-err', pending: 'xft-ai-asst xft-ai-pend' };
       function uiMessage(props) {
         const p = props || {};
-        const el = uiEl({ tag: 'div', className: 'xft-ai-m', children: p.children });
+        const el = uiEl({ ui: false, tag: 'div', className: 'xft-ai-m', children: p.children });
         const st = { role: p.role || 'user', children: p.children === undefined ? [] : p.children };
         let tn = null, caret = null;
         el.ui = (patch) => {
@@ -3227,7 +3232,7 @@
 
       // ---- uiCaret: the streaming caret at the end of a pending bubble ----
       function uiCaret() {
-        const el = uiEl({ tag: 'span', className: 'xft-ai-caret' });
+        const el = uiEl({ ui: false, tag: 'span', className: 'xft-ai-caret' });
         const st = {};
         el.ui = (patch) => st; // no props: ui() is a read
         return el;
@@ -3292,7 +3297,7 @@
         const st = { placeholder: null, value: '', sendLabel: '', sendIcon: null, sendTitle: null, disabled: false, onSend: null, onStop: null };
         const ta = uiTextArea({ rows: 2, placeholder: p.placeholder, value: p.value, onInput: () => { st.value = ta.value; }, onKeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); st.value = ta.value; if (st.onSend) st.onSend(); } } });
         const btn = uiButton({ iconOnly: true, className: 'xft-btn xft-ai-send', onClick: () => { if (st.disabled) { if (st.onStop) st.onStop(); } else if (st.onSend) st.onSend(); } });
-        const el = uiEl({ tag: 'div', className: 'xft-ai-bar', children: [ta, btn] });
+        const el = uiEl({ ui: false, tag: 'div', className: 'xft-ai-bar', children: [ta, btn] });
         el.ui = (patch) => {
           if (patch === undefined) return st;
           const q = patch || {};
@@ -7600,7 +7605,8 @@
         const openOrig = uiButton({ label: 'Open original', title: 'Open the file in a new tab', onClick: () => { try { window.open(it.url, '_blank', 'noopener'); } catch (e) {} } });
         // the label names the CURRENT mode; aria-pressed carries the state
         const fit = uiButton({ label: 'Fit', title: 'Switch between fit-to-stage and natural size', hidden: it.kind !== 'image', onClick: () => {
-          const on = v.classList.toggle('xft-vfit');
+          v.ui({ fit: !v.ui().fit }); // the viewer surface owns xft-vfit
+          const on = v.ui().fit;
           fit.ui({ label: on ? '1:1' : 'Fit' });
           fit.setAttribute('aria-pressed', on ? 'true' : 'false');
         } });
