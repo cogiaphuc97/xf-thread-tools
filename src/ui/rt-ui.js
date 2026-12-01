@@ -1,4 +1,4 @@
-// rt-ui: UI components: uiEl, uiIcon, uiSpinner, uiText, uiBadge, uiButton, uiLayout, uiTextInput, uiTextArea, uiCheckbox, uiField, uiCollapsible, uiTabs, uiMenu, uiEdgeTab — the only element-creation site; el.ui(patch) updates never rebuild nodes.
+// rt-ui: UI components: uiEl, uiIcon, uiSpinner, uiText, uiBadge, uiButton, uiLayout, uiProgress, uiProgressRow, uiNote, uiEmpty, uiTextInput, uiTextArea, uiCheckbox, uiField, uiCollapsible, uiTabs, uiMenu, uiEdgeTab — the only element-creation site; el.ui(patch) updates never rebuild nodes.
 // Order-preserving slice of main()'s body — shares main() scope; no imports.
     // Contract (src/ui/CLAUDE.md): uiX(props) returns ONE element that
     // carries el.ui(patch). A patch names only the props that changed and
@@ -107,19 +107,20 @@
     }
 
     // ---- uiText: every displayed string that is not another component's label ----
-    // value, icon, tone, size, weight, numeric, truncate, align, title, grow
+    // value, icon, tone, size, weight, numeric, truncate, align, title, grow,
+    // className (the legacy class a migrated element keeps: xft-dlname, ...)
     function uiText(props) {
       const p = props || {};
       const tn = document.createTextNode('');
       const el = uiEl({ tag: 'span', className: 'xft-text', children: tn });
       const state = { anchor: tn, tn, icon: null, iconNode: null };
-      const st = { value: '', icon: null, tone: null, size: null, weight: null, numeric: false, truncate: false, align: null, title: null, grow: false };
+      const st = { value: '', icon: null, tone: null, size: null, weight: null, numeric: false, truncate: false, align: null, title: null, grow: false, className: '' };
       let last = null;
       el.ui = (patch) => {
         if (patch === undefined) return st;
         Object.assign(st, patch || {});
         uiIconText(state, { value: st.value, icon: st.icon });
-        const cls = ['xft-text'].concat(uiToneClasses(st, ['tone', 'size', 'weight', 'numeric', 'truncate', 'align', 'grow'])).join(' ');
+        const cls = [st.className, 'xft-text'].concat(uiToneClasses(st, ['tone', 'size', 'weight', 'numeric', 'truncate', 'align', 'grow'])).filter(Boolean).join(' ');
         const title = st.title === null || st.title === undefined ? null : String(st.title);
         if (last && last.cls === cls && last.title === title) return;
         last = { cls, title };
@@ -248,6 +249,107 @@
         last = { cls, gap };
         el.className = cls;
         el.style.gap = gap;
+      };
+      el.ui(p);
+      return el;
+    }
+
+    // ---- uiProgress: a track with one fill (bulk bar, per-job row bar) ----
+    // value, max (the fill is value/max as a whole percent, clamped 0..100),
+    // tone, className (the legacy class: xft-dlprog, xft-dlrowbar), fillTag
+    // ('i' by default, 'b' for a row bar — the legacy CSS keys on the tag).
+    // The fill width is the component's one inline style, written only when
+    // the percent changes
+    function uiProgress(props) {
+      const p = props || {};
+      const fill = uiEl({ tag: p.fillTag || 'i', className: 'xft-progress-fill' });
+      const el = uiEl({ tag: 'div', className: 'xft-progress', children: fill });
+      const st = { value: 0, max: 0, tone: null, className: '' };
+      let last = null;
+      el.ui = (patch) => {
+        if (patch === undefined) return st;
+        Object.assign(st, patch || {});
+        const pct = st.max > 0 ? Math.min(100, Math.max(0, Math.floor((st.value / st.max) * 100))) : 0;
+        const cls = ['xft-progress', st.tone ? 'xft-tone-' + st.tone : '', st.className].filter(Boolean).join(' ');
+        if (last && last.cls === cls && last.pct === pct) return;
+        last = { cls, pct };
+        el.className = cls;
+        fill.style.width = pct + '%';
+      };
+      el.ui(p);
+      return el;
+    }
+
+    // ---- uiProgressRow: one download job row ----
+    // label (the file name), title, value, max (the bar), percent (its text;
+    // null = no number), icon (shown in place of the percent text: the x of
+    // a failed row), meta (the right-hand text: speed), badge (a transient
+    // status — retry 1/2, parts N, a failure reason — shown in place of meta
+    // while set), tone (destructive = the legacy xft-dlrow-bad look).
+    // Structure [name][bar][percent][meta], never rebuilt
+    function uiProgressRow(props) {
+      const p = props || {};
+      const name = uiText({ className: 'xft-dlrowname' });
+      const bar = uiProgress({ className: 'xft-dlrowbar', fillTag: 'b' });
+      const pct = uiText({ className: 'xft-dlrowpct' });
+      const meta = uiText({ className: 'xft-dlrowmeta' });
+      const el = uiEl({ tag: 'div', className: 'xft-progress-row xft-dlrow', children: [name, bar, pct, meta] });
+      const st = { label: '', title: null, value: 0, max: 0, percent: null, icon: null, meta: '', badge: null, tone: null };
+      el.ui = (patch) => {
+        if (patch === undefined) return st;
+        Object.assign(st, patch || {});
+        name.ui({ value: st.label, title: st.title });
+        bar.ui({ value: st.value, max: st.max, tone: st.tone });
+        pct.ui({ value: st.percent === null || st.percent === undefined ? '' : String(st.percent), icon: st.icon });
+        const note = st.badge === null || st.badge === undefined || st.badge === '' ? null : st.badge;
+        meta.ui({ value: note === null ? (st.meta === null || st.meta === undefined ? '' : String(st.meta)) : String(note) });
+        const cls = ['xft-progress-row', 'xft-dlrow', st.tone === 'destructive' ? 'xft-dlrow-bad' : ''].filter(Boolean).join(' ');
+        if (el.className !== cls) el.className = cls;
+      };
+      el.ui(p);
+      return el;
+    }
+
+    // ---- uiNote: the panel's notice bar. tone is info | warning | error;
+    // hidden; children (a string is kept as ONE text node written in place —
+    // the panel's note line; nodes / arrays replace the content)
+    function uiNote(props) {
+      const p = props || {};
+      const el = uiEl({ tag: 'div', className: 'xft-note', children: p.children });
+      const st = { tone: null, hidden: false, children: p.children === undefined ? [] : p.children };
+      let tn = null;
+      el.ui = (patch) => {
+        if (patch === undefined) return st;
+        const q = patch || {};
+        Object.assign(st, q);
+        if ('children' in q) {
+          if (typeof q.children === 'string') {
+            if (!tn) { el.replaceChildren(); tn = document.createTextNode(''); el.appendChild(tn); }
+            if (tn.nodeValue !== q.children) tn.nodeValue = q.children;
+          } else { tn = null; el.replaceChildren(); uiAppend(el, q.children); }
+        }
+        const cls = ['xft-note', st.tone ? 'xft-tone-' + st.tone : ''].filter(Boolean).join(' ');
+        if (el.className !== cls) el.className = cls;
+        el.hidden = !!st.hidden;
+      };
+      el.ui(p);
+      return el;
+    }
+
+    // ---- uiEmpty: an empty-state line. message; busy (a class flag while the
+    // list is still loading — no extra node, the text is the indicator);
+    // className (a second legacy class: xft-ai-empty)
+    function uiEmpty(props) {
+      const p = props || {};
+      const msg = uiText({ value: p.message });
+      const el = uiEl({ tag: 'div', className: 'xft-empty', children: msg });
+      const st = { message: '', busy: false, className: '' };
+      el.ui = (patch) => {
+        if (patch === undefined) return st;
+        Object.assign(st, patch || {});
+        msg.ui({ value: st.message });
+        const cls = ['xft-empty', st.className, st.busy ? 'xft-busy' : ''].filter(Boolean).join(' ');
+        if (el.className !== cls) el.className = cls;
       };
       el.ui(p);
       return el;
@@ -565,4 +667,4 @@
 
     // test hook (the probes' only way to reach main()-scope functions):
     // the component constructors, for the contract checks in tests/ui-headless.mjs
-    window.__XFT_UI_FOR_TESTS = { uiEl, uiIcon, uiSpinner, uiText, uiBadge, uiButton, uiLayout, uiTextInput, uiTextArea, uiCheckbox, uiField, uiCollapsible, uiTabs, uiMenu, uiEdgeTab };
+    window.__XFT_UI_FOR_TESTS = { uiEl, uiIcon, uiSpinner, uiText, uiBadge, uiButton, uiLayout, uiProgress, uiProgressRow, uiNote, uiEmpty, uiTextInput, uiTextArea, uiCheckbox, uiField, uiCollapsible, uiTabs, uiMenu, uiEdgeTab };

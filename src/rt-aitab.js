@@ -407,12 +407,12 @@
       aiLogEl = document.createElement('div');
       aiLogEl.className = 'xft-ai-log';
       if (!aiChat.msgs.length && !aiChat.pending) {
-        const e0 = document.createElement('div');
-        e0.className = 'xft-ai-empty';
-        e0.textContent = aiCfgReady()
-          ? 'Ask anything about this thread — it summarizes, finds posts, explains comments.'
-          : 'Set the Base URL and press Test (AI settings) to load your Ollama models.';
-        aiLogEl.appendChild(e0);
+        aiLogEl.appendChild(uiEmpty({
+          className: 'xft-ai-empty',
+          message: aiCfgReady()
+            ? 'Ask anything about this thread — it summarizes, finds posts, explains comments.'
+            : 'Set the Base URL and press Test (AI settings) to load your Ollama models.'
+        }));
       }
       for (const m of aiChat.msgs) {
         const d = document.createElement('div');

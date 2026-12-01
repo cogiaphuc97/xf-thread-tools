@@ -34,7 +34,7 @@ test('bundle copy lock: no leaked ids, no lowercase settings labels', () => {
 test('bundle is a userscript with current version header', () => {
   const text = readFileSync(bundlePath, 'utf8');
   assert.ok(text.startsWith('// ==UserScript=='), 'meta header first');
-  assert.match(text, /@version\s+0\.35\.0/);
+  assert.match(text, /@version\s+0\.36\.0/);
   // 0.28.2: gofile albums default-on — the shipped default must carry the host
   assert.match(text, /albumHosts:\s*\['gofile\.io'\]/);
   assert.match(text, /@grant\s+GM_xmlhttpRequest/);
@@ -146,4 +146,40 @@ test('every component in src/ui/rt-ui.js is documented in src/ui/CLAUDE.md and e
   for (const n of names) assert.ok(new RegExp('\\| `' + n + '` \\|').test(guide), n + ' has no row in src/ui/CLAUDE.md');
   const hook = ui.match(/window\.__XFT_UI_FOR_TESTS = \{([^}]*)\}/)[1];
   for (const n of names) assert.ok(hook.includes(n), n + ' not on window.__XFT_UI_FOR_TESTS');
+});
+
+// 0.36.0 (AC-14, AC-15, AC-16): the download dashboard is component-built
+// and written through ui() only; rt-download.js holds no inline style write
+test('download dashboard: every write is a ui() patch, setStat / setStatIcon are gone, no .style. write in src/rt-download.js (AC-14, AC-15, AC-16)', () => {
+  const dl = read('rt-download.js'), panel = read('rt-panel.js'), render = read('rt-render.js'), aitab = read('rt-aitab.js');
+  const bundle = readFileSync(bundlePath, 'utf8');
+  assert.ok(!/setStatIcon|\bsetStat\b/.test(dl), 'rt-download.js still holds a setStat helper');
+  assert.ok(!/function setStat/.test(bundle), 'bundle still holds setStat');
+  assert.ok(!/\.style\s*\./.test(dl), 'rt-download.js still writes an inline style');
+  assert.ok(!/_(rowName|rowFill|rowPct|rowMeta)\b/.test(dl), 'a per-node row cache survived (the row is one uiProgressRow now)');
+  // the five dashboard handles: never written outside ui(), each patched
+  for (const v of ['dlFillEl', 'dlPctEl', 'dlSpdEl', 'dlNameEl', 'dlStatsEl']) {
+    assert.ok(!new RegExp(v + '\\s*\\.\\s*(style|textContent|title|className|classList|hidden|innerHTML|firstChild)\\b').test(dl), v + ' is written outside ui() in rt-download.js');
+    // dlStatsEl itself never changes: its three uiText children carry the counts and the summary line
+    if (v === 'dlStatsEl') assert.match(dl, /dlStatsEl\.children/); else assert.ok(new RegExp(v + '\\.ui\\(').test(dl), v + ' is never patched in rt-download.js');
+  }
+  assert.ok(!/dlBarEl\\s*\\.\\s*(hidden|classList)|dlListEl\\s*\\.\\s*hidden|dlListEl\\s*\\.\\s*classList/.test(dl), 'the bar / row list is toggled outside ui()');
+  // the shell (rt-panel.js): bars are uiLayout, texts uiText, the bar a uiProgress, the list a uiEl
+  assert.match(panel, /dlFillEl = uiProgress\(\{ className: 'xft-dlprog' \}\)/);
+  for (const v of ['dlNameEl', 'dlSpdEl', 'dlPctEl']) assert.match(panel, new RegExp(v + " = uiText\\(\\{ className: 'xft-dl[a-z]+' \\}\\)"), v + ' is not a uiText with its legacy class');
+  assert.match(panel, /dlStatsEl = uiLayout\(\{ className: 'xft-dlstats'/);
+  assert.match(panel, /uiLayout\(\{ className: 'xft-dl[a-z]+', children: \[/);
+  assert.match(panel, /noteEl = uiNote\(\{ tone: 'warning', hidden: true \}\)/);
+  // job rows: uiProgressRow; the failed row shows the x icon in place of the percent
+  assert.match(dl, /job\._rowEl = uiProgressRow\(\{\}\)/);
+  assert.match(dl, /percent: fail \? null/);
+  assert.match(dl, /icon: fail \? 'x' : null/);
+  // the note line and the empty states are uiNote / uiEmpty
+  assert.match(render, /noteEl\.ui\(\{ hidden: !notes\.length, children: notes\.join\(' '\) \}\)/);
+  assert.equal((render.match(/uiEmpty\(/g) || []).length, 2, 'rt-render.js must build its two empty states with uiEmpty');
+  assert.match(aitab, /uiEmpty\(\{\s*className: 'xft-ai-empty'/);
+  // every dashboard string is still in the bundle, byte for byte
+  for (const s of ["' files'", "'check'", "'x'", "'Zipping '", "' MB'", "'Stopped — '", "'Saved '", "' failed'", "'Nothing to download on this tab.'", "'…'", "'failed'", "'retry '", "'parts '"]) {
+    assert.ok(bundle.includes(s), 'bundle lost: ' + s);
+  }
 });

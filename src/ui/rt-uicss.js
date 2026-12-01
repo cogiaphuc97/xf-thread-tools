@@ -405,7 +405,16 @@
       '.xft-layout.xft-col{flex-direction:column}',
       '.xft-layout.xft-align-start{align-items:flex-start}.xft-layout.xft-align-center{align-items:center}.xft-layout.xft-align-end{align-items:flex-end}.xft-layout.xft-align-stretch{align-items:stretch}.xft-layout.xft-align-baseline{align-items:baseline}',
       '.xft-layout.xft-grow{flex:1 1 auto}',
-      '.xft-layout.xft-scroll{overflow:auto}'
+      '.xft-layout.xft-scroll{overflow:auto}',
+      // ---- uiProgress / uiProgressRow / uiNote / uiEmpty (0.36.0). The
+      // legacy rules above style the download bar (xft-dlprog, xft-dlrow*,
+      // xft-note, xft-empty); the generic classes add tone only. The header's
+      // fetch text also wears the legacy class xft-progress (margin-right
+      // 4px) — a TRACK with that class takes the margin back
+      '.xft-progress.xft-dlprog,.xft-progress.xft-dlrowbar{margin-right:0}',
+      '.xft-progress.xft-tone-destructive>.xft-progress-fill{background:hsl(var(--xft-destructive))}',
+      '.xft-note.xft-tone-info{color:hsl(var(--xft-primary));background:hsl(var(--xft-primary)/.14)}',
+      '.xft-note.xft-tone-error{color:hsl(var(--xft-destructive));background:hsl(var(--xft-destructive)/.14)}'
       ];
     }
 

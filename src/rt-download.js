@@ -115,82 +115,62 @@
       remaining += queued * avg;
       return remaining > 0 ? remaining / spd : 0;
     }
-    function setStat(el, text) { if (el.textContent !== text) el.textContent = text; }
-    // icon + text in one span, reconciled like setStat (rebuild only on change)
-    function setStatIcon(el, icon, text) {
-      const key = icon + '|' + text;
-      if (el._xftKey === key) return;
-      el._xftKey = key;
-      el.replaceChildren(iconEl(icon), document.createTextNode(text));
+    // the dashboard's single-line summary (Zipping / Saved / Stopped / the
+    // error / nothing to download): written into the first stat span, the
+    // other two blanked. They add no text, so the line reads exactly as one
+    // string — and no node is ever rebuilt between phases (0.36.0)
+    function dlStatsSummary(text) {
+      const c = dlStatsEl.children;
+      c[0].ui({ value: text, icon: null, className: '' });
+      c[1].ui({ value: '', icon: null, className: '' });
+      c[2].ui({ value: '', icon: null, className: '' });
     }
     // status dashboard: header (name/speed/ETA/stop), overall bar + counts,
-    // and a live row per in-flight file plus pinned failures
+    // and a live row per in-flight file plus pinned failures. Every write is
+    // a component patch: the shell in buildPanel created the nodes once
     function updateDlDash() {
       if (!dlBarEl) return;
       const ph = dlRun.phase;
-      dlBarEl.classList.toggle('xft-dlzip', ph === 'zip');
+      dlBarEl.ui({ className: ph === 'zip' ? 'xft-dlbar xft-dlzip' : 'xft-dlbar' });
+      const c = dlStatsEl.children;
       const finished = dlRun.total ? dlRun.done + dlRun.fail : 0;
       if (ph === 'fetch') {
         const pct = dlRun.total ? Math.floor((finished / dlRun.total) * 100) : 0;
-        dlFillEl.style.width = pct + '%';
-        setStat(dlPctEl, pct + '%');
-        // the 'done' phase writes a plain textContent summary (killing the
-        // span children) — drop that leftover text node or the next run's
-        // stats glue onto the previous run's final line
-        if (dlStatsEl.firstChild && dlStatsEl.firstChild.nodeType === 3) dlStatsEl.firstChild.remove();
-        while (dlStatsEl.children.length < 3) dlStatsEl.appendChild(document.createElement('span'));
-        const c = dlStatsEl.children;
-        setStat(c[0], finished + '/' + dlRun.total + ' files');
-        setStatIcon(c[1], 'check', dlRun.done ? String(dlRun.done) : '');
-        c[1].className = dlRun.done ? 'xft-dl-ok' : '';
-        setStatIcon(c[2], 'x', dlRun.fail ? String(dlRun.fail) : '');
-        c[2].className = dlRun.fail ? 'xft-dl-bad' : '';
+        dlFillEl.ui({ value: pct, max: 100 });
+        dlPctEl.ui({ value: pct + '%' });
+        c[0].ui({ value: finished + '/' + dlRun.total + ' files' });
+        c[1].ui({ value: dlRun.done ? String(dlRun.done) : '', icon: 'check', className: dlRun.done ? 'xft-dl-ok' : '' });
+        c[2].ui({ value: dlRun.fail ? String(dlRun.fail) : '', icon: 'x', className: dlRun.fail ? 'xft-dl-bad' : '' });
         const eta = fmtEta(dlEtaSecs());
-        const spd = fmtSpeed(dlSpeed()) + (eta ? ' · ' + eta : '');
-        if (dlSpdEl.textContent !== spd) dlSpdEl.textContent = spd;
-        dlListEl.hidden = false;
+        dlSpdEl.ui({ value: fmtSpeed(dlSpeed()) + (eta ? ' · ' + eta : '') });
+        dlListEl.ui({ attrs: { hidden: false } });
         renderDlRows();
       } else if (ph === 'zip') {
-        dlFillEl.style.width = '100%';
-        dlStatsEl.textContent = 'Zipping ' + dlRun.done + ' files · ' + (dlRun.bytes / 1048576).toFixed(1) + ' MB';
-        dlSpdEl.textContent = '';
-        dlListEl.hidden = true;
+        dlFillEl.ui({ value: 1, max: 1 });
+        dlStatsSummary('Zipping ' + dlRun.done + ' files · ' + (dlRun.bytes / 1048576).toFixed(1) + ' MB');
+        dlSpdEl.ui({ value: '' });
+        dlListEl.ui({ attrs: { hidden: true } });
       } else if (ph === 'done' || ph === 'error') {
-        dlFillEl.style.width = ph === 'done' ? '100%' : '0%';
-        setStat(dlPctEl, ph === 'done' ? '100%' : '');
-        dlStatsEl.textContent = ph === 'error'
+        dlFillEl.ui({ value: ph === 'done' ? 1 : 0, max: 1 });
+        dlPctEl.ui({ value: ph === 'done' ? '100%' : '' });
+        dlStatsSummary(ph === 'error'
           ? (dlRun.lastErr || 'zip error')
           : (dlRun.cancel ? 'Stopped — ' : 'Saved ')
             + dlRun.done + '/' + dlRun.total + ' files'
             + (dlRun.fail ? ' · ' + dlRun.fail + ' failed' : '')
-            + ' · ' + (dlRun.bytes / 1048576).toFixed(1) + ' MB';
-        dlSpdEl.textContent = '';
-        dlListEl.hidden = true;
+            + ' · ' + (dlRun.bytes / 1048576).toFixed(1) + ' MB');
+        dlSpdEl.ui({ value: '' });
+        dlListEl.ui({ attrs: { hidden: true } });
       }
       if (dlStopEl) dlStopEl.ui({ hidden: ph !== 'fetch' });
       if (dlCloseEl) dlCloseEl.ui({ hidden: ph === 'fetch' || ph === 'zip' });
     }
-    // One list row per job, created lazily and reconciled in place — rows
-    // never churn DOM, only text/width. Name column flexes+ellipsizes so a
-    // long filename can never shift the fixed bar/%/meta cluster.
+    // One list row per job: a uiProgressRow created lazily and reconciled in
+    // place — the row's nodes never churn, only its props change. The job
+    // caches its row element (`_rowEl`); name column flexes+ellipsizes so a
+    // long filename can never shift the fixed bar/%/meta cluster
     function dlRowEl(job) {
-      if (!job._rowEl) {
-        const r = document.createElement('div');
-        r.className = 'xft-dlrow';
-        const n = document.createElement('span');
-        n.className = 'xft-dlrowname';
-        const bar = document.createElement('i');
-        bar.className = 'xft-dlrowbar';
-        const fill = document.createElement('b');
-        bar.appendChild(fill);
-        const pct = document.createElement('span');
-        pct.className = 'xft-dlrowpct';
-        const meta = document.createElement('span');
-        meta.className = 'xft-dlrowmeta';
-        r.append(n, bar, pct, meta);
-        job._rowEl = r;
-        job._rowName = n; job._rowFill = fill; job._rowPct = pct; job._rowMeta = meta;
-      }
+      if (!job._rowEl) job._rowEl = uiProgressRow({});
       return job._rowEl;
     }
     function renderDlRows() {
@@ -199,7 +179,7 @@
       for (const j of dlJobs) if (j.state === 'run') want.push(j);
       for (const j of dlFailPins) if (want.indexOf(j) < 0) want.push(j);
       for (const el of Array.from(dlListEl.children)) {
-        const j = el._job;
+        const j = dlJobs.find((x) => x._rowEl === el);
         if (!j || want.indexOf(j) < 0) {
           el.remove();
           if (j) j._rowEl = null;
@@ -208,27 +188,23 @@
       let ref = null;
       for (let i = want.length - 1; i >= 0; i--) {
         const el = dlRowEl(want[i]);
-        el._job = want[i];
         if (el.parentNode !== dlListEl || el.nextSibling !== ref) dlListEl.insertBefore(el, ref);
         ref = el;
       }
       for (const j of want) {
-        if (j.state === 'fail') {
-          j._rowEl.classList.add('xft-dlrow-bad');
-          j._rowFill.style.width = '100%';
-          j._rowPct.replaceChildren(iconEl('x'));
-          j._rowMeta.textContent = j.errWhy || 'failed';
-        } else {
-          j._rowEl.classList.remove('xft-dlrow-bad');
-          const p = j.total > 0 ? Math.min(100, Math.floor(((j.loaded || 0) / j.total) * 100)) : 0;
-          j._rowFill.style.width = p + '%';
-          j._rowPct.textContent = j.total > 0 ? p + '%' : '…';
-          j._rowMeta.textContent = j.badge || fmtSpeed(j.spd || 0);
-        }
-        if (j._rowName.textContent !== j.name) {
-          j._rowName.textContent = j.name;
-          j._rowName.title = j.name;
-        }
+        const fail = j.state === 'fail';
+        const p = j.total > 0 ? Math.min(100, Math.floor(((j.loaded || 0) / j.total) * 100)) : 0;
+        // a failed row: full bar in the destructive tone, the x icon in place
+        // of the percent, the reason in place of the speed
+        j._rowEl.ui({
+          label: j.name, title: j.name,
+          value: fail ? 100 : p, max: 100,
+          percent: fail ? null : (j.total > 0 ? p + '%' : '…'),
+          icon: fail ? 'x' : null,
+          meta: fmtSpeed(j.spd || 0),
+          badge: fail ? (j.errWhy || 'failed') : (j.badge || null),
+          tone: fail ? 'destructive' : null
+        });
       }
     }
     function dlPinFail(job) {
@@ -811,7 +787,7 @@
           const heldBefore = dlJobs.filter((j) => j.blob).length; // includes this part — the memory peak a seal observes
           for (const j of jobs) j.blob = null; // free the part's bytes — the whole point
           dlLedgerMark(fname, jobs.length, heldBefore);
-          if (dlNameEl && dlRun.phase === 'fetch') dlNameEl.textContent = dlNameEl.title + ' · ' + dlPartNo + (dlPartNo > 1 ? ' parts' : ' part');
+          if (dlNameEl && dlRun.phase === 'fetch') dlNameEl.ui({ value: dlNameEl.ui().title + ' · ' + dlPartNo + (dlPartNo > 1 ? ' parts' : ' part') });
           dlSealing = false;
           dlSealDrain();
         })
@@ -970,16 +946,15 @@
         dlRun.phase = 'idle';
         updateDlBtn();
         if (dlBarEl) {
-          dlBarEl.hidden = false;
-          dlBarEl.classList.remove('xft-dlzip');
-          dlFillEl.style.width = '0%';
-          setStat(dlPctEl, '');
-          dlListEl.hidden = true;
+          dlBarEl.ui({ className: 'xft-dlbar', attrs: { hidden: false } });
+          dlFillEl.ui({ value: 0, max: 1 });
+          dlPctEl.ui({ value: '' });
+          dlListEl.ui({ attrs: { hidden: true } });
           if (dlStopEl) dlStopEl.ui({ hidden: true });
           if (dlCloseEl) dlCloseEl.ui({ hidden: false });
-          dlSpdEl.textContent = '';
-          dlStatsEl.textContent = 'Nothing to download on this tab.';
-          setTimeout(() => { if (dlRun.phase === 'idle') dlBarEl.hidden = true; }, 2500);
+          dlSpdEl.ui({ value: '' });
+          dlStatsSummary('Nothing to download on this tab.');
+          setTimeout(() => { if (dlRun.phase === 'idle') dlBarEl.ui({ attrs: { hidden: true } }); }, 2500);
         }
         return;
       }
@@ -997,9 +972,8 @@
         const nm = dlRun.entryPlan === 'albums'
           ? (dlRun.zipBase || zipName(''))
           : zipName(zipKindTag(pImg, pVid));
-        dlNameEl.textContent = nm;
-        dlNameEl.title = nm;
-        dlBarEl.hidden = false;
+        dlNameEl.ui({ value: nm, title: nm });
+        dlBarEl.ui({ attrs: { hidden: false } });
       }
       updateDlBtn();
       updateDlDash();

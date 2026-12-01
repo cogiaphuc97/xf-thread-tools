@@ -259,35 +259,23 @@
         onChange: (v) => setSubTab(v), children: [subR]
       });
 
-      // bulk download dashboard: header (name / speed / ETA / stop),
-      // overall bar + counts, live rows for in-flight files (+ pinned fails)
-      dlBarEl = document.createElement('div');
-      dlBarEl.className = 'xft-dlbar';
-      dlBarEl.hidden = true;
-      dlNameEl = document.createElement('span');
-      dlNameEl.className = 'xft-dlname';
-      dlSpdEl = document.createElement('span');
-      dlSpdEl.className = 'xft-dlspd';
+      // bulk download dashboard: header (name / speed / stop), overall bar +
+      // counts, live rows for in-flight files (+ pinned fails). The shell is
+      // components (0.36.0): the bars are uiLayout, the texts uiText (legacy
+      // classes kept on them), the bar a uiProgress whose fill width is
+      // written through ui(). The three stat spans are created ONCE here —
+      // rt-download patches them, it never rebuilds them
+      dlNameEl = uiText({ className: 'xft-dlname' });
+      dlSpdEl = uiText({ className: 'xft-dlspd' });
       dlStopEl = uiButton({ label: 'Stop', className: 'xft-btn xft-dlstop', onClick: () => { if (dlRun.running) startBulkDownload(); } });
-      dlCloseEl = uiButton({ label: 'Close', icon: 'x', iconOnly: true, className: 'xft-btn xft-dlclose', hidden: true, onClick: () => { dlBarEl.hidden = true; } });
-      const dlTop = document.createElement('div');
-      dlTop.className = 'xft-dltop';
-      dlTop.append(dlNameEl, dlSpdEl, dlStopEl, dlCloseEl);
-      const dlProgRow = document.createElement('div');
-      dlProgRow.className = 'xft-dlprogrow';
-      const dlProg = document.createElement('div');
-      dlProg.className = 'xft-dlprog';
-      dlFillEl = document.createElement('i');
-      dlProg.appendChild(dlFillEl);
-      dlPctEl = document.createElement('span');
-      dlPctEl.className = 'xft-dlpct';
-      dlProgRow.append(dlProg, dlPctEl);
-      dlStatsEl = document.createElement('div');
-      dlStatsEl.className = 'xft-dlstats';
-      dlListEl = document.createElement('div');
-      dlListEl.className = 'xft-dlrows';
-      dlListEl.hidden = true;
-      dlBarEl.append(dlTop, dlProgRow, dlStatsEl, dlListEl);
+      dlCloseEl = uiButton({ label: 'Close', icon: 'x', iconOnly: true, className: 'xft-btn xft-dlclose', hidden: true, onClick: () => { if (dlBarEl) dlBarEl.ui({ attrs: { hidden: true } }); } });
+      const dlTop = uiLayout({ className: 'xft-dltop', children: [dlNameEl, dlSpdEl, dlStopEl, dlCloseEl] });
+      dlFillEl = uiProgress({ className: 'xft-dlprog' });
+      dlPctEl = uiText({ className: 'xft-dlpct' });
+      const dlProgRow = uiLayout({ className: 'xft-dlprogrow', children: [dlFillEl, dlPctEl] });
+      dlStatsEl = uiLayout({ className: 'xft-dlstats', children: [uiText({}), uiText({}), uiText({})] });
+      dlListEl = uiEl({ tag: 'div', className: 'xft-dlrows', attrs: { hidden: true } });
+      dlBarEl = uiEl({ tag: 'div', className: 'xft-dlbar', attrs: { hidden: true }, children: [dlTop, dlProgRow, dlStatsEl, dlListEl] });
 
       linksBarEl = buildLinksBar();
 
@@ -306,9 +294,9 @@
       const jumpBottom = uiButton({ label: 'Go to bottom', icon: 'arrow-down-to-line', iconOnly: true, title: 'Go to bottom', className: 'xft-btn xft-jumpbtn', float: 'bottom-end', onClick: () => jumpScroll(false) });
       panelJumpTop = jumpTop;
       panelJumpBottom = jumpBottom;
-      noteEl = document.createElement('div');
-      noteEl.className = 'xft-note';
-      noteEl.hidden = true;
+      // the panel's notice line: one uiNote in the warning tone; rt-render
+      // patches its text and visibility (0.36.0)
+      noteEl = uiNote({ tone: 'warning', hidden: true });
 
       panel.append(head, tabs, subtabsEl, dlBarEl, linksBarEl, settingsView, panelBodyEl, jumpTop, jumpBottom, noteEl);
       document.body.appendChild(panel);

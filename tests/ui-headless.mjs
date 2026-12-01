@@ -52,7 +52,15 @@ window.GM_xmlhttpRequest = function (o) {
     .then(async (r) => {
       clearTimeout(t);
       const res = { status: r.status, responseHeaders: [...r.headers.entries()].map(([k2, v2]) => k2 + ': ' + v2).join('\\r\\n') };
-      if (o.responseType === 'blob') res.response = await r.blob();
+      if (o.responseType === 'blob' && o.onprogress && r.body) {
+        // 0.36.0: stream progress events (the download speed / ETA readout is
+        // fed by onprogress; a plain r.blob() never fires one, so the dashboard
+        // always read 0 B/s under the stub)
+        const reader = r.body.getReader(); const chunks = []; let got = 0;
+        const total = parseInt(r.headers.get('content-length') || '0', 10) | 0;
+        for (;;) { const step = await reader.read(); if (step.done) break; chunks.push(step.value); got += step.value.length; o.onprogress({ loaded: got, total: total || got, lengthComputable: !!total }); }
+        res.response = new Blob(chunks);
+      } else if (o.responseType === 'blob') res.response = await r.blob();
       else res.responseText = await r.text();
       if (o.onload) o.onload(res);
     })
@@ -161,8 +169,14 @@ async function launch(port, profileDir) {
 }
 
 // nav -> settings -> stub + bundle. Probe order rule: settings BEFORE the
-// inject; the bundle reads them at boot.
-async function boot(cdp, fx, settings) {
+// inject; the bundle reads them at boot. `opts.early` opens the panel in the
+// same eval as the inject (the first render, before any page lands);
+// `opts.dlSameEval` also clicks Download there (jobs lock before async grid
+// errors can retire dead files — the 0.26 probe rule); `opts.afterInject`
+// is page JS evaluated right after the inject, before the panel exists (a
+// body-level recorder, installed before the first paint)
+async function boot(cdp, fx, settings, opts) {
+  const o = opts || {};
   await cdp.send('Page.enable');
   await cdp.send('Page.navigate', { url: fx.url });
   await sleep(1500);
@@ -172,8 +186,25 @@ async function boot(cdp, fx, settings) {
   await ev(cdp, `(() => { window.__docClickListeners = 0; const orig = Document.prototype.addEventListener; Document.prototype.addEventListener = function (t, ...r) { if (t === 'click' && this === document) window.__docClickListeners++; return orig.call(this, t, ...r); }; return true; })()`);
   const inj = await cdp.send('Runtime.evaluate', { expression: STUB + '\n' + readFileSync(new URL('../xf-thread-tools.user.js', import.meta.url), 'utf8') });
   if (inj.exceptionDetails) throw new Error('inject: ' + JSON.stringify((inj.exceptionDetails.exception || {}).description || '').slice(0, 600));
-  await sleep(2500);
   await ev(cdp, PAGE_HELPERS);
+  if (o.afterInject) await ev(cdp, o.afterInject);
+  // the panel builds once the boot's cache read resolves (a tick or two
+  // after the inject): open it the moment the edge button exists, before any
+  // fixture page has landed; with dlSameEval, click Download as soon as it
+  // is enabled — still inside the broken-cell retire debounce (~300ms)
+  if (o.early) {
+    const has = (sel) => ev(cdp, `!!document.querySelector('${sel}')`);
+    for (let i = 0; i < 200 && !(await has('#xft-edge-btn')); i++) await sleep(10);
+    await ev(cdp, `document.getElementById('xft-edge-btn').click(); true`);
+    if (o.dlSameEval) {
+      const ready = () => ev(cdp, `(() => { const b = document.querySelector('#xft-panel .xft-dlbtn'); return !!b && !b.disabled; })()`);
+      for (let i = 0; i < 100 && !(await ready()); i++) await sleep(10);
+      await ev(cdp, `document.querySelector('#xft-panel .xft-dlbtn').click(); true`);
+    }
+    await sleep(100);
+    return;
+  }
+  await sleep(2500);
   await ev(cdp, `document.getElementById('xft-edge-btn').click(); true`);
   await sleep(800);
 }
@@ -416,6 +447,71 @@ async function phaseMain() {
       if (r.filterEmpty !== 'No values yet.') bad.push('uiMenu filter emptyText ' + JSON.stringify(r.filterEmpty));
       if (A.disp === 'none' || A.labels !== 'All|None' || JSON.stringify(A.evs) !== '["none"]' || !A.closed) bad.push('uiMenu action ' + JSON.stringify(A));
       if (E.tag !== 'BUTTON' || E.id !== 'xft-ctest-edge' || E.text !== 'L2' || E.sr !== 'xft-sr' || !E.spanSame || !E.icon || E.title !== 'T2' || E.hiddenCls || E.btn || JSON.stringify(E.evs) !== '[2]' || !E.hiddenAgain) bad.push('uiEdgeTab ' + JSON.stringify(E));
+      return bad.length ? bad : true;
+    });
+
+    // ---------- US-003 (0.36.0): the feedback components ----------
+    // same contract: created with every prop, patched with a new value for
+    // EVERY prop; child nodes created at creation stay attached
+    await ac('AC-0f', 'component contract (feedback): create with props, patch every prop — same child nodes, new values live', async () => {
+      const r = await ev(cdp, `(() => {
+        const U = window.__XFT_UI_FOR_TESTS;
+        const host = document.createElement('div'); host.id = 'xft-ctest3'; document.body.appendChild(host);
+        const kids = (el) => [...el.childNodes];
+        const out = {};
+        // uiProgress
+        const pg = U.uiProgress({ value: 1, max: 4, tone: null, className: 'xft-dlprog', fillTag: 'b' }); host.appendChild(pg);
+        const pgFill = pg.firstChild;
+        pg.ui({ value: 3, max: 4, tone: 'destructive', className: 'xft-ctest-pg' });
+        out.progress = { kidsSame: kids(pg).length === 1 && pg.firstChild === pgFill, fillTag: pgFill.tagName, fillCls: pgFill.className, w: pgFill.style.width, cls: pg.className };
+        pg.ui({ value: 9, max: 4 }); const over = pgFill.style.width; pg.ui({ value: -1, max: 4 }); const under = pgFill.style.width; pg.ui({ value: 1, max: 0 }); const noMax = pgFill.style.width;
+        out.progressClamp = { over, under, noMax, read: pg.ui().value };
+        // uiProgressRow
+        const xInner = U.uiIcon('x').innerHTML, chkInner = U.uiIcon('check').innerHTML;
+        const rw = U.uiProgressRow({ label: 'L0', title: 'T0', value: 1, max: 2, percent: '50%', icon: null, meta: '1 MB/s', badge: null, tone: null }); host.appendChild(rw);
+        const nm = rw.children[0], bar = rw.children[1], pc = rw.children[2], mt = rw.children[3], fill0 = bar.firstChild, pcTn = pc.lastChild;
+        rw.ui({ label: 'L1', title: 'T1', value: 2, max: 2, percent: '100%', icon: 'check', meta: '2 MB/s', badge: 'parts 3', tone: 'destructive' });
+        out.row = { same: kids(rw).length === 4 && rw.children[0] === nm && rw.children[1] === bar && rw.children[2] === pc && rw.children[3] === mt && bar.firstChild === fill0, name: nm.textContent, nameTitle: nm.title, barW: fill0.style.width, barTag: fill0.tagName, barTone: bar.className, pctText: pc.textContent, pctIcon: pc.firstChild.tagName === 'svg' && pc.firstChild.innerHTML === chkInner, meta: mt.textContent, cls: rw.className, parts: [nm.className, bar.className, pc.className, mt.className].join('|') };
+        rw.ui({ percent: null, icon: 'x', badge: null, meta: 'failed why', tone: null });
+        out.rowFail = { pctText: pc.textContent, pctIconOnly: pc.firstChild.tagName === 'svg' && pc.firstChild.innerHTML === xInner && pc.lastChild === pcTn && pcTn.nodeValue === '', pctKidsSame: pc.lastChild === pcTn && pc.firstChild !== pcTn, meta: mt.textContent, cls: rw.className, barW: fill0.style.width, barTone: bar.className };
+        rw.ui({ badge: 'retry 1/2' }); out.rowBadge = mt.textContent;
+        rw.ui({ tone: 'muted' }); out.rowTone = rw.className; rw.ui({ tone: null });
+        out.rowRead = rw.ui().label;
+        // uiNote
+        const nt = U.uiNote({ tone: 'warning', hidden: true, children: 'note 0' }); host.appendChild(nt);
+        const ntTn = nt.firstChild;
+        out.noteHidden = { hidden: nt.hidden, disp: getComputedStyle(nt).display, cls: nt.className };
+        nt.ui({ tone: 'error', hidden: false, children: 'note 1' });
+        out.note = { tnSame: nt.firstChild === ntTn && nt.childNodes.length === 1, text: ntTn.nodeValue, textContent: nt.textContent, cls: nt.className, hidden: nt.hidden, disp: getComputedStyle(nt).display, color: getComputedStyle(nt).color, bg: getComputedStyle(nt).backgroundColor };
+        const inner = U.uiText({ value: 'n2' }); nt.ui({ tone: 'info', children: [inner] });
+        out.note2 = { n: nt.childNodes.length, same: nt.firstChild === inner, cls: nt.className, color: getComputedStyle(nt).color, bg: getComputedStyle(nt).backgroundColor };
+        nt.ui({ tone: 'warning', children: 'note 3' }); out.note3 = { n: nt.childNodes.length, text: nt.textContent, cls: nt.className, color: getComputedStyle(nt).color, bg: getComputedStyle(nt).backgroundColor };
+        // uiEmpty
+        const em = U.uiEmpty({ message: 'm0', busy: false, className: 'xft-ai-empty' }); host.appendChild(em);
+        const emSpan = em.firstChild, emTn = emSpan.firstChild;
+        em.ui({ message: 'm1', busy: true, className: '' });
+        out.empty = { same: em.firstChild === emSpan && emSpan.firstChild === emTn, text: em.textContent, cls: em.className, tag: em.tagName, spanCls: emSpan.className };
+        em.ui({ className: 'xft-ctest-e2', busy: false }); out.empty2 = { cls: em.className, read: em.ui().message };
+        host.remove();
+        return out;
+      })()`);
+      const bad = [];
+      if (!r.progress) return r;
+      const P = r.progress, PC = r.progressClamp, R = r.row, F = r.rowFail, N = r.note, N2 = r.note2, N3 = r.note3, E = r.empty, E2 = r.empty2;
+      if (!P.kidsSame || P.fillTag !== 'B' || P.fillCls !== 'xft-progress-fill' || P.w !== '75%' || !/^xft-progress xft-tone-destructive xft-ctest-pg$/.test(P.cls)) bad.push('uiProgress ' + JSON.stringify(P));
+      if (PC.over !== '100%' || PC.under !== '0%' || PC.noMax !== '0%' || PC.read !== 1) bad.push('uiProgress clamp ' + JSON.stringify(PC));
+      if (!R.same || R.name !== 'L1' || R.nameTitle !== 'T1' || R.barW !== '100%' || R.barTag !== 'B' || !/xft-tone-destructive/.test(R.barTone) || R.pctText !== '100%' || !R.pctIcon || R.meta !== 'parts 3' || !/^xft-progress-row xft-dlrow xft-dlrow-bad$/.test(R.cls) || R.parts !== 'xft-dlrowname xft-text|xft-progress xft-tone-destructive xft-dlrowbar|xft-dlrowpct xft-text|xft-dlrowmeta xft-text') bad.push('uiProgressRow ' + JSON.stringify(R));
+      if (F.pctText !== '' || !F.pctIconOnly || !F.pctKidsSame || F.meta !== 'failed why' || F.cls !== 'xft-progress-row xft-dlrow' || F.barW !== '100%' || /xft-tone-destructive/.test(F.barTone)) bad.push('uiProgressRow failed ' + JSON.stringify(F));
+      if (r.rowBadge !== 'retry 1/2') bad.push('uiProgressRow badge ' + r.rowBadge);
+      if (!/^xft-progress-row xft-dlrow$/.test(r.rowTone) || r.rowRead !== 'L1') bad.push('uiProgressRow tone/read ' + r.rowTone + ' ' + r.rowRead);
+      if (r.noteHidden.hidden !== true || r.noteHidden.disp !== 'none' || !/^xft-note xft-tone-warning$/.test(r.noteHidden.cls)) bad.push('uiNote hidden ' + JSON.stringify(r.noteHidden));
+      if (!N.tnSame || N.text !== 'note 1' || N.textContent !== 'note 1' || N.cls !== 'xft-note xft-tone-error' || N.hidden || N.disp === 'none') bad.push('uiNote ' + JSON.stringify(N));
+      if (N2.n !== 1 || !N2.same || N2.cls !== 'xft-note xft-tone-info') bad.push('uiNote nodes ' + JSON.stringify(N2));
+      if (N3.n !== 1 || N3.text !== 'note 3' || N3.cls !== 'xft-note xft-tone-warning') bad.push('uiNote back to string ' + JSON.stringify(N3));
+      // the three tones are three distinct colours from the stylesheet
+      if (N.color === N2.color || N.color === N3.color || N2.color === N3.color || N.bg === N2.bg || N.bg === N3.bg || N2.bg === N3.bg) bad.push('uiNote tones share a colour ' + JSON.stringify([N, N2, N3]));
+      if (!E.same || E.text !== 'm1' || E.cls !== 'xft-empty xft-busy' || E.tag !== 'DIV' || !/xft-text/.test(E.spanCls)) bad.push('uiEmpty ' + JSON.stringify(E));
+      if (E2.cls !== 'xft-empty xft-ctest-e2' || E2.read !== 'm1') bad.push('uiEmpty patch 2 ' + JSON.stringify(E2));
       return bad.length ? bad : true;
     });
 
@@ -797,6 +893,77 @@ async function phaseMain() {
       const names = saves.length ? saves[0].entries.map((n) => n.split('/').pop().replace(/^\d+_/, '')) : [];
       return names.length === 3 && JSON.stringify(names) === JSON.stringify(want) ? true : { want, names };
     });
+    // ---------- US-003 (0.36.0): dashboard strings + empty states ----------
+    // the dashboard is recorded at every DOM mutation of the bar, so a
+    // transient phase (the Zipping line) is captured however brief
+    const dashRecord = () => ev(cdp, `(() => {
+      window.__dashFrames = [];
+      const q = (s) => document.querySelector('#xft-panel ' + s);
+      const t = (el) => el ? el.textContent : null;
+      const snap = () => window.__dashFrames.push({
+        zip: q('.xft-dlbar').classList.contains('xft-dlzip'),
+        name: t(q('.xft-dlname')), spd: t(q('.xft-dlspd')), pct: t(q('.xft-dlpct')), fill: q('.xft-dlprog > i').style.width,
+        stats: [...document.querySelectorAll('#xft-panel .xft-dlstats > span')].map((s) => s.textContent + (s.querySelector('svg') ? '+' : '') + (s.className !== 'xft-text' ? '[' + s.className + ']' : '')),
+        statsText: t(q('.xft-dlstats')), statsN: document.querySelectorAll('#xft-panel .xft-dlstats > span').length,
+        rows: [...document.querySelectorAll('#xft-panel .xft-dlrow')].map((r) => [t(r.querySelector('.xft-dlrowname')), t(r.querySelector('.xft-dlrowpct')), r.querySelector('.xft-dlrowpct svg') ? 'svg' : '', t(r.querySelector('.xft-dlrowmeta')), r.classList.contains('xft-dlrow-bad') ? 'bad' : ''].join('|'))
+      });
+      window.__dashObs = new MutationObserver(snap);
+      window.__dashObs.observe(q('.xft-dlbar'), { subtree: true, childList: true, characterData: true, attributes: true });
+      snap();
+      return true;
+    })()`);
+    const dashFrames = async () => { const f = await ev(cdp, `window.__dashFrames`); await ev(cdp, `window.__dashObs.disconnect(); true`); return f; };
+    const dashText = () => ev(cdp, `(document.querySelector('#xft-panel .xft-dlstats')||{textContent:''}).textContent`);
+    const dashClick = () => ev(cdp, `document.querySelector('#xft-panel .xft-dlbtn').click(); true`);
+    await ac('AC-17b', 'bulk download: the dashboard shows the base strings (N/M files, icon counts, speed + ETA, Stopped —, Zipping, Saved)', async () => {
+      // Select > None first: a live selection would narrow the run to it
+      await ev(cdp, `(() => { const w = document.querySelector('#xft-panel .xft-selwrap'); w.querySelector('button').click(); [...w.querySelectorAll('.xft-fpop-head button')].pop().click(); return true; })()`); await sleep(300);
+      await ev(cdp, `window.__uiSaves.length = 0; true`);
+      // throttle the stub's plain fetch so the run lasts past the 3s ETA warm-up
+      await cdp.send('Network.enable');
+      await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 40, downloadThroughput: 400 * 1024, uploadThroughput: 400 * 1024 });
+      await dashRecord();
+      // run 1: stopped mid-run -> 'Stopped — N/M files · X MB'
+      await dashClick();
+      await sleep(1500);
+      await dashClick(); // the Download button IS the stop control while a run is live
+      let st = '';
+      for (let i = 0; i < 100; i++) { st = await dashText(); if (/^Stopped/.test(st)) break; await sleep(200); }
+      // run 2: the full list to completion -> Zipping + Saved
+      await dashClick();
+      let fin = '';
+      for (let i = 0; i < 400; i++) { fin = await dashText(); if (/^Saved/.test(fin)) break; await sleep(500); }
+      await sleep(800);
+      await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+      const frames = await dashFrames();
+      const some = (re, k) => frames.some((f) => re.test(f[k]));
+      const stats = frames.flatMap((f) => f.stats);
+      const rows = frames.flatMap((f) => f.rows);
+      const got = {
+        stopped: some(/^Stopped — \d+\/\d+ files( · \d+ failed)? · [\d.]+ MB$/, 'statsText'), zipping: some(/^Zipping \d+ files · [\d.]+ MB$/, 'statsText'), saved: some(/^Saved \d+\/\d+ files( · \d+ failed)? · [\d.]+ MB$/, 'statsText'),
+        files: stats.some((s) => /^\d+\/\d+ files$/.test(s)), okIcon: stats.some((s) => /^\d+\+\[xft-dl-ok xft-text\]$/.test(s)), xIcon: stats.includes('+'),
+        speed: some(/^[\d.]+ [KMGT]?B\/s/, 'spd'), eta: some(/ [KMGT]?B\/s · /, 'spd'), pct: some(/^\d+%$/, 'pct') && frames[frames.length - 1].pct === '100%',
+        fill: frames.some((f) => f.fill !== '' && f.fill !== '0%') && frames[frames.length - 1].fill === '100%', zipCls: frames.some((f) => f.zip), statsN: frames.every((f) => f.statsN === 3),
+        name: some(/\.zip$/, 'name'), rows: rows.some((r) => /\|(…|\d+%)\|.*\|[\d.]+ [KMGT]?B\/s( \d+s| \d+m \d+s)?\|?$/.test(r)), rowsDot: rows.some((r) => /\|…\|/), saves: (await ev(cdp, `window.__uiSaves.length`)) > 0
+      };
+      return Object.values(got).every(Boolean) ? true : { got, st, fin, n: frames.length, spds: [...new Set(frames.map((f) => f.spd))].slice(0, 12), sample: frames.slice(-3), rows: rows.slice(0, 6) };
+    });
+    await ac('AC-17c', 'empty states read as at base: the Links filter miss and the AI tab', async () => {
+      await ev(cdp, `window.__ui.tab('Links').click(); true`); await sleep(400);
+      const rows0 = await ev(cdp, `document.querySelectorAll('#xft-panel .xft-lrow').length`);
+      const typeSearch = (v) => ev(cdp, `(() => { const i = document.querySelector('#xft-panel .xft-linksbar input[type=search]'); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+      await typeSearch('zzzz-no-such-link');
+      await sleep(500);
+      const a = await ev(cdp, `(() => { const e = document.querySelector('#xft-panel .xft-body .xft-empty'); return e ? { text: e.textContent, own: [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.nodeValue).join(''), cls: e.className, kids: e.childNodes.length, tag: e.tagName, span: e.firstChild.className } : null; })()`);
+      await typeSearch('');
+      await sleep(500);
+      const rows1 = await ev(cdp, `document.querySelectorAll('#xft-panel .xft-lrow').length`);
+      await ev(cdp, `window.__ui.tab('AI').click(); true`); await sleep(500);
+      const b = await ev(cdp, `(() => { const e = document.querySelector('#xft-panel .xft-ai-empty'); return e ? { text: e.textContent, cls: e.className, tag: e.tagName, kids: e.childNodes.length } : null; })()`);
+      await ev(cdp, `window.__ui.tab('Media').click(); true`); await sleep(500);
+      return rows0 > 0 && a && a.text === 'No links match your search or filters.' && a.own === '' && a.cls === 'xft-empty' && a.kids === 1 && a.tag === 'DIV' && /xft-text/.test(a.span) && rows1 === rows0
+        && b && b.text === 'Set the Base URL and press Test (AI settings) to load your Ollama models.' && b.cls === 'xft-empty xft-ai-empty' && b.tag === 'DIV' && b.kids === 1 ? true : { rows0, a, rows1, b };
+    });
     // ---------- US-005: album header identity ----------
     await ev(cdp, `window.__uiErrors = window.__uiJSErrors.length; true`);
     await ev(cdp, `window.__ui.subtab('album').click(); true`); await sleep(1500);
@@ -1019,9 +1186,150 @@ async function phaseStop() {
     await sleep(600);
     const again = await ev(cdp, `(() => { const s = window.__ui.headBtn('Stop'); return { stop: getComputedStyle(s).display, busy: !!document.querySelector('#xft-panel .xft-spinner') }; })()`);
     await ac('AC-S1-4', 'Resume brings Stop back', () => again.stop !== 'none' && again.busy ? true : again);
+    // ---------- US-003 (0.36.0): the note bar is a uiNote (warning tone) ----------
+    // the three sentences the panel can show, each driven live: a Stop
+    // mid-fetch, a revisited partial thread (cached, autoFetch off), and
+    // the cache cap (a tiny cap setting trips it on the first stored page)
+    await ac('AC-17', 'uiNote: the panel notes render in the warning tone with identical text', async () => {
+      const note = () => ev(cdp, `(() => { const n = document.querySelector('#xft-panel .xft-note'); return n ? { text: n.textContent, cls: n.className, disp: getComputedStyle(n).display, color: getComputedStyle(n).color, kids: n.childNodes.length, hidden: n.hidden } : null; })()`);
+      // a page that fails at the network level (blocked here) ends the run
+      // partial after its retries: 'Fetch stopped early — list is partial
+      // (network error (...) on page N). Press Resume …' (a plain Stop only
+      // breaks the loop and shows the derived sentence instead)
+      await cdp.send('Network.enable');
+      await cdp.send('Network.setBlockedURLs', { urls: ['*/page-3'] });
+      await boot(cdp, fx, { autoFetch: 1, delayMs: 400, mediaOrder: 'latest', mediaGroup: 'post' });
+      let a = null;
+      for (let i = 0; i < 150; i++) { a = await note(); if (a && a.disp !== 'none' && /Fetch stopped early/.test(a.text)) break; await sleep(200); }
+      await cdp.send('Network.setBlockedURLs', { urls: [] });
+      await boot(cdp, fx, { autoFetch: 0, delayMs: 400, mediaOrder: 'latest', mediaGroup: 'post' });
+      let b = null;
+      for (let i = 0; i < 20; i++) { b = await note(); if (b && b.disp !== 'none') break; await sleep(300); }
+      await boot(cdp, fx, { autoFetch: 1, delayMs: 400, mediaOrder: 'latest', mediaGroup: 'post', capBytes: 1000 });
+      let c = null;
+      for (let i = 0; i < 80; i++) { c = await note(); if (c && c.disp !== 'none' && /Cache cap reached/.test(c.text)) break; await sleep(200); }
+      const warn = 'xft-note xft-tone-warning';
+      const okA = a && /^Fetch stopped early — list is partial( \(.*\))?\. Press Resume to continue from where it stopped\.$/.test(a.text) && a.cls === warn && a.kids === 1;
+      const okB = b && /^List is partial \(\d+\/\d+ pages cached\)\. Press Resume to fetch the rest\.$/.test(b.text) && b.cls === warn && b.kids === 1;
+      const okC = c && c.text === 'Cache cap reached — new data kept in memory only (not persisted).' && c.cls === warn && c.kids === 1;
+      return okA && okB && okC && a.color === b.color && b.color === c.color ? true : { a, b, c };
+    });
   } finally {
     b.kill();
     await fx.close();
+  }
+}
+
+// 0.36.0 (US-003): the job rows of a run with dead files — a failed row
+// shows the x icon in place of its percent and the reason in place of the
+// speed; the transient retry badge shows while a 5xx is being retried
+async function phaseDash() {
+  const fx = await startFixtureServer({
+    pages: 1, perPage: 12,
+    imgUrl: (n) => n === 1 ? '/dldead/dead404.jpg' : n === 2 ? '/dldead/dead500.jpg' : n === 3 ? '/anim.gif' : n === 4 ? '/dlref/wall.jpg?b=1500' : '/dl/' + n + '.jpg?b=2000'
+  });
+  const b = await launch(9420, TMP + '/p3');
+  const { cdp } = b;
+  try {
+    // the row recorder, installed right after the inject: every mutation
+    // under the dashboard is a frame
+    const ROW_RECORDER = `(() => {
+      window.__dashRows = [];
+      const q = (s) => document.querySelector('#xft-panel ' + s);
+      const t = (el) => el ? el.textContent : null;
+      const snap = () => window.__dashRows.push({
+        stats: [...document.querySelectorAll('#xft-panel .xft-dlstats > span')].map((s) => s.textContent + (s.querySelector('svg') ? '+' : '') + '[' + s.className + ']'),
+        rows: [...document.querySelectorAll('#xft-panel .xft-dlrow')].map((r) => ({ name: t(r.querySelector('.xft-dlrowname')), pct: t(r.querySelector('.xft-dlrowpct')), svg: !!r.querySelector('.xft-dlrowpct svg'), svgIsX: (r.querySelector('.xft-dlrowpct svg') || {innerHTML:''}).innerHTML === window.__XFT_UI_FOR_TESTS.uiIcon('x').innerHTML, pctText: t(r.querySelector('.xft-dlrowpct')), meta: t(r.querySelector('.xft-dlrowmeta')), bad: r.classList.contains('xft-dlrow-bad'), bar: r.querySelector('.xft-dlrowbar b').style.width, row: r.className, ui: typeof r.ui === 'function' }))
+      });
+      window.__dashRowObs = new MutationObserver((ms) => { if (ms.some((m) => m.target.nodeType === 1 && m.target.closest && m.target.closest('#xft-panel .xft-dlbar'))) snap(); });
+      window.__dashRowObs.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+      return true;
+    })()`;
+    await boot(cdp, fx, { autoFetch: 1, delayMs: 60, rowCap: 500, mediaGroup: 'flat' }, { early: true, dlSameEval: true, afterInject: ROW_RECORDER });
+    await ac('AC-15', 'failed job rows: x icon in place of the percent, reason in place of the speed; the retry badge shows while a 5xx is retried', async () => {
+      // the recorder was installed before the panel existed and the run is
+      // the one boot started (a second Download click would STOP it)
+      let fin = '';
+      for (let i = 0; i < 120; i++) { fin = await ev(cdp, `(document.querySelector('#xft-panel .xft-dlstats')||{textContent:''}).textContent`); if (/^Saved/.test(fin)) break; await sleep(500); }
+      await sleep(600);
+      const frames = await ev(cdp, `window.__dashRows`);
+      await ev(cdp, `window.__dashRowObs.disconnect(); true`);
+      const rows = frames.flatMap((f) => f.rows);
+      const stats = frames.flatMap((f) => f.stats);
+      const failed = rows.filter((r) => r.bad);
+      const retried = rows.filter((r) => /^retry \d\/2$/.test(r.meta));
+      const got = {
+        failedRows: failed.length > 0,
+        xIcon: failed.length > 0 && failed.every((r) => r.svg && r.svgIsX && r.pct === ''),
+        reason: failed.some((r) => r.meta && !/^[\d.]+ [KMGT]?B\/s$/.test(r.meta)),
+        fullBar: failed.length > 0 && failed.every((r) => r.bar === '100%'),
+        rowClass: failed.length > 0 && failed.every((r) => r.row === 'xft-progress-row xft-dlrow xft-dlrow-bad'),
+        ui: rows.length > 0 && rows.every((r) => r.ui),
+        retryBadge: retried.length > 0,
+        notBadWhileRetrying: retried.every((r) => !r.bad),
+        failStat: stats.some((s) => /^[12]\+\[xft-dl-bad xft-text\]$/.test(s)),
+        saved: /^Saved \d+\/\d+ files · 2 failed · [\d.]+ MB$/.test(fin)
+      };
+      return Object.values(got).every(Boolean) ? true : { got, fin, failed: failed.slice(0, 3), retried: retried.slice(0, 3), stats: stats.slice(-3) };
+    });
+    await ac('no uncaught errors', 'zero script errors across the dashboard phase', async () => {
+      const errs = await ev(cdp, `window.__uiJSErrors`);
+      return errs.length === 0 ? true : errs.slice(0, 5);
+    });
+  } finally {
+    b.kill();
+    await fx.close();
+  }
+}
+
+// 0.36.0 (US-003): the remaining empty states on their own fixtures — a
+// thread without media (Nothing found yet. / Fetching…) and a thread whose
+// only media are images (the Video / Album sub-tab sentences); the AI tab
+// once a model is configured
+async function phaseEmpty() {
+  const fxNone = await startFixtureServer({ pages: 2, perPage: 3, imgUrl: () => [] });
+  const fxImg = await startFixtureServer({ pages: 2, perPage: 4, imgUrl: (n) => (n <= 4 ? ['/img/' + n + '.png'] : []) });
+  const b = await launch(9421, TMP + '/p4');
+  const { cdp } = b;
+  const empty = (sel) => ev(cdp, `(() => { const e = document.querySelector('${sel}'); return e ? { text: e.textContent, cls: e.className, tag: e.tagName, kids: e.childNodes.length, span: e.firstChild.className, textContent: e.textContent } : null; })()`);
+  try {
+    // Fetching… is the body's text while a fetch runs and no item is on the
+    // list yet: a thread whose page 1 carries no media, opened while its
+    // later pages are still in flight
+    await boot(cdp, fxNone, { autoFetch: 1, delayMs: 300, rowCap: 500, mediaGroup: 'flat' }, { early: true });
+    let busy = null;
+    for (let i = 0; i < 100 && !(busy && busy.text === 'Fetching…'); i++) { busy = await empty('#xft-panel .xft-body .xft-empty'); await sleep(40); }
+    await boot(cdp, fxImg, { autoFetch: 1, delayMs: 60, rowCap: 500, mediaGroup: 'flat', aiModel: 'probe-model' });
+    await waitFetched(cdp, 4);
+    await sleep(600);
+    await ev(cdp, `window.__ui.subtab('video').click(); true`); await sleep(500);
+    const vid = await empty('#xft-panel .xft-body .xft-empty');
+    await ev(cdp, `window.__ui.subtab('album').click(); true`); await sleep(500);
+    const alb = await empty('#xft-panel .xft-body .xft-empty');
+    await ev(cdp, `window.__ui.subtab('all').click(); true`); await sleep(500);
+    const img = await empty('#xft-panel .xft-body .xft-empty');
+    await ev(cdp, `window.__ui.tab('ai').click(); true`); await sleep(500);
+    const ai = await empty('#xft-panel .xft-ai-empty');
+    await ev(cdp, `window.__ui.tab('media').click(); true`); await sleep(300);
+    // a thread without any media, opened after its fetch: Nothing found yet.
+    await boot(cdp, fxNone, { autoFetch: 1, delayMs: 60, rowCap: 500, mediaGroup: 'flat' });
+    await waitFetched(cdp, 0);
+    await sleep(600);
+    const none = await empty('#xft-panel .xft-body .xft-empty');
+    const bad = [];
+    if (!none || none.text !== 'Nothing found yet.' || none.cls !== 'xft-empty' || none.tag !== 'DIV' || none.kids !== 1) bad.push('nothing found yet: ' + JSON.stringify(none));
+    if (!busy || busy.text !== 'Fetching…' || busy.cls !== 'xft-empty xft-busy') bad.push('fetching: ' + JSON.stringify(busy));
+    if (!vid || vid.text !== 'No videos in this thread.' || vid.cls !== 'xft-empty') bad.push('video: ' + JSON.stringify(vid));
+    if (!alb || alb.text !== 'No album items in this thread.' || alb.cls !== 'xft-empty') bad.push('album: ' + JSON.stringify(alb));
+    if (img !== null) bad.push('image tab shows an empty state: ' + JSON.stringify(img));
+    if (!ai || ai.text !== 'Ask anything about this thread — it summarizes, finds posts, explains comments.' || ai.cls !== 'xft-empty xft-ai-empty' || ai.kids !== 1) bad.push('ai ready: ' + JSON.stringify(ai));
+    check('AC-17c: empty states read as at base: Fetching… (busy), Nothing found yet., the Video / Album sub-tab sentences, the configured AI tab', bad.length === 0, bad.join(' ; '));
+    const errs = await ev(cdp, `window.__uiJSErrors`);
+    check('no uncaught errors (empty-state phase)', errs.length === 0, errs.slice(0, 5).join(' ; '));
+  } finally {
+    b.kill();
+    await fxNone.close();
+    await fxImg.close();
   }
 }
 
@@ -1029,6 +1337,8 @@ rmSync(TMP, { recursive: true, force: true });
 mkdirSync(TMP, { recursive: true });
 await phaseMain();
 await phaseStop();
+await phaseDash();
+await phaseEmpty();
 const failed = results.filter((r) => !r.ok).length;
 console.log(`\n${results.length - failed}/${results.length} checks passed`);
 process.exit(failed ? 1 : 0);

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.35.0
+// @version      0.36.0
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -2041,19 +2041,20 @@
       }
 
       // ---- uiText: every displayed string that is not another component's label ----
-      // value, icon, tone, size, weight, numeric, truncate, align, title, grow
+      // value, icon, tone, size, weight, numeric, truncate, align, title, grow,
+      // className (the legacy class a migrated element keeps: xft-dlname, ...)
       function uiText(props) {
         const p = props || {};
         const tn = document.createTextNode('');
         const el = uiEl({ tag: 'span', className: 'xft-text', children: tn });
         const state = { anchor: tn, tn, icon: null, iconNode: null };
-        const st = { value: '', icon: null, tone: null, size: null, weight: null, numeric: false, truncate: false, align: null, title: null, grow: false };
+        const st = { value: '', icon: null, tone: null, size: null, weight: null, numeric: false, truncate: false, align: null, title: null, grow: false, className: '' };
         let last = null;
         el.ui = (patch) => {
           if (patch === undefined) return st;
           Object.assign(st, patch || {});
           uiIconText(state, { value: st.value, icon: st.icon });
-          const cls = ['xft-text'].concat(uiToneClasses(st, ['tone', 'size', 'weight', 'numeric', 'truncate', 'align', 'grow'])).join(' ');
+          const cls = [st.className, 'xft-text'].concat(uiToneClasses(st, ['tone', 'size', 'weight', 'numeric', 'truncate', 'align', 'grow'])).filter(Boolean).join(' ');
           const title = st.title === null || st.title === undefined ? null : String(st.title);
           if (last && last.cls === cls && last.title === title) return;
           last = { cls, title };
@@ -2182,6 +2183,107 @@
           last = { cls, gap };
           el.className = cls;
           el.style.gap = gap;
+        };
+        el.ui(p);
+        return el;
+      }
+
+      // ---- uiProgress: a track with one fill (bulk bar, per-job row bar) ----
+      // value, max (the fill is value/max as a whole percent, clamped 0..100),
+      // tone, className (the legacy class: xft-dlprog, xft-dlrowbar), fillTag
+      // ('i' by default, 'b' for a row bar — the legacy CSS keys on the tag).
+      // The fill width is the component's one inline style, written only when
+      // the percent changes
+      function uiProgress(props) {
+        const p = props || {};
+        const fill = uiEl({ tag: p.fillTag || 'i', className: 'xft-progress-fill' });
+        const el = uiEl({ tag: 'div', className: 'xft-progress', children: fill });
+        const st = { value: 0, max: 0, tone: null, className: '' };
+        let last = null;
+        el.ui = (patch) => {
+          if (patch === undefined) return st;
+          Object.assign(st, patch || {});
+          const pct = st.max > 0 ? Math.min(100, Math.max(0, Math.floor((st.value / st.max) * 100))) : 0;
+          const cls = ['xft-progress', st.tone ? 'xft-tone-' + st.tone : '', st.className].filter(Boolean).join(' ');
+          if (last && last.cls === cls && last.pct === pct) return;
+          last = { cls, pct };
+          el.className = cls;
+          fill.style.width = pct + '%';
+        };
+        el.ui(p);
+        return el;
+      }
+
+      // ---- uiProgressRow: one download job row ----
+      // label (the file name), title, value, max (the bar), percent (its text;
+      // null = no number), icon (shown in place of the percent text: the x of
+      // a failed row), meta (the right-hand text: speed), badge (a transient
+      // status — retry 1/2, parts N, a failure reason — shown in place of meta
+      // while set), tone (destructive = the legacy xft-dlrow-bad look).
+      // Structure [name][bar][percent][meta], never rebuilt
+      function uiProgressRow(props) {
+        const p = props || {};
+        const name = uiText({ className: 'xft-dlrowname' });
+        const bar = uiProgress({ className: 'xft-dlrowbar', fillTag: 'b' });
+        const pct = uiText({ className: 'xft-dlrowpct' });
+        const meta = uiText({ className: 'xft-dlrowmeta' });
+        const el = uiEl({ tag: 'div', className: 'xft-progress-row xft-dlrow', children: [name, bar, pct, meta] });
+        const st = { label: '', title: null, value: 0, max: 0, percent: null, icon: null, meta: '', badge: null, tone: null };
+        el.ui = (patch) => {
+          if (patch === undefined) return st;
+          Object.assign(st, patch || {});
+          name.ui({ value: st.label, title: st.title });
+          bar.ui({ value: st.value, max: st.max, tone: st.tone });
+          pct.ui({ value: st.percent === null || st.percent === undefined ? '' : String(st.percent), icon: st.icon });
+          const note = st.badge === null || st.badge === undefined || st.badge === '' ? null : st.badge;
+          meta.ui({ value: note === null ? (st.meta === null || st.meta === undefined ? '' : String(st.meta)) : String(note) });
+          const cls = ['xft-progress-row', 'xft-dlrow', st.tone === 'destructive' ? 'xft-dlrow-bad' : ''].filter(Boolean).join(' ');
+          if (el.className !== cls) el.className = cls;
+        };
+        el.ui(p);
+        return el;
+      }
+
+      // ---- uiNote: the panel's notice bar. tone is info | warning | error;
+      // hidden; children (a string is kept as ONE text node written in place —
+      // the panel's note line; nodes / arrays replace the content)
+      function uiNote(props) {
+        const p = props || {};
+        const el = uiEl({ tag: 'div', className: 'xft-note', children: p.children });
+        const st = { tone: null, hidden: false, children: p.children === undefined ? [] : p.children };
+        let tn = null;
+        el.ui = (patch) => {
+          if (patch === undefined) return st;
+          const q = patch || {};
+          Object.assign(st, q);
+          if ('children' in q) {
+            if (typeof q.children === 'string') {
+              if (!tn) { el.replaceChildren(); tn = document.createTextNode(''); el.appendChild(tn); }
+              if (tn.nodeValue !== q.children) tn.nodeValue = q.children;
+            } else { tn = null; el.replaceChildren(); uiAppend(el, q.children); }
+          }
+          const cls = ['xft-note', st.tone ? 'xft-tone-' + st.tone : ''].filter(Boolean).join(' ');
+          if (el.className !== cls) el.className = cls;
+          el.hidden = !!st.hidden;
+        };
+        el.ui(p);
+        return el;
+      }
+
+      // ---- uiEmpty: an empty-state line. message; busy (a class flag while the
+      // list is still loading — no extra node, the text is the indicator);
+      // className (a second legacy class: xft-ai-empty)
+      function uiEmpty(props) {
+        const p = props || {};
+        const msg = uiText({ value: p.message });
+        const el = uiEl({ tag: 'div', className: 'xft-empty', children: msg });
+        const st = { message: '', busy: false, className: '' };
+        el.ui = (patch) => {
+          if (patch === undefined) return st;
+          Object.assign(st, patch || {});
+          msg.ui({ value: st.message });
+          const cls = ['xft-empty', st.className, st.busy ? 'xft-busy' : ''].filter(Boolean).join(' ');
+          if (el.className !== cls) el.className = cls;
         };
         el.ui(p);
         return el;
@@ -2499,7 +2601,7 @@
 
       // test hook (the probes' only way to reach main()-scope functions):
       // the component constructors, for the contract checks in tests/ui-headless.mjs
-      window.__XFT_UI_FOR_TESTS = { uiEl, uiIcon, uiSpinner, uiText, uiBadge, uiButton, uiLayout, uiTextInput, uiTextArea, uiCheckbox, uiField, uiCollapsible, uiTabs, uiMenu, uiEdgeTab };
+      window.__XFT_UI_FOR_TESTS = { uiEl, uiIcon, uiSpinner, uiText, uiBadge, uiButton, uiLayout, uiProgress, uiProgressRow, uiNote, uiEmpty, uiTextInput, uiTextArea, uiCheckbox, uiField, uiCollapsible, uiTabs, uiMenu, uiEdgeTab };
       // Design system: shadcn/ui's token set (zinc palette, HSL custom
       // properties, --radius scale) ported to plain CSS. Everything is
       // scoped with the --xft-* prefix so the host page is untouched;
@@ -2905,7 +3007,16 @@
         '.xft-layout.xft-col{flex-direction:column}',
         '.xft-layout.xft-align-start{align-items:flex-start}.xft-layout.xft-align-center{align-items:center}.xft-layout.xft-align-end{align-items:flex-end}.xft-layout.xft-align-stretch{align-items:stretch}.xft-layout.xft-align-baseline{align-items:baseline}',
         '.xft-layout.xft-grow{flex:1 1 auto}',
-        '.xft-layout.xft-scroll{overflow:auto}'
+        '.xft-layout.xft-scroll{overflow:auto}',
+        // ---- uiProgress / uiProgressRow / uiNote / uiEmpty (0.36.0). The
+        // legacy rules above style the download bar (xft-dlprog, xft-dlrow*,
+        // xft-note, xft-empty); the generic classes add tone only. The header's
+        // fetch text also wears the legacy class xft-progress (margin-right
+        // 4px) — a TRACK with that class takes the margin back
+        '.xft-progress.xft-dlprog,.xft-progress.xft-dlrowbar{margin-right:0}',
+        '.xft-progress.xft-tone-destructive>.xft-progress-fill{background:hsl(var(--xft-destructive))}',
+        '.xft-note.xft-tone-info{color:hsl(var(--xft-primary));background:hsl(var(--xft-primary)/.14)}',
+        '.xft-note.xft-tone-error{color:hsl(var(--xft-destructive));background:hsl(var(--xft-destructive)/.14)}'
         ];
       }
       // ---------- settings (GM_setValue-backed; localStorage fallback) ----------
@@ -5792,82 +5903,62 @@
         remaining += queued * avg;
         return remaining > 0 ? remaining / spd : 0;
       }
-      function setStat(el, text) { if (el.textContent !== text) el.textContent = text; }
-      // icon + text in one span, reconciled like setStat (rebuild only on change)
-      function setStatIcon(el, icon, text) {
-        const key = icon + '|' + text;
-        if (el._xftKey === key) return;
-        el._xftKey = key;
-        el.replaceChildren(iconEl(icon), document.createTextNode(text));
+      // the dashboard's single-line summary (Zipping / Saved / Stopped / the
+      // error / nothing to download): written into the first stat span, the
+      // other two blanked. They add no text, so the line reads exactly as one
+      // string — and no node is ever rebuilt between phases (0.36.0)
+      function dlStatsSummary(text) {
+        const c = dlStatsEl.children;
+        c[0].ui({ value: text, icon: null, className: '' });
+        c[1].ui({ value: '', icon: null, className: '' });
+        c[2].ui({ value: '', icon: null, className: '' });
       }
       // status dashboard: header (name/speed/ETA/stop), overall bar + counts,
-      // and a live row per in-flight file plus pinned failures
+      // and a live row per in-flight file plus pinned failures. Every write is
+      // a component patch: the shell in buildPanel created the nodes once
       function updateDlDash() {
         if (!dlBarEl) return;
         const ph = dlRun.phase;
-        dlBarEl.classList.toggle('xft-dlzip', ph === 'zip');
+        dlBarEl.ui({ className: ph === 'zip' ? 'xft-dlbar xft-dlzip' : 'xft-dlbar' });
+        const c = dlStatsEl.children;
         const finished = dlRun.total ? dlRun.done + dlRun.fail : 0;
         if (ph === 'fetch') {
           const pct = dlRun.total ? Math.floor((finished / dlRun.total) * 100) : 0;
-          dlFillEl.style.width = pct + '%';
-          setStat(dlPctEl, pct + '%');
-          // the 'done' phase writes a plain textContent summary (killing the
-          // span children) — drop that leftover text node or the next run's
-          // stats glue onto the previous run's final line
-          if (dlStatsEl.firstChild && dlStatsEl.firstChild.nodeType === 3) dlStatsEl.firstChild.remove();
-          while (dlStatsEl.children.length < 3) dlStatsEl.appendChild(document.createElement('span'));
-          const c = dlStatsEl.children;
-          setStat(c[0], finished + '/' + dlRun.total + ' files');
-          setStatIcon(c[1], 'check', dlRun.done ? String(dlRun.done) : '');
-          c[1].className = dlRun.done ? 'xft-dl-ok' : '';
-          setStatIcon(c[2], 'x', dlRun.fail ? String(dlRun.fail) : '');
-          c[2].className = dlRun.fail ? 'xft-dl-bad' : '';
+          dlFillEl.ui({ value: pct, max: 100 });
+          dlPctEl.ui({ value: pct + '%' });
+          c[0].ui({ value: finished + '/' + dlRun.total + ' files' });
+          c[1].ui({ value: dlRun.done ? String(dlRun.done) : '', icon: 'check', className: dlRun.done ? 'xft-dl-ok' : '' });
+          c[2].ui({ value: dlRun.fail ? String(dlRun.fail) : '', icon: 'x', className: dlRun.fail ? 'xft-dl-bad' : '' });
           const eta = fmtEta(dlEtaSecs());
-          const spd = fmtSpeed(dlSpeed()) + (eta ? ' · ' + eta : '');
-          if (dlSpdEl.textContent !== spd) dlSpdEl.textContent = spd;
-          dlListEl.hidden = false;
+          dlSpdEl.ui({ value: fmtSpeed(dlSpeed()) + (eta ? ' · ' + eta : '') });
+          dlListEl.ui({ attrs: { hidden: false } });
           renderDlRows();
         } else if (ph === 'zip') {
-          dlFillEl.style.width = '100%';
-          dlStatsEl.textContent = 'Zipping ' + dlRun.done + ' files · ' + (dlRun.bytes / 1048576).toFixed(1) + ' MB';
-          dlSpdEl.textContent = '';
-          dlListEl.hidden = true;
+          dlFillEl.ui({ value: 1, max: 1 });
+          dlStatsSummary('Zipping ' + dlRun.done + ' files · ' + (dlRun.bytes / 1048576).toFixed(1) + ' MB');
+          dlSpdEl.ui({ value: '' });
+          dlListEl.ui({ attrs: { hidden: true } });
         } else if (ph === 'done' || ph === 'error') {
-          dlFillEl.style.width = ph === 'done' ? '100%' : '0%';
-          setStat(dlPctEl, ph === 'done' ? '100%' : '');
-          dlStatsEl.textContent = ph === 'error'
+          dlFillEl.ui({ value: ph === 'done' ? 1 : 0, max: 1 });
+          dlPctEl.ui({ value: ph === 'done' ? '100%' : '' });
+          dlStatsSummary(ph === 'error'
             ? (dlRun.lastErr || 'zip error')
             : (dlRun.cancel ? 'Stopped — ' : 'Saved ')
               + dlRun.done + '/' + dlRun.total + ' files'
               + (dlRun.fail ? ' · ' + dlRun.fail + ' failed' : '')
-              + ' · ' + (dlRun.bytes / 1048576).toFixed(1) + ' MB';
-          dlSpdEl.textContent = '';
-          dlListEl.hidden = true;
+              + ' · ' + (dlRun.bytes / 1048576).toFixed(1) + ' MB');
+          dlSpdEl.ui({ value: '' });
+          dlListEl.ui({ attrs: { hidden: true } });
         }
         if (dlStopEl) dlStopEl.ui({ hidden: ph !== 'fetch' });
         if (dlCloseEl) dlCloseEl.ui({ hidden: ph === 'fetch' || ph === 'zip' });
       }
-      // One list row per job, created lazily and reconciled in place — rows
-      // never churn DOM, only text/width. Name column flexes+ellipsizes so a
-      // long filename can never shift the fixed bar/%/meta cluster.
+      // One list row per job: a uiProgressRow created lazily and reconciled in
+      // place — the row's nodes never churn, only its props change. The job
+      // caches its row element (`_rowEl`); name column flexes+ellipsizes so a
+      // long filename can never shift the fixed bar/%/meta cluster
       function dlRowEl(job) {
-        if (!job._rowEl) {
-          const r = document.createElement('div');
-          r.className = 'xft-dlrow';
-          const n = document.createElement('span');
-          n.className = 'xft-dlrowname';
-          const bar = document.createElement('i');
-          bar.className = 'xft-dlrowbar';
-          const fill = document.createElement('b');
-          bar.appendChild(fill);
-          const pct = document.createElement('span');
-          pct.className = 'xft-dlrowpct';
-          const meta = document.createElement('span');
-          meta.className = 'xft-dlrowmeta';
-          r.append(n, bar, pct, meta);
-          job._rowEl = r;
-          job._rowName = n; job._rowFill = fill; job._rowPct = pct; job._rowMeta = meta;
-        }
+        if (!job._rowEl) job._rowEl = uiProgressRow({});
         return job._rowEl;
       }
       function renderDlRows() {
@@ -5876,7 +5967,7 @@
         for (const j of dlJobs) if (j.state === 'run') want.push(j);
         for (const j of dlFailPins) if (want.indexOf(j) < 0) want.push(j);
         for (const el of Array.from(dlListEl.children)) {
-          const j = el._job;
+          const j = dlJobs.find((x) => x._rowEl === el);
           if (!j || want.indexOf(j) < 0) {
             el.remove();
             if (j) j._rowEl = null;
@@ -5885,27 +5976,23 @@
         let ref = null;
         for (let i = want.length - 1; i >= 0; i--) {
           const el = dlRowEl(want[i]);
-          el._job = want[i];
           if (el.parentNode !== dlListEl || el.nextSibling !== ref) dlListEl.insertBefore(el, ref);
           ref = el;
         }
         for (const j of want) {
-          if (j.state === 'fail') {
-            j._rowEl.classList.add('xft-dlrow-bad');
-            j._rowFill.style.width = '100%';
-            j._rowPct.replaceChildren(iconEl('x'));
-            j._rowMeta.textContent = j.errWhy || 'failed';
-          } else {
-            j._rowEl.classList.remove('xft-dlrow-bad');
-            const p = j.total > 0 ? Math.min(100, Math.floor(((j.loaded || 0) / j.total) * 100)) : 0;
-            j._rowFill.style.width = p + '%';
-            j._rowPct.textContent = j.total > 0 ? p + '%' : '…';
-            j._rowMeta.textContent = j.badge || fmtSpeed(j.spd || 0);
-          }
-          if (j._rowName.textContent !== j.name) {
-            j._rowName.textContent = j.name;
-            j._rowName.title = j.name;
-          }
+          const fail = j.state === 'fail';
+          const p = j.total > 0 ? Math.min(100, Math.floor(((j.loaded || 0) / j.total) * 100)) : 0;
+          // a failed row: full bar in the destructive tone, the x icon in place
+          // of the percent, the reason in place of the speed
+          j._rowEl.ui({
+            label: j.name, title: j.name,
+            value: fail ? 100 : p, max: 100,
+            percent: fail ? null : (j.total > 0 ? p + '%' : '…'),
+            icon: fail ? 'x' : null,
+            meta: fmtSpeed(j.spd || 0),
+            badge: fail ? (j.errWhy || 'failed') : (j.badge || null),
+            tone: fail ? 'destructive' : null
+          });
         }
       }
       function dlPinFail(job) {
@@ -6488,7 +6575,7 @@
             const heldBefore = dlJobs.filter((j) => j.blob).length; // includes this part — the memory peak a seal observes
             for (const j of jobs) j.blob = null; // free the part's bytes — the whole point
             dlLedgerMark(fname, jobs.length, heldBefore);
-            if (dlNameEl && dlRun.phase === 'fetch') dlNameEl.textContent = dlNameEl.title + ' · ' + dlPartNo + (dlPartNo > 1 ? ' parts' : ' part');
+            if (dlNameEl && dlRun.phase === 'fetch') dlNameEl.ui({ value: dlNameEl.ui().title + ' · ' + dlPartNo + (dlPartNo > 1 ? ' parts' : ' part') });
             dlSealing = false;
             dlSealDrain();
           })
@@ -6647,16 +6734,15 @@
           dlRun.phase = 'idle';
           updateDlBtn();
           if (dlBarEl) {
-            dlBarEl.hidden = false;
-            dlBarEl.classList.remove('xft-dlzip');
-            dlFillEl.style.width = '0%';
-            setStat(dlPctEl, '');
-            dlListEl.hidden = true;
+            dlBarEl.ui({ className: 'xft-dlbar', attrs: { hidden: false } });
+            dlFillEl.ui({ value: 0, max: 1 });
+            dlPctEl.ui({ value: '' });
+            dlListEl.ui({ attrs: { hidden: true } });
             if (dlStopEl) dlStopEl.ui({ hidden: true });
             if (dlCloseEl) dlCloseEl.ui({ hidden: false });
-            dlSpdEl.textContent = '';
-            dlStatsEl.textContent = 'Nothing to download on this tab.';
-            setTimeout(() => { if (dlRun.phase === 'idle') dlBarEl.hidden = true; }, 2500);
+            dlSpdEl.ui({ value: '' });
+            dlStatsSummary('Nothing to download on this tab.');
+            setTimeout(() => { if (dlRun.phase === 'idle') dlBarEl.ui({ attrs: { hidden: true } }); }, 2500);
           }
           return;
         }
@@ -6674,9 +6760,8 @@
           const nm = dlRun.entryPlan === 'albums'
             ? (dlRun.zipBase || zipName(''))
             : zipName(zipKindTag(pImg, pVid));
-          dlNameEl.textContent = nm;
-          dlNameEl.title = nm;
-          dlBarEl.hidden = false;
+          dlNameEl.ui({ value: nm, title: nm });
+          dlBarEl.ui({ attrs: { hidden: false } });
         }
         updateDlBtn();
         updateDlDash();
@@ -7603,20 +7688,12 @@
               frag.appendChild(row);
             }
           }
-          if (!filtered.length && items.length) {
-            const none = document.createElement('div');
-            none.className = 'xft-empty';
-            none.textContent = 'No links match your search or filters.';
-            frag.appendChild(none);
-          }
+          if (!filtered.length && items.length) frag.appendChild(uiEmpty({ message: 'No links match your search or filters.' }));
         }
         if (!items.length) {
-          const empty = document.createElement('div');
-          empty.className = 'xft-empty';
-          empty.textContent = hub.fetchRunning
+          frag.appendChild(uiEmpty({ busy: hub.fetchRunning, message: hub.fetchRunning
             ? 'Fetching…'
-            : (mediaCounts && mediaCounts.all > 0 ? emptyMediaText(panelSubTab) : 'Nothing found yet.');
-          frag.appendChild(empty);
+            : (mediaCounts && mediaCounts.all > 0 ? emptyMediaText(panelSubTab) : 'Nothing found yet.') }));
         }
         panelBodyEl.replaceChildren(frag);
         if (pendingMount) {
@@ -7660,8 +7737,7 @@
           const have = hub.pagesDone.size || (hub.meta.pagesDone || []).length;
           notes.push('List is partial (' + have + '/' + hub.meta.pageCount + ' pages cached). Press Resume to fetch the rest.');
         }
-        noteEl.hidden = !notes.length;
-        noteEl.textContent = notes.join(' ');
+        noteEl.ui({ hidden: !notes.length, children: notes.join(' ') });
       }
       function buildSettingsView() {
         const wrap = uiEl({ tag: 'div', className: 'xft-settings' });
@@ -8139,12 +8215,12 @@
         aiLogEl = document.createElement('div');
         aiLogEl.className = 'xft-ai-log';
         if (!aiChat.msgs.length && !aiChat.pending) {
-          const e0 = document.createElement('div');
-          e0.className = 'xft-ai-empty';
-          e0.textContent = aiCfgReady()
-            ? 'Ask anything about this thread — it summarizes, finds posts, explains comments.'
-            : 'Set the Base URL and press Test (AI settings) to load your Ollama models.';
-          aiLogEl.appendChild(e0);
+          aiLogEl.appendChild(uiEmpty({
+            className: 'xft-ai-empty',
+            message: aiCfgReady()
+              ? 'Ask anything about this thread — it summarizes, finds posts, explains comments.'
+              : 'Set the Base URL and press Test (AI settings) to load your Ollama models.'
+          }));
         }
         for (const m of aiChat.msgs) {
           const d = document.createElement('div');
@@ -8465,35 +8541,23 @@
           onChange: (v) => setSubTab(v), children: [subR]
         });
 
-        // bulk download dashboard: header (name / speed / ETA / stop),
-        // overall bar + counts, live rows for in-flight files (+ pinned fails)
-        dlBarEl = document.createElement('div');
-        dlBarEl.className = 'xft-dlbar';
-        dlBarEl.hidden = true;
-        dlNameEl = document.createElement('span');
-        dlNameEl.className = 'xft-dlname';
-        dlSpdEl = document.createElement('span');
-        dlSpdEl.className = 'xft-dlspd';
+        // bulk download dashboard: header (name / speed / stop), overall bar +
+        // counts, live rows for in-flight files (+ pinned fails). The shell is
+        // components (0.36.0): the bars are uiLayout, the texts uiText (legacy
+        // classes kept on them), the bar a uiProgress whose fill width is
+        // written through ui(). The three stat spans are created ONCE here —
+        // rt-download patches them, it never rebuilds them
+        dlNameEl = uiText({ className: 'xft-dlname' });
+        dlSpdEl = uiText({ className: 'xft-dlspd' });
         dlStopEl = uiButton({ label: 'Stop', className: 'xft-btn xft-dlstop', onClick: () => { if (dlRun.running) startBulkDownload(); } });
-        dlCloseEl = uiButton({ label: 'Close', icon: 'x', iconOnly: true, className: 'xft-btn xft-dlclose', hidden: true, onClick: () => { dlBarEl.hidden = true; } });
-        const dlTop = document.createElement('div');
-        dlTop.className = 'xft-dltop';
-        dlTop.append(dlNameEl, dlSpdEl, dlStopEl, dlCloseEl);
-        const dlProgRow = document.createElement('div');
-        dlProgRow.className = 'xft-dlprogrow';
-        const dlProg = document.createElement('div');
-        dlProg.className = 'xft-dlprog';
-        dlFillEl = document.createElement('i');
-        dlProg.appendChild(dlFillEl);
-        dlPctEl = document.createElement('span');
-        dlPctEl.className = 'xft-dlpct';
-        dlProgRow.append(dlProg, dlPctEl);
-        dlStatsEl = document.createElement('div');
-        dlStatsEl.className = 'xft-dlstats';
-        dlListEl = document.createElement('div');
-        dlListEl.className = 'xft-dlrows';
-        dlListEl.hidden = true;
-        dlBarEl.append(dlTop, dlProgRow, dlStatsEl, dlListEl);
+        dlCloseEl = uiButton({ label: 'Close', icon: 'x', iconOnly: true, className: 'xft-btn xft-dlclose', hidden: true, onClick: () => { if (dlBarEl) dlBarEl.ui({ attrs: { hidden: true } }); } });
+        const dlTop = uiLayout({ className: 'xft-dltop', children: [dlNameEl, dlSpdEl, dlStopEl, dlCloseEl] });
+        dlFillEl = uiProgress({ className: 'xft-dlprog' });
+        dlPctEl = uiText({ className: 'xft-dlpct' });
+        const dlProgRow = uiLayout({ className: 'xft-dlprogrow', children: [dlFillEl, dlPctEl] });
+        dlStatsEl = uiLayout({ className: 'xft-dlstats', children: [uiText({}), uiText({}), uiText({})] });
+        dlListEl = uiEl({ tag: 'div', className: 'xft-dlrows', attrs: { hidden: true } });
+        dlBarEl = uiEl({ tag: 'div', className: 'xft-dlbar', attrs: { hidden: true }, children: [dlTop, dlProgRow, dlStatsEl, dlListEl] });
 
         linksBarEl = buildLinksBar();
 
@@ -8512,9 +8576,9 @@
         const jumpBottom = uiButton({ label: 'Go to bottom', icon: 'arrow-down-to-line', iconOnly: true, title: 'Go to bottom', className: 'xft-btn xft-jumpbtn', float: 'bottom-end', onClick: () => jumpScroll(false) });
         panelJumpTop = jumpTop;
         panelJumpBottom = jumpBottom;
-        noteEl = document.createElement('div');
-        noteEl.className = 'xft-note';
-        noteEl.hidden = true;
+        // the panel's notice line: one uiNote in the warning tone; rt-render
+        // patches its text and visibility (0.36.0)
+        noteEl = uiNote({ tone: 'warning', hidden: true });
 
         panel.append(head, tabs, subtabsEl, dlBarEl, linksBarEl, settingsView, panelBodyEl, jumpTop, jumpBottom, noteEl);
         document.body.appendChild(panel);
