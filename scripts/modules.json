@@ -192,6 +192,12 @@
   ],
   "runtimeFragments": [
     {
+      "name": "rt-font",
+      "file": "src/rt-font.js",
+      "anchor": "XFT_FONT_FACE",
+      "desc": "Generated: Inter (OFL) embedded as base64 data URIs + the XFT_FONT family stack. Regenerate with scripts/fetch-font.mjs."
+    },
+    {
       "name": "rt-icons",
       "file": "src/rt-icons.js",
       "anchor": "LUCIDE",

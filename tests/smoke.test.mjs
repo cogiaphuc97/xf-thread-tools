@@ -34,7 +34,7 @@ test('bundle copy lock: no leaked ids, no lowercase settings labels', () => {
 test('bundle is a userscript with current version header', () => {
   const text = readFileSync(bundlePath, 'utf8');
   assert.ok(text.startsWith('// ==UserScript=='), 'meta header first');
-  assert.match(text, /@version\s+0\.32\.2/);
+  assert.match(text, /@version\s+0\.33\.0/);
   // 0.28.2: gofile albums default-on — the shipped default must carry the host
   assert.match(text, /albumHosts:\s*\['gofile\.io'\]/);
   assert.match(text, /@grant\s+GM_xmlhttpRequest/);
@@ -57,4 +57,15 @@ test('runtime guard stays inert under Node (require touches no DOM)', () => {
   // require() above already evaluated the whole bundle; document is undefined
   // here — if any runtime code had run outside the guard it would have thrown.
   assert.equal(typeof globalThis.document, 'undefined');
+});
+
+// Font lock (0.33): the panel font is embedded, so the UI never depends on
+// what the host page or the OS has installed, and never requests a font.
+test('bundle embeds Inter as data URIs and names it XFT Inter', () => {
+  const text = readFileSync(bundlePath, 'utf8');
+  assert.equal((text.match(/@font-face\{font-family:"XFT Inter"/g) || []).length, 2);
+  assert.equal((text.match(/src:url\(data:font\/woff2;base64,/g) || []).length, 2);
+  assert.ok(!/fonts\.g(?:oogleapis|static)\.com/.test(text), 'bundle must not reference a font CDN');
+  assert.ok(text.includes('SIL Open Font License'), 'OFL notice must travel with the font');
+  assert.ok(!text.includes("font-family:'Inter'") && !text.includes(',"Inter"'), 'host-defined Inter must not be picked up');
 });

@@ -31,8 +31,9 @@
         '--xft-secondary:240 4.8% 95.9%;--xft-secondary-fg:240 5.9% 10%;',
         '--xft-accent:240 4.8% 95.9%;--xft-accent-fg:240 5.9% 10%;',
         '--xft-destructive:0 84.2% 60.2%;--xft-border:240 5.9% 90%;--xft-input:240 5.9% 90%;--xft-ring:240 5.9% 10%;',
-        '--xft-radius:0.5rem;',
+        '--xft-radius:0.5rem;--xft-font:' + XFT_FONT + ';',
         '}',
+        XFT_FONT_FACE,
         '@media (prefers-color-scheme:dark){:root{',
         '--xft-bg:240 10% 3.9%;--xft-fg:0 0% 98%;--xft-card:240 10% 3.9%;--xft-popover:240 10% 3.9%;',
         '--xft-muted:240 3.7% 15.9%;--xft-muted-fg:240 5% 64.9%;',
@@ -44,9 +45,9 @@
         // Lucide icons for CSS pseudo-elements (mask + background = theme colour)
         ':root{--xft-i-refresh:' + iconMask('refresh-cw') + ';--xft-i-alert:' + iconMask('triangle-alert') + '}',
         // ---- surfaces ----
-        '#xft-panel{position:fixed;top:0;right:0;bottom:0;width:560px;max-width:100vw;display:flex;flex-direction:column;background:hsl(var(--xft-bg));color:hsl(var(--xft-fg));border-left:1px solid hsl(var(--xft-border));box-shadow:0 10px 40px hsl(240 10% 3.9%/.18);z-index:9999;font:12px/1.5 -apple-system,BlinkMacSystemFont,\'Segoe UI\',Inter,Roboto,\'Helvetica Neue\',Arial,sans-serif;transform:translateX(100%);transition:transform .28s cubic-bezier(.16,1,.3,1)}',
+        '#xft-panel{position:fixed;top:0;right:0;bottom:0;width:560px;max-width:100vw;display:flex;flex-direction:column;background:hsl(var(--xft-bg));color:hsl(var(--xft-fg));border-left:1px solid hsl(var(--xft-border));box-shadow:0 10px 40px hsl(240 10% 3.9%/.18);z-index:9999;font-size:12px;line-height:1.5;font-family:var(--xft-font);transform:translateX(100%);transition:transform .28s cubic-bezier(.16,1,.3,1)}',
         '#xft-panel.xft-open{transform:translateX(0)}',
-        '#xft-edge-btn{position:fixed;right:0;top:50%;transform:translateY(-50%);z-index:9998;border:1px solid hsl(var(--xft-border));border-right:none;border-radius:calc(var(--xft-radius) - 2px) 0 0 calc(var(--xft-radius) - 2px);background:hsl(var(--xft-bg));color:hsl(var(--xft-fg));padding:10px 8px;cursor:pointer;font:16px/1 -apple-system,BlinkMacSystemFont,\'Segoe UI\',Inter,sans-serif;box-shadow:0 4px 16px hsl(240 10% 3.9%/.15);transition:background .15s,opacity .2s}',
+        '#xft-edge-btn{position:fixed;right:0;top:50%;transform:translateY(-50%);z-index:9998;border:1px solid hsl(var(--xft-border));border-right:none;border-radius:calc(var(--xft-radius) - 2px) 0 0 calc(var(--xft-radius) - 2px);background:hsl(var(--xft-bg));color:hsl(var(--xft-fg));padding:10px 8px;cursor:pointer;font-size:16px;line-height:1;font-family:var(--xft-font);box-shadow:0 4px 16px hsl(240 10% 3.9%/.15);transition:background .15s,opacity .2s}',
         '#xft-edge-btn:hover{background:hsl(var(--xft-accent))}',
         '#xft-edge-btn.xft-edge-hidden{opacity:0;pointer-events:none}',
         // ---- button (secondary / outline / ghost variants) ----
@@ -170,7 +171,7 @@
         '.xft-linksbar{display:flex;align-items:center;gap:6px;padding:6px 8px;border-bottom:1px solid hsl(var(--xft-border))}',
         '.xft-linksbar[hidden]{display:none}',
         // shadcn Input
-        '.xft-linksbar input[type=search]{flex:1;min-width:0;height:26px;border:1px solid hsl(var(--xft-input));border-radius:calc(var(--xft-radius) - 4px);padding:0 8px;font:12px -apple-system,BlinkMacSystemFont,\'Segoe UI\',Inter,sans-serif;background:transparent;color:hsl(var(--xft-fg))}',
+        '.xft-linksbar input[type=search]{flex:1;min-width:0;height:26px;border:1px solid hsl(var(--xft-input));border-radius:calc(var(--xft-radius) - 4px);padding:0 8px;font-size:12px;font-family:var(--xft-font);line-height:normal;background:transparent;color:hsl(var(--xft-fg))}',
         '.xft-linksbar input[type=search]::placeholder{color:hsl(var(--xft-muted-fg))}',
         '.xft-linksbar input[type=search]:focus-visible{outline:2px solid transparent;border-color:hsl(var(--xft-ring));box-shadow:0 0 0 2px hsl(var(--xft-ring)/.25)}',
         '.xft-filter{position:relative}',
@@ -295,7 +296,7 @@
         // the bar and filmstrip by a few px whenever the bar's text wrapped
         // differently between items. inset:0 stops at the body scrollbar, so
         // the width is 100vw to cover the whole viewport.
-        '#xft-viewer{position:fixed;inset:0 auto auto 0;width:100vw;min-height:100vh;background:hsl(240 10% 3.9%/.94);z-index:10000;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:12px;padding:8px 0;box-sizing:border-box}',
+        '#xft-viewer{position:fixed;inset:0 auto auto 0;width:100vw;min-height:100vh;background:hsl(240 10% 3.9%/.94);font-family:var(--xft-font);z-index:10000;display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:12px;padding:8px 0;box-sizing:border-box}',
         '#xft-viewer iframe{width:min(92vw,1120px);aspect-ratio:16/9;max-height:80vh;border:0;border-radius:calc(var(--xft-radius) - 2px);background:#000}',
         // every viewer media sits in ONE fixed-size slot: no size popping
         // between items; shimmer until loaded
