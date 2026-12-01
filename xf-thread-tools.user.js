@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.33.0
+// @version      0.33.1
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -7767,6 +7767,10 @@
           // ---- surfaces ----
           '#xft-panel{position:fixed;top:0;right:0;bottom:0;width:560px;max-width:100vw;display:flex;flex-direction:column;background:hsl(var(--xft-bg));color:hsl(var(--xft-fg));border-left:1px solid hsl(var(--xft-border));box-shadow:0 10px 40px hsl(240 10% 3.9%/.18);z-index:9999;font-size:12px;line-height:1.5;font-family:var(--xft-font);transform:translateX(100%);transition:transform .28s cubic-bezier(.16,1,.3,1)}',
           '#xft-panel.xft-open{transform:translateX(0)}',
+          // form controls never inherit a font: a host `button,select,input{font-family}` rule
+          // (stock XenForo has one) beats the panel stack unless each control is told otherwise
+          // !important: some themes mark theirs !important too
+          '#xft-panel button,#xft-panel input,#xft-panel select,#xft-panel textarea,#xft-viewer button,#xft-viewer select{font-family:inherit !important}',
           '#xft-edge-btn{position:fixed;right:0;top:50%;transform:translateY(-50%);z-index:9998;border:1px solid hsl(var(--xft-border));border-right:none;border-radius:calc(var(--xft-radius) - 2px) 0 0 calc(var(--xft-radius) - 2px);background:hsl(var(--xft-bg));color:hsl(var(--xft-fg));padding:10px 8px;cursor:pointer;font-size:16px;line-height:1;font-family:var(--xft-font);box-shadow:0 4px 16px hsl(240 10% 3.9%/.15);transition:background .15s,opacity .2s}',
           '#xft-edge-btn:hover{background:hsl(var(--xft-accent))}',
           '#xft-edge-btn.xft-edge-hidden{opacity:0;pointer-events:none}',

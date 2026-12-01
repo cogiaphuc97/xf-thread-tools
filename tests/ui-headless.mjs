@@ -381,6 +381,15 @@ async function phaseMain() {
       return a.leaks.length === 0 && b2.leaks.length === 0 && a.sel === 'none' && b2.sel !== 'none' ? true : { a, b2 };
     });
     // ---------- US-004: settings ----------
+    // 0.33.1: a host rule that sets the font on form controls (stock XenForo has one) must not win
+    await ac('AC-S4-1', 'buttons and selects keep the embedded font under a hostile `button,select,input{font-family}` host rule', async () => {
+      await ev(cdp, `(() => { const st = document.createElement('style'); st.id = 'hostfont'; st.textContent = 'button,select,input,textarea{font-family:Arial,sans-serif !important}'; document.head.append(st); return true; })()`);
+      await sleep(200);
+      const r = await ev(cdp, `(() => { const f = (sel) => getComputedStyle(document.querySelector(sel)).fontFamily; return { btn: f('#xft-panel .xft-head .xft-btn'), subtab: f('#xft-panel .xft-subtab'), ordsel: f('#xft-panel .xft-ordsel'), gsel: f('#xft-panel .xft-gsel') }; })()`);
+      await ev(cdp, `document.getElementById('hostfont').remove(); true`);
+      for (const k of Object.keys(r)) if (!r[k].includes('XFT Inter')) return { k, got: r[k] };
+      return true;
+    });
     const gear = async (open) => { await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-head button')].find((b) => b.textContent.trim() === 'Settings').click(); true`); await sleep(350); };
     const setRow = (label) => `[...document.querySelectorAll('#xft-panel .xft-set-row')].find((r) => r.querySelector('span').textContent === ${JSON.stringify(label)})`;
     const stored = () => ev(cdp, `JSON.parse(localStorage.getItem('xft_xfThreadTools:settings'))`);
