@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.31.0
+// @version      0.32.0
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -1868,6 +1868,66 @@
   }
   /* ==== runtime (main) ==== */
   function main() {
+      // Icon geometry: Lucide v0.525.0 (https://lucide.dev), ISC License.
+      // Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2022 as
+      // part of Feather (MIT). All other copyright (c) for Lucide are held by
+      // Lucide Contributors 2022. Permission to use, copy, modify, and distribute
+      // this software with or without fee is hereby granted, provided that the
+      // above copyright notice and this permission notice appear in all copies.
+      // THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL
+      // WARRANTIES WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED
+      // WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE
+      // AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL
+      // DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR
+      // PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+      // TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+      // PERFORMANCE OF THIS SOFTWARE.
+      const LUCIDE = {
+        zap: '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',
+        'arrow-up-down': '<path d="m21 16-4 4-4-4"/><path d="M17 20V4"/><path d="m3 8 4-4 4 4"/><path d="M7 4v16"/>',
+        'arrow-up-to-line': '<path d="M5 3h14"/><path d="m18 13-6-6-6 6"/><path d="M12 7v14"/>',
+        'arrow-down-to-line': '<path d="M12 17V3"/><path d="m6 11 6 6 6-6"/><path d="M19 21H5"/>',
+        'chevron-down': '<path d="m6 9 6 6 6-6"/>',
+        'chevron-left': '<path d="m15 18-6-6 6-6"/>',
+        'chevron-right': '<path d="m9 18 6-6-6-6"/>',
+        'refresh-cw': '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+        'triangle-alert': '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+        images: '<path d="M18 22H4a2 2 0 0 1-2-2V6"/><path d="m22 13-1.296-1.296a2.41 2.41 0 0 0-3.408 0L11 18"/><circle cx="12" cy="8" r="2"/><rect width="16" height="16" x="6" y="2" rx="2"/>',
+        play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+        plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+        check: '<path d="M20 6 9 17l-5-5"/>',
+        send: '<path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 1 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/>',
+        settings: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
+        square: '<rect width="18" height="18" x="3" y="3" rx="2"/>',
+        x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'
+      };
+      // inline SVG element sized by the button's font-size (1em box, .xft-i);
+      // `fill` = solid glyph (the play badge needs a filled triangle)
+      function iconEl(name, fill) {
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        if (fill) svg.setAttribute('fill', 'currentColor');
+        else {
+          svg.setAttribute('fill', 'none');
+          svg.setAttribute('stroke', 'currentColor');
+          svg.setAttribute('stroke-width', '2');
+          svg.setAttribute('stroke-linecap', 'round');
+          svg.setAttribute('stroke-linejoin', 'round');
+        }
+        svg.setAttribute('aria-hidden', 'true');
+        svg.setAttribute('focusable', 'false');
+        svg.classList.add('xft-i');
+        svg.innerHTML = LUCIDE[name];
+        return svg;
+      }
+      // standalone SVG document for CSS `mask-image`: painted black, recoloured
+      // by the masking element's background
+      function lucideSvg(name) {
+        return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + LUCIDE[name] + '</svg>';
+      }
+      function iconMask(name) {
+        return 'url("data:image/svg+xml,' + encodeURIComponent(lucideSvg(name)).replace(/'/g, '%27').replace(/\(/g, '%28').replace(/\)/g, '%29') + '")';
+      }
       // ---------- settings (GM_setValue-backed; localStorage fallback) ----------
       function readStore(key, def) {
         try {
@@ -2496,7 +2556,7 @@
 
       // Continue an incomplete fetch WITHOUT clearing anything: pagesDone pages
       // skip, the live page re-seeds, and each unfetched page gets a fresh
-      // retry budget. This is the ▶ Resume path — the affordance for "Fetch
+      // retry budget. This is the Resume path — the affordance for "Fetch
       // stopped early" (challenge blip, network drop) and for resuming a
       // user-stopped run on huge threads.
       function resumeFetch() {
@@ -2527,10 +2587,10 @@
       }
 
       // ---------- step 7: sorter (clone rendering, chunked) ----------
-      function setSortBtn(label, busy) {
+      function setSortBtn(label, busy, icon) {
         const b = document.getElementById('xft-sort-btn');
         if (!b) return;
-        b.textContent = label;
+        b.replaceChildren(iconEl(icon || 'zap'), document.createTextNode(label));
         b.disabled = !!busy;
       }
 
@@ -2574,7 +2634,7 @@
           sorterPending = true;
           // NOT disabled: a second click while pending cancels the fetch and
           // sorts the partial data (toggle's abort branch above)
-          setSortBtn('⚡ …', false);
+          setSortBtn('…', false);
           updateProgressText();
           const p = ensureForSort();
           if (!hub.fetchRunning) {
@@ -2588,7 +2648,7 @@
 
         start() {
           const first = document.querySelector(SEL.post);
-          if (!first) { setSortBtn('⚡ Sort by Reactions', false); return; }
+          if (!first) { setSortBtn('Sort by Reactions', false); return; }
           this.container = first.parentElement;
           this.originals = Array.from(this.container.querySelectorAll(SEL.post));
           const last = this.originals[this.originals.length - 1];
@@ -2612,7 +2672,7 @@
           this.renderChunk();
           // label partial sorts: records exist but the thread is not fully fetched
           // (canceled fetch / HTTP stop / cache cap) — the view is a subset
-          setSortBtn(hub.meta.complete ? '↕ Chronological' : '↕ Chronological (partial)', false);
+          setSortBtn(hub.meta.complete ? 'Chronological' : 'Chronological (partial)', false, 'arrow-up-down');
         },
 
         renderChunk() {
@@ -2660,7 +2720,7 @@
           this.sorted = null;
           this.rendered = 0;
           this.observer = null;
-          setSortBtn('⚡ Sort by Reactions', false);
+          setSortBtn('Sort by Reactions', false);
         }
       };
       // ---------- step 8: media panel ----------
@@ -2828,11 +2888,11 @@
         if (isVideo) {
           const badge = document.createElement('span');
           badge.className = 'xft-cell-badge';
-          badge.textContent = '▶';
+          badge.appendChild(iconEl('play', true));
           cell.appendChild(badge);
         }
         // album children carry an A marker so they read as album members, not
-        // direct post media (top-LEFT — the ▶ badge owns top-right)
+        // direct post media (top-LEFT — the play badge owns top-right)
         if (it.album) {
           const ab = document.createElement('span');
           ab.className = 'xft-cell-badge xft-badge-album';
@@ -4478,7 +4538,7 @@
                                      // index: viewerItems is rebuilt on every render and indexes shift.
       function clearSelection() { selectedUrls = new Set(); selAnchorUrl = ''; }
       function toggleSelected(url) { if (selectedUrls.has(url)) selectedUrls.delete(url); else selectedUrls.add(url); }
-      let selWrapEl = null;     // tile-selection Select ▾ control (Media tab only)
+      let selWrapEl = null;     // tile-selection Select menu control (Media tab only)
       let panelOrdSel = null;   // sort select (no effect on the AI tab — hidden there)
       let subTabBtns = {};
       let linksBarEl = null;
@@ -4491,15 +4551,26 @@
       let rowLimit = settings.rowCap;
       let renderQueued = false;
 
-      function mkBtn(label, fn, cls) {
+      // `icon` (optional Lucide name) goes before the label. `iconOnly` shows
+      // the icon alone: the label becomes screen-reader text + the tooltip, but
+      // textContent still carries it, so label-based lookups keep working.
+      function mkBtn(label, fn, cls, icon, iconOnly) {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = cls || 'xft-btn';
-        b.textContent = label;
+        if (iconOnly) {
+          b.className += ' xft-btn-icon';
+          b.title = label;
+        }
+        if (icon) b.appendChild(iconEl(icon, icon === 'play' || icon === 'square'));
+        const t = document.createElement('span');
+        if (iconOnly) t.className = 'xft-sr';
+        t.textContent = label;
+        b.appendChild(t);
         b.addEventListener('click', fn);
         return b;
       }
-      // dead media URL: mark the containing cell/thumb (CSS shows the ⚠
+      // dead media URL: mark the containing cell/thumb (CSS shows the broken-link
       // placeholder), not just the <img> that may be replaced by the video retry
       function markMediaBroken(el, url) {
         if (url) noteOriginResult(url, false);
@@ -4770,6 +4841,13 @@
         return remaining > 0 ? remaining / spd : 0;
       }
       function setStat(el, text) { if (el.textContent !== text) el.textContent = text; }
+      // icon + text in one span, reconciled like setStat (rebuild only on change)
+      function setStatIcon(el, icon, text) {
+        const key = icon + '|' + text;
+        if (el._xftKey === key) return;
+        el._xftKey = key;
+        el.replaceChildren(iconEl(icon), document.createTextNode(text));
+      }
       // status dashboard: header (name/speed/ETA/stop), overall bar + counts,
       // and a live row per in-flight file plus pinned failures
       function updateDlDash() {
@@ -4788,9 +4866,9 @@
           while (dlStatsEl.children.length < 3) dlStatsEl.appendChild(document.createElement('span'));
           const c = dlStatsEl.children;
           setStat(c[0], finished + '/' + dlRun.total + ' files');
-          setStat(c[1], dlRun.done ? '✓ ' + dlRun.done : '');
+          setStatIcon(c[1], 'check', dlRun.done ? String(dlRun.done) : '');
           c[1].className = dlRun.done ? 'xft-dl-ok' : '';
-          setStat(c[2], dlRun.fail ? '✗ ' + dlRun.fail : '');
+          setStatIcon(c[2], 'x', dlRun.fail ? String(dlRun.fail) : '');
           c[2].className = dlRun.fail ? 'xft-dl-bad' : '';
           const eta = fmtEta(dlEtaSecs());
           const spd = fmtSpeed(dlSpeed()) + (eta ? ' · ' + eta : '');
@@ -4807,7 +4885,7 @@
           setStat(dlPctEl, ph === 'done' ? '100%' : '');
           dlStatsEl.textContent = ph === 'error'
             ? (dlRun.lastErr || 'zip error')
-            : (dlRun.cancel ? 'Stopped — ' : '✓ Saved ')
+            : (dlRun.cancel ? 'Stopped — ' : 'Saved ')
               + dlRun.done + '/' + dlRun.total + ' files'
               + (dlRun.fail ? ' · ' + dlRun.fail + ' failed' : '')
               + ' · ' + (dlRun.bytes / 1048576).toFixed(1) + ' MB';
@@ -4863,7 +4941,7 @@
           if (j.state === 'fail') {
             j._rowEl.classList.add('xft-dlrow-bad');
             j._rowFill.style.width = '100%';
-            j._rowPct.textContent = '✗';
+            j._rowPct.replaceChildren(iconEl('x'));
             j._rowMeta.textContent = j.errWhy || 'failed';
           } else {
             j._rowEl.classList.remove('xft-dlrow-bad');
@@ -5032,7 +5110,7 @@
           const cls = clsOverride || dlFailClass(status);
           if (cls === 'trans' && tryN < DL_RETRY_MAX) {
             const wait = retryAfter > 0 ? Math.min(30000, retryAfter * 1000) : (tryN === 0 ? 2000 : 6000);
-            job.badge = '↻ ' + (tryN + 1) + '/' + DL_RETRY_MAX;
+            job.badge = 'retry ' + (tryN + 1) + '/' + DL_RETRY_MAX;
             job.errWhy = why;
             updateDlDash();
             setTimeout(() => {
@@ -5198,7 +5276,7 @@
           const spans = rest.map((rg) => [rg[0] + DL_CHUNK_MIN, rg[1] + DL_CHUNK_MIN]);
           job.total = r.total;
           job.loaded = r.blob.size;
-          job.badge = '↔ ' + (spans.length + 1);
+          job.badge = 'parts ' + (spans.length + 1);
           const blobs = [r.blob];
           let left = spans.length;
           let dead = false;
@@ -5804,7 +5882,7 @@
         }
         if (kind === 'video') {
           if (thumb) {
-            // Video thumbs: a styled tile + the cell's ▶ badge is instant and
+            // Video thumbs: a styled tile + the cell's play badge is instant and
             // safe (media hosts rate-limit; a video-heavy thread = hundreds of
             // queued metadata requests stuck LOADING). PAGE-BACKED videos get
             // one landing-page GET through the shared poster queue — its
@@ -6063,7 +6141,7 @@
           panelResumeBtn.disabled = !partial;
         }
         // NOT disabled while pending: the second click cancels + sorts partial
-        if (sorterPending) setSortBtn(t ? '⚡ ' + t + '…' : '⚡ Sorting…', false);
+        if (sorterPending) setSortBtn(t ? t + '…' : 'Sorting…', false, 'zap');
       }
 
       function schedulePanelRender() {
@@ -6186,11 +6264,11 @@
         }
         const bar = document.createElement('div');
         bar.className = 'xft-viewer-bar';
-        bar.title = '← → to browse';
+        bar.title = 'Arrow keys to browse';
         const info = document.createElement('span');
         info.textContent = (viewerIndex + 1) + '/' + viewerItems.length + ' · [#' + it.pos + '] ' + (it.author || '?');
-        const prev = mkBtn('‹ Prev', () => openViewerAt(viewerIndex - 1));
-        const next = mkBtn('Next ›', () => openViewerAt(viewerIndex + 1));
+        const prev = mkBtn('Prev', () => openViewerAt(viewerIndex - 1), null, 'chevron-left');
+        const next = mkBtn('Next', () => openViewerAt(viewerIndex + 1), null, 'chevron-right');
         prev.disabled = viewerIndex === 0;
         next.disabled = viewerIndex === viewerItems.length - 1;
         const go = mkBtn('Go to comment', () => { jumpTo(it.postId); }); // viewer stays open — user request
@@ -6211,7 +6289,7 @@
         fit.setAttribute('aria-pressed', 'false');
         fit.title = 'Switch between fit-to-stage and natural size';
         fit.hidden = it.kind !== 'image'; // 1:1 has no meaning for an embed player
-        const close = mkBtn('✕ Close', closeViewer);
+        const close = mkBtn('Close', closeViewer, null, 'x', true);
         bar.append(info, prev, next, go, dlOne, openOrig, fit, close);
         v.append(bar, stage || mediaBox);
         if (viewerItems.length > 1) {
@@ -6635,14 +6713,14 @@
         }
         const notes = [];
         if (hub.capNotice || cache.stopPersist) notes.push('Cache cap reached — new data kept in memory only (not persisted).');
-        if (hub.partialNotice) notes.push('Fetch stopped early — list is partial' + (hub.partialWhy ? ' (' + hub.partialWhy + ')' : '') + '. Press ▶ Resume to continue from where it stopped.');
+        if (hub.partialNotice) notes.push('Fetch stopped early — list is partial' + (hub.partialWhy ? ' (' + hub.partialWhy + ')' : '') + '. Press Resume to continue from where it stopped.');
         // partialNotice is runtime-only; a REVISITED thread (cached partial from
         // an earlier session) must not look complete — meta.complete is
         // persisted, so derive the notice from it. Covers boot-with-cache (no
         // auto-refetch by design) and autoFetch-off browsing.
         else if (!hub.fetchRunning && !hub.meta.complete && hub.records.size > 0) {
           const have = hub.pagesDone.size || (hub.meta.pagesDone || []).length;
-          notes.push('List is partial (' + have + '/' + hub.meta.pageCount + ' pages cached). Press ▶ Resume to fetch the rest.');
+          notes.push('List is partial (' + have + '/' + hub.meta.pageCount + ' pages cached). Press Resume to fetch the rest.');
         }
         noteEl.hidden = !notes.length;
         noteEl.textContent = notes.join(' ');
@@ -6953,10 +7031,12 @@
             const arr = res.json && Array.isArray(res.json.models) ? res.json.models : [];
             for (const mo of arr) if (mo && mo.name && mo.details && mo.details.context_length) aiChat.ctxLens[mo.name] = mo.details.context_length;
             if (aiChat.models.length && aiChat.models.indexOf(settings.aiModel) < 0) settings.aiModel = aiChat.models[0];
-            aiChat.testMsg = '✓ connected — ' + aiChat.models.length + ' models';
+            aiChat.testMsg = 'Connected — ' + aiChat.models.length + ' models';
+            aiChat.testBad = false;
             saveSettings();
           } else {
-            aiChat.testMsg = '✗ ' + ((res && res.error) || 'failed');
+            aiChat.testMsg = (res && res.error) || 'failed';
+            aiChat.testBad = true;
           }
           aiSeq++;
           renderAiTab(true);
@@ -7139,8 +7219,8 @@
         ctxRowCfg.appendChild(ctxSel);
         if (aiChat.testMsg) {
           const st = document.createElement('div');
-          st.className = 'xft-ai-testmsg' + (/^✗/.test(aiChat.testMsg) ? ' xft-ai-testbad' : '');
-          st.textContent = aiChat.testMsg;
+          st.className = 'xft-ai-testmsg' + (aiChat.testBad ? ' xft-ai-testbad' : '');
+          st.append(iconEl(aiChat.testBad ? 'x' : 'check'), document.createTextNode(aiChat.testMsg));
           cfg.appendChild(st);
         }
         const hint = document.createElement('div');
@@ -7156,14 +7236,14 @@
         aiCtxEl.textContent = aiCtxText();
         ctxRow.append(
           aiCtxEl,
-          mkBtn('＋ New chat', () => {
+          mkBtn('New chat', () => {
             if (aiChat.pending) return; // Stop first — never drop a live stream
             aiChat.msgs = [];
             aiChat.streamText = '';
             aiSeq++;
             renderAiTab(true);
-          }, 'xft-btn xft-ai-clear'),
-          mkBtn('⚙ AI settings', () => { aiChat.cfgOpen = !aiChat.cfgOpen; aiSeq++; renderAiTab(true); }, 'xft-btn')
+          }, 'xft-btn xft-ai-clear', 'plus'),
+          mkBtn('AI settings', () => { aiChat.cfgOpen = !aiChat.cfgOpen; aiSeq++; renderAiTab(true); }, 'xft-btn', 'settings')
         );
         const clearBtnEl = ctxRow.querySelector('.xft-ai-clear');
         if (clearBtnEl) {
@@ -7179,7 +7259,7 @@
           e0.className = 'xft-ai-empty';
           e0.textContent = aiCfgReady()
             ? 'Ask anything about this thread — it summarizes, finds posts, explains comments.'
-            : 'Set the Base URL and press Test (⚙ AI settings) to load your Ollama models.';
+            : 'Set the Base URL and press Test (AI settings) to load your Ollama models.';
           aiLogEl.appendChild(e0);
         }
         for (const m of aiChat.msgs) {
@@ -7194,7 +7274,9 @@
           d.className = 'xft-ai-m xft-ai-asst xft-ai-pend';
           if (aiChat.streamText) { // live-streamed reply, re-marked-down on each throttled paint
             mdRenderInto(d, mdParse(aiChat.streamText));
-            d.appendChild(document.createTextNode('▍'));
+            const caret = document.createElement('span');
+            caret.className = 'xft-ai-caret';
+            d.appendChild(caret);
           } else {
             d.textContent = '…';
           }
@@ -7228,7 +7310,7 @@
         aiInputEl.addEventListener('keydown', (e) => {
           if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); act(); }
         });
-        const sendBtn = mkBtn(aiChat.pending ? '■' : '➤', act, 'xft-btn xft-ai-send');
+        const sendBtn = mkBtn(aiChat.pending ? 'Stop' : 'Send', act, 'xft-btn xft-ai-send', aiChat.pending ? 'square' : 'send', true);
         sendBtn.title = aiChat.pending ? 'Stop' : 'Send';
         bar.append(aiInputEl, sendBtn);
 
@@ -7348,6 +7430,7 @@
           }
           wrap.appendChild(pop);
         });
+        btn.appendChild(iconEl('chevron-down'));
         document.addEventListener('click', (e) => { if (pop && !wrap.contains(e.target)) close(); });
         wrap.appendChild(btn);
         return wrap;
@@ -7368,7 +7451,7 @@
         });
         bar.appendChild(linkSearchEl);
         // user column: one checkbox per author that has at least one link
-        bar.appendChild(buildFilterControl('User ▾', () => {
+        bar.appendChild(buildFilterControl('User', () => {
           const seen = new Set();
           const vals = [];
           for (const r of orderedRecords()) {
@@ -7378,7 +7461,7 @@
           return vals;
         }, () => linkUserSel, (s) => { linkUserSel = s; renderPanelBody(); }));
         // link column: one checkbox per distinct link domain
-        bar.appendChild(buildFilterControl('Domain ▾', () => {
+        bar.appendChild(buildFilterControl('Domain', () => {
           const seen = new Set();
           const vals = [];
           for (const r of orderedRecords()) {
@@ -7397,7 +7480,7 @@
         const b = document.createElement('button');
         b.type = 'button';
         b.id = 'xft-edge-btn';
-        b.textContent = '📁 Media';
+        b.append(iconEl('images'), document.createTextNode('Media'));
         b.title = 'Open media panel';
         b.addEventListener('click', () => setPanelOpen(true));
         document.body.appendChild(b);
@@ -7437,8 +7520,8 @@
         progressEl = document.createElement('span');
         progressEl.className = 'xft-progress';
         progressEl.textContent = '–';
-        const cancelBtn = mkBtn('■ Stop', () => { if (hub.abortRef) hub.abortRef.aborted = true; });
-        const refreshBtn = mkBtn('↻ Refresh', () => {
+        const cancelBtn = mkBtn('Stop', () => { if (hub.abortRef) hub.abortRef.aborted = true; }, null, 'square');
+        const refreshBtn = mkBtn('Refresh', () => {
           // Refresh = re-check EVERYTHING. Session failure state (broken marks,
           // HQ stage memory, burned retries) is what made "reload the page" the
           // only cure for a poisoned grid — a Refresh must clear it too, or
@@ -7454,13 +7537,13 @@
           paintSelection();
           clearVRows();
           ensure(true);
-        });
+        }, null, 'refresh-cw');
         panelCancelBtn = cancelBtn;
         panelRefreshBtn = refreshBtn;
-        const resumeBtn = mkBtn('▶ Resume', () => resumeFetch());
+        const resumeBtn = mkBtn('Resume', () => resumeFetch(), null, 'play');
         panelResumeBtn = resumeBtn;
-        const gearBtn = mkBtn('⚙', () => toggleSettings());
-        const closeBtn = mkBtn('✕', () => setPanelOpen(false));
+        const gearBtn = mkBtn('Settings', () => toggleSettings(), null, 'settings', true);
+        const closeBtn = mkBtn('Close', () => setPanelOpen(false), null, 'x', true);
         head.append(title, progressEl, cancelBtn, refreshBtn, resumeBtn, gearBtn, closeBtn);
 
         const tabs = document.createElement('div');
@@ -7545,7 +7628,7 @@
         selWrapEl.className = 'xft-filter xft-selwrap';
         let selPop = null;
         const selClose = () => { if (selPop) { selPop.remove(); selPop = null; } };
-        const selBtn = mkBtn('Select ▾', () => {
+        const selBtn = mkBtn('Select', () => {
           if (selPop) { selClose(); return; }
           selPop = document.createElement('div');
           selPop.className = 'xft-fpop';
@@ -7558,6 +7641,7 @@
           selPop.appendChild(selHead);
           selWrapEl.appendChild(selPop);
         });
+        selBtn.appendChild(iconEl('chevron-down'));
         document.addEventListener('click', (e) => { if (selPop && !selWrapEl.contains(e.target)) selClose(); });
         selWrapEl.appendChild(selBtn);
         selWrapEl.hidden = true;
@@ -7574,7 +7658,7 @@
         dlSpdEl = document.createElement('span');
         dlSpdEl.className = 'xft-dlspd';
         dlStopEl = mkBtn('Stop', () => { if (dlRun.running) startBulkDownload(); }, 'xft-btn xft-dlstop');
-        dlCloseEl = mkBtn('✕', () => { dlBarEl.hidden = true; }, 'xft-btn xft-dlclose');
+        dlCloseEl = mkBtn('Close', () => { dlBarEl.hidden = true; }, 'xft-btn xft-dlclose', 'x', true);
         dlCloseEl.hidden = true;
         const dlTop = document.createElement('div');
         dlTop.className = 'xft-dltop';
@@ -7603,8 +7687,8 @@
         // go-to-top / go-to-bottom shortcuts, floating over the list
         const jumps = document.createElement('div');
         jumps.className = 'xft-jumps';
-        const jumpTop = mkBtn('⤒', () => jumpScroll(true), 'xft-btn xft-jumpbtn');
-        const jumpBottom = mkBtn('⤓', () => jumpScroll(false), 'xft-btn xft-jumpbtn');
+        const jumpTop = mkBtn('Go to top', () => jumpScroll(true), 'xft-btn xft-jumpbtn', 'arrow-up-to-line', true);
+        const jumpBottom = mkBtn('Go to bottom', () => jumpScroll(false), 'xft-btn xft-jumpbtn', 'arrow-down-to-line', true);
         jumpTop.title = 'Go to top';
         panelJumpTop = jumpTop;
         jumpTop.hidden = true;
@@ -7634,7 +7718,7 @@
         sortBtn.type = 'button';
         sortBtn.id = 'xft-sort-btn';
         sortBtn.className = 'button button--link';
-        sortBtn.textContent = '⚡ Sort by Reactions';
+        sortBtn.append(iconEl('zap'), document.createTextNode('Sort by Reactions'));
         sortBtn.addEventListener('click', () => sorter.toggle());
         host.append(sortBtn);
       }
@@ -7663,6 +7747,8 @@
           '--xft-accent:240 3.7% 15.9%;--xft-accent-fg:0 0% 98%;',
           '--xft-destructive:0 62.8% 50.6%;--xft-border:240 3.7% 15.9%;--xft-input:240 3.7% 15.9%;--xft-ring:240 4.9% 83.9%;',
           '}}',
+          // Lucide icons for CSS pseudo-elements (mask + background = theme colour)
+          ':root{--xft-i-refresh:' + iconMask('refresh-cw') + ';--xft-i-alert:' + iconMask('triangle-alert') + '}',
           // ---- surfaces ----
           '#xft-panel{position:fixed;top:0;right:0;bottom:0;width:560px;max-width:100vw;display:flex;flex-direction:column;background:hsl(var(--xft-bg));color:hsl(var(--xft-fg));border-left:1px solid hsl(var(--xft-border));box-shadow:0 10px 40px hsl(240 10% 3.9%/.18);z-index:9999;font:12px/1.5 -apple-system,BlinkMacSystemFont,\'Segoe UI\',Inter,Roboto,\'Helvetica Neue\',Arial,sans-serif;transform:translateX(100%);transition:transform .28s cubic-bezier(.16,1,.3,1)}',
           '#xft-panel.xft-open{transform:translateX(0)}',
@@ -7674,6 +7760,15 @@
           '.xft-btn:hover{background:hsl(var(--xft-accent));color:hsl(var(--xft-accent-fg))}',
           '.xft-btn:focus-visible,#xft-edge-btn:focus-visible,.xft-cell:focus-visible,.xft-vthumb:focus-visible{outline:2px solid transparent;box-shadow:0 0 0 2px hsl(var(--xft-bg)),0 0 0 4px hsl(var(--xft-ring))}',
           '.xft-btn:disabled{opacity:.45;cursor:default;pointer-events:none}',
+          '.xft-i{width:1em;height:1em;flex:none;display:inline-block;vertical-align:-.125em}',
+          // icon-only button: square box, the label is clipped screen-reader text
+          '.xft-btn.xft-btn-icon{width:26px;padding:0}',
+          '.xft-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}',
+          '.xft-jumps .xft-jumpbtn.xft-btn-icon{width:32px;font-size:16px}',
+          '.xft-ai-send.xft-btn-icon{font-size:16px}',
+          '.xft-ai-testmsg{display:flex;align-items:center;gap:4px}',
+          '.xft-ai-caret{display:inline-block;width:2px;height:1em;margin-left:2px;vertical-align:-.125em;background:hsl(var(--xft-fg));animation:xft-caret 1s steps(1) infinite}',
+          '@keyframes xft-caret{50%{opacity:0}}',
           // 0.29.3: our own display rules (inline-flex on buttons, flex/grid on
           // rows/bars) outrank the UA's [hidden]{display:none} — every element
           // we toggle via el.hidden stayed VISIBLE (download Stop button never
@@ -7771,7 +7866,7 @@
           '.xft-gicon{flex:none;width:16px;height:16px;border-radius:3px;overflow:hidden;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:hsl(var(--xft-primary-fg));background:hsl(var(--xft-primary))}',
           '.xft-gicon img{width:16px;height:16px;object-fit:contain;display:block}',
           '.xft-gcount{flex:none;font-size:10px;font-weight:600;color:hsl(var(--xft-accent-fg));background:hsl(var(--xft-accent));border-radius:9999px;padding:1px 7px}',
-          // per-album ⬇: compact ghost icon button at the header's right
+          // per-album Download album: compact ghost button at the header's right
           // end — matches the sub-tab control heights, not a fat square
           '.xft-ghead .xft-dlhead{flex:none;height:20px;padding:0 8px;margin-left:0;font-size:11px;line-height:1;border-radius:5px;background:transparent;border-color:hsl(var(--xft-border));color:hsl(var(--xft-muted-fg));white-space:nowrap}',
           '.xft-ghead .xft-dlhead:hover{background:hsl(var(--xft-accent));border-color:hsl(var(--xft-accent));color:hsl(var(--xft-accent-fg))}',
@@ -7803,15 +7898,15 @@
           '.xft-cell{position:relative;aspect-ratio:1;overflow:hidden;border:1px solid hsl(var(--xft-border));border-radius:calc(var(--xft-radius) - 2px);cursor:zoom-in;background:hsl(var(--xft-muted));padding:0;transition:box-shadow .15s}',
           '.xft-cell:hover{box-shadow:0 0 0 2px hsl(var(--xft-ring)/.35)}',
           '.xft-cell img,.xft-cell video{width:100%;height:100%;object-fit:cover;display:block}',
-          // video thumbs: no fetch — a muted gradient tile with the ▶ badge
+          // video thumbs: no fetch — a muted gradient tile with the play badge
           '.xft-cell .xft-vtile{width:100%;height:100%;background:linear-gradient(160deg,hsl(var(--xft-muted)),hsl(var(--xft-muted-fg)/.14));display:flex;align-items:center;justify-content:center;position:relative}',
-          // the video ▶ marker is the .xft-cell-badge chip — do not add a second one here
+          // the video play marker is the .xft-cell-badge chip — do not add a second one here
           // caption on a SOLID dark strip (0.31): the old transparent-to-dark gradient left the text over bright image areas below 4.5:1
           '.xft-cell-label{position:absolute;left:0;right:0;bottom:0;background:hsl(240 10% 3.9%/.86);color:hsl(0 0% 98%);font-size:10px;padding:2px 5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}',
-          // shadcn Badge (secondary) for the ▶ marker
-          // the ▶ play chip is centred (0.31): the top-right corner belongs to
+          // shadcn Badge (secondary) for the play marker
+          // the play chip is centred (0.31): the top-right corner belongs to
           // the selection checkbox
-          '.xft-cell-badge{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:32px;height:32px;display:flex;align-items:center;justify-content:center;background:hsl(240 10% 3.9%/.72);color:hsl(0 0% 98%);border-radius:9999px;font-size:14px;pointer-events:none}',
+          '.xft-cell-badge{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:32px;height:32px;display:flex;align-items:center;justify-content:center;background:hsl(240 10% 3.9%/.72);color:hsl(0 0% 98%);border-radius:9999px;font-size:16px;pointer-events:none}',
           '.xft-cell-badge.xft-badge-album{top:4px;left:4px;transform:none;width:auto;height:auto;display:block;padding:1px 7px;font-size:10px;font-weight:500}',
           '.xft-selbox{position:absolute;top:4px;right:4px;z-index:2;width:16px;height:16px;margin:0;cursor:pointer;opacity:0;transition:opacity .12s}',
           '.xft-cell:hover .xft-selbox,.xft-cell.xft-sel .xft-selbox{opacity:1}',
@@ -7822,13 +7917,15 @@
           '.xft-broken{opacity:.15;filter:grayscale(1)}',
           // stalled: origin is burst-failing — the slot is HELD while a
           // background ladder rechecks; visually distinct from shimmer
-          // (loading) and ⚠ (gone): muted, breathing, retry hint
+          // (loading) and the broken-link placeholder (gone): muted, breathing, retry hint
           '.xft-cell.xft-stalled{opacity:.45;animation:xft-skel-pulse 1.6s ease-in-out infinite}',
-          '.xft-cell.xft-stalled::after{content:"↻ retrying";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:500;color:hsl(var(--xft-muted-fg));pointer-events:none}',
+          '.xft-cell.xft-stalled::before{content:"";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-right:48px;pointer-events:none;background:hsl(var(--xft-muted-fg)) calc(50% - 24px) center/14px no-repeat;-webkit-mask:var(--xft-i-refresh) calc(50% - 24px) center/14px no-repeat;mask:var(--xft-i-refresh) calc(50% - 24px) center/14px no-repeat}',
+          '.xft-cell.xft-stalled::after{content:"retrying";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-left:48px;font-size:11px;font-weight:500;white-space:nowrap;color:hsl(var(--xft-muted-fg));pointer-events:none}',
           // a dead link renders as an explicit placeholder, never a black void
           '.xft-cell.xft-broken,.xft-vthumb.xft-broken{background:hsl(var(--xft-muted))}',
-          '.xft-cell.xft-broken::after{content:"⚠ broken link";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:500;color:hsl(var(--xft-muted-fg));pointer-events:none}',
-          '.xft-vthumb.xft-broken::after{content:"⚠";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:16px;color:hsl(0 0% 98%/.7)}',
+          '.xft-cell.xft-broken::before{content:"";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-right:56px;pointer-events:none;background:hsl(var(--xft-muted-fg)) calc(50% - 28px) center/14px no-repeat;-webkit-mask:var(--xft-i-alert) calc(50% - 28px) center/14px no-repeat;mask:var(--xft-i-alert) calc(50% - 28px) center/14px no-repeat}',
+          '.xft-cell.xft-broken::after{content:"broken link";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-left:56px;font-size:11px;font-weight:500;white-space:nowrap;color:hsl(var(--xft-muted-fg));pointer-events:none}',
+          '.xft-vthumb.xft-broken::after{content:"";position:absolute;inset:0;background:hsl(0 0% 98%/.7) center/16px no-repeat;-webkit-mask:var(--xft-i-alert) center/16px no-repeat;mask:var(--xft-i-alert) center/16px no-repeat}',
           // ---- links table ----
           '.xft-lrow{display:grid;grid-template-columns:170px 1fr;gap:8px;align-items:baseline;padding:3px 0;border-bottom:1px solid hsl(var(--xft-border)/.5)}',
           '.xft-lrow-first{padding-top:6px}',
@@ -7999,7 +8096,7 @@
           hub.meta.pageCount = Math.max(hub.meta.pageCount, getPageCount());
           hub.pagesDone = new Set(savedMeta.pagesDone || []);
           // always re-seed the live page: current-page records refresh with the
-          // latest extractor (new media forms appear without a full ↻ Refresh)
+          // latest extractor (new media forms appear without a full Refresh)
           seedLivePage();
           if (seededPage > 0) hub.pagesDone.add(seededPage);
           hub.progress = { done: hub.meta.complete ? hub.meta.pageCount : hub.pagesDone.size, total: hub.meta.pageCount };

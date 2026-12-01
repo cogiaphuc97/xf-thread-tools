@@ -18,11 +18,15 @@ test('bundle copy lock: no leaked ids, no lowercase settings labels', () => {
   for (const bad of [
     "Download the ' + panelSubTab", "'No ' + panelSubTab", "'from album'", 'search/filters', "'context: '", "'no posts cached yet",
     "'fetch delay (ms)'", "'render chunk'", "'panel row cap (Links)'", "'auto fetch on load (1/0)'", "'force animations (1/0)'",
-    "'base path override", "'gofile salt", "'⚡ Sort by reactions'", "'] - ' + albumDisplayName"
+    "'base path override", "'gofile salt", "'⚡ Sort by reactions'",
+    // icon lock (0.32): no text glyph may stand in for an icon
+    '⚡', '↻', '■', '▶', '⤒', '⤓', '➤', '⚙', '📁', '✓', '✗', '✕', '▾', '‹', '›', '▍', '＋', '↕', '⚠', '⬇',
+    "'] - ' + albumDisplayName"
   ]) {
     assert.ok(!text.includes(bad), 'bundle still contains: ' + bad);
   }
-  for (const good of ['Tóm tắt', 'Bài nổi bật', "'From an album'", "'No links match your search or filters.'", "'Gofile salt (website-token override)'", "'⚡ Sort by Reactions'"]) {
+  for (const good of ['Tóm tắt', 'Bài nổi bật', "'From an album'", "'No links match your search or filters.'", "'Gofile salt (website-token override)'",
+    "'Sort by Reactions'", 'Lucide', 'function iconEl']) {
     assert.ok(text.includes(good), 'bundle lost: ' + good);
   }
 });
@@ -30,7 +34,7 @@ test('bundle copy lock: no leaked ids, no lowercase settings labels', () => {
 test('bundle is a userscript with current version header', () => {
   const text = readFileSync(bundlePath, 'utf8');
   assert.ok(text.startsWith('// ==UserScript=='), 'meta header first');
-  assert.match(text, /@version\s+0\.31\.0/);
+  assert.match(text, /@version\s+0\.32\.0/);
   // 0.28.2: gofile albums default-on — the shipped default must carry the host
   assert.match(text, /albumHosts:\s*\['gofile\.io'\]/);
   assert.match(text, /@grant\s+GM_xmlhttpRequest/);

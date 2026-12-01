@@ -222,10 +222,12 @@
           const arr = res.json && Array.isArray(res.json.models) ? res.json.models : [];
           for (const mo of arr) if (mo && mo.name && mo.details && mo.details.context_length) aiChat.ctxLens[mo.name] = mo.details.context_length;
           if (aiChat.models.length && aiChat.models.indexOf(settings.aiModel) < 0) settings.aiModel = aiChat.models[0];
-          aiChat.testMsg = '✓ connected — ' + aiChat.models.length + ' models';
+          aiChat.testMsg = 'Connected — ' + aiChat.models.length + ' models';
+          aiChat.testBad = false;
           saveSettings();
         } else {
-          aiChat.testMsg = '✗ ' + ((res && res.error) || 'failed');
+          aiChat.testMsg = (res && res.error) || 'failed';
+          aiChat.testBad = true;
         }
         aiSeq++;
         renderAiTab(true);
@@ -408,8 +410,8 @@
       ctxRowCfg.appendChild(ctxSel);
       if (aiChat.testMsg) {
         const st = document.createElement('div');
-        st.className = 'xft-ai-testmsg' + (/^✗/.test(aiChat.testMsg) ? ' xft-ai-testbad' : '');
-        st.textContent = aiChat.testMsg;
+        st.className = 'xft-ai-testmsg' + (aiChat.testBad ? ' xft-ai-testbad' : '');
+        st.append(iconEl(aiChat.testBad ? 'x' : 'check'), document.createTextNode(aiChat.testMsg));
         cfg.appendChild(st);
       }
       const hint = document.createElement('div');
@@ -425,14 +427,14 @@
       aiCtxEl.textContent = aiCtxText();
       ctxRow.append(
         aiCtxEl,
-        mkBtn('＋ New chat', () => {
+        mkBtn('New chat', () => {
           if (aiChat.pending) return; // Stop first — never drop a live stream
           aiChat.msgs = [];
           aiChat.streamText = '';
           aiSeq++;
           renderAiTab(true);
-        }, 'xft-btn xft-ai-clear'),
-        mkBtn('⚙ AI settings', () => { aiChat.cfgOpen = !aiChat.cfgOpen; aiSeq++; renderAiTab(true); }, 'xft-btn')
+        }, 'xft-btn xft-ai-clear', 'plus'),
+        mkBtn('AI settings', () => { aiChat.cfgOpen = !aiChat.cfgOpen; aiSeq++; renderAiTab(true); }, 'xft-btn', 'settings')
       );
       const clearBtnEl = ctxRow.querySelector('.xft-ai-clear');
       if (clearBtnEl) {
@@ -448,7 +450,7 @@
         e0.className = 'xft-ai-empty';
         e0.textContent = aiCfgReady()
           ? 'Ask anything about this thread — it summarizes, finds posts, explains comments.'
-          : 'Set the Base URL and press Test (⚙ AI settings) to load your Ollama models.';
+          : 'Set the Base URL and press Test (AI settings) to load your Ollama models.';
         aiLogEl.appendChild(e0);
       }
       for (const m of aiChat.msgs) {
@@ -463,7 +465,9 @@
         d.className = 'xft-ai-m xft-ai-asst xft-ai-pend';
         if (aiChat.streamText) { // live-streamed reply, re-marked-down on each throttled paint
           mdRenderInto(d, mdParse(aiChat.streamText));
-          d.appendChild(document.createTextNode('▍'));
+          const caret = document.createElement('span');
+          caret.className = 'xft-ai-caret';
+          d.appendChild(caret);
         } else {
           d.textContent = '…';
         }
@@ -497,7 +501,7 @@
       aiInputEl.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); act(); }
       });
-      const sendBtn = mkBtn(aiChat.pending ? '■' : '➤', act, 'xft-btn xft-ai-send');
+      const sendBtn = mkBtn(aiChat.pending ? 'Stop' : 'Send', act, 'xft-btn xft-ai-send', aiChat.pending ? 'square' : 'send', true);
       sendBtn.title = aiChat.pending ? 'Stop' : 'Send';
       bar.append(aiInputEl, sendBtn);
 

@@ -109,6 +109,7 @@
         }
         wrap.appendChild(pop);
       });
+      btn.appendChild(iconEl('chevron-down'));
       document.addEventListener('click', (e) => { if (pop && !wrap.contains(e.target)) close(); });
       wrap.appendChild(btn);
       return wrap;
@@ -129,7 +130,7 @@
       });
       bar.appendChild(linkSearchEl);
       // user column: one checkbox per author that has at least one link
-      bar.appendChild(buildFilterControl('User ▾', () => {
+      bar.appendChild(buildFilterControl('User', () => {
         const seen = new Set();
         const vals = [];
         for (const r of orderedRecords()) {
@@ -139,7 +140,7 @@
         return vals;
       }, () => linkUserSel, (s) => { linkUserSel = s; renderPanelBody(); }));
       // link column: one checkbox per distinct link domain
-      bar.appendChild(buildFilterControl('Domain ▾', () => {
+      bar.appendChild(buildFilterControl('Domain', () => {
         const seen = new Set();
         const vals = [];
         for (const r of orderedRecords()) {
@@ -158,7 +159,7 @@
       const b = document.createElement('button');
       b.type = 'button';
       b.id = 'xft-edge-btn';
-      b.textContent = '📁 Media';
+      b.append(iconEl('images'), document.createTextNode('Media'));
       b.title = 'Open media panel';
       b.addEventListener('click', () => setPanelOpen(true));
       document.body.appendChild(b);
@@ -198,8 +199,8 @@
       progressEl = document.createElement('span');
       progressEl.className = 'xft-progress';
       progressEl.textContent = '–';
-      const cancelBtn = mkBtn('■ Stop', () => { if (hub.abortRef) hub.abortRef.aborted = true; });
-      const refreshBtn = mkBtn('↻ Refresh', () => {
+      const cancelBtn = mkBtn('Stop', () => { if (hub.abortRef) hub.abortRef.aborted = true; }, null, 'square');
+      const refreshBtn = mkBtn('Refresh', () => {
         // Refresh = re-check EVERYTHING. Session failure state (broken marks,
         // HQ stage memory, burned retries) is what made "reload the page" the
         // only cure for a poisoned grid — a Refresh must clear it too, or
@@ -215,13 +216,13 @@
         paintSelection();
         clearVRows();
         ensure(true);
-      });
+      }, null, 'refresh-cw');
       panelCancelBtn = cancelBtn;
       panelRefreshBtn = refreshBtn;
-      const resumeBtn = mkBtn('▶ Resume', () => resumeFetch());
+      const resumeBtn = mkBtn('Resume', () => resumeFetch(), null, 'play');
       panelResumeBtn = resumeBtn;
-      const gearBtn = mkBtn('⚙', () => toggleSettings());
-      const closeBtn = mkBtn('✕', () => setPanelOpen(false));
+      const gearBtn = mkBtn('Settings', () => toggleSettings(), null, 'settings', true);
+      const closeBtn = mkBtn('Close', () => setPanelOpen(false), null, 'x', true);
       head.append(title, progressEl, cancelBtn, refreshBtn, resumeBtn, gearBtn, closeBtn);
 
       const tabs = document.createElement('div');
@@ -306,7 +307,7 @@
       selWrapEl.className = 'xft-filter xft-selwrap';
       let selPop = null;
       const selClose = () => { if (selPop) { selPop.remove(); selPop = null; } };
-      const selBtn = mkBtn('Select ▾', () => {
+      const selBtn = mkBtn('Select', () => {
         if (selPop) { selClose(); return; }
         selPop = document.createElement('div');
         selPop.className = 'xft-fpop';
@@ -319,6 +320,7 @@
         selPop.appendChild(selHead);
         selWrapEl.appendChild(selPop);
       });
+      selBtn.appendChild(iconEl('chevron-down'));
       document.addEventListener('click', (e) => { if (selPop && !selWrapEl.contains(e.target)) selClose(); });
       selWrapEl.appendChild(selBtn);
       selWrapEl.hidden = true;
@@ -335,7 +337,7 @@
       dlSpdEl = document.createElement('span');
       dlSpdEl.className = 'xft-dlspd';
       dlStopEl = mkBtn('Stop', () => { if (dlRun.running) startBulkDownload(); }, 'xft-btn xft-dlstop');
-      dlCloseEl = mkBtn('✕', () => { dlBarEl.hidden = true; }, 'xft-btn xft-dlclose');
+      dlCloseEl = mkBtn('Close', () => { dlBarEl.hidden = true; }, 'xft-btn xft-dlclose', 'x', true);
       dlCloseEl.hidden = true;
       const dlTop = document.createElement('div');
       dlTop.className = 'xft-dltop';
@@ -364,8 +366,8 @@
       // go-to-top / go-to-bottom shortcuts, floating over the list
       const jumps = document.createElement('div');
       jumps.className = 'xft-jumps';
-      const jumpTop = mkBtn('⤒', () => jumpScroll(true), 'xft-btn xft-jumpbtn');
-      const jumpBottom = mkBtn('⤓', () => jumpScroll(false), 'xft-btn xft-jumpbtn');
+      const jumpTop = mkBtn('Go to top', () => jumpScroll(true), 'xft-btn xft-jumpbtn', 'arrow-up-to-line', true);
+      const jumpBottom = mkBtn('Go to bottom', () => jumpScroll(false), 'xft-btn xft-jumpbtn', 'arrow-down-to-line', true);
       jumpTop.title = 'Go to top';
       panelJumpTop = jumpTop;
       jumpTop.hidden = true;

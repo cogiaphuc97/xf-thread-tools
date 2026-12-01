@@ -40,7 +40,7 @@
                                    // index: viewerItems is rebuilt on every render and indexes shift.
     function clearSelection() { selectedUrls = new Set(); selAnchorUrl = ''; }
     function toggleSelected(url) { if (selectedUrls.has(url)) selectedUrls.delete(url); else selectedUrls.add(url); }
-    let selWrapEl = null;     // tile-selection Select ▾ control (Media tab only)
+    let selWrapEl = null;     // tile-selection Select menu control (Media tab only)
     let panelOrdSel = null;   // sort select (no effect on the AI tab — hidden there)
     let subTabBtns = {};
     let linksBarEl = null;
@@ -53,11 +53,22 @@
     let rowLimit = settings.rowCap;
     let renderQueued = false;
 
-    function mkBtn(label, fn, cls) {
+    // `icon` (optional Lucide name) goes before the label. `iconOnly` shows
+    // the icon alone: the label becomes screen-reader text + the tooltip, but
+    // textContent still carries it, so label-based lookups keep working.
+    function mkBtn(label, fn, cls, icon, iconOnly) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = cls || 'xft-btn';
-      b.textContent = label;
+      if (iconOnly) {
+        b.className += ' xft-btn-icon';
+        b.title = label;
+      }
+      if (icon) b.appendChild(iconEl(icon, icon === 'play' || icon === 'square'));
+      const t = document.createElement('span');
+      if (iconOnly) t.className = 'xft-sr';
+      t.textContent = label;
+      b.appendChild(t);
       b.addEventListener('click', fn);
       return b;
     }

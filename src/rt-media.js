@@ -152,7 +152,7 @@
       }
       if (kind === 'video') {
         if (thumb) {
-          // Video thumbs: a styled tile + the cell's ▶ badge is instant and
+          // Video thumbs: a styled tile + the cell's play badge is instant and
           // safe (media hosts rate-limit; a video-heavy thread = hundreds of
           // queued metadata requests stuck LOADING). PAGE-BACKED videos get
           // one landing-page GET through the shared poster queue — its

@@ -165,11 +165,11 @@
       if (isVideo) {
         const badge = document.createElement('span');
         badge.className = 'xft-cell-badge';
-        badge.textContent = '▶';
+        badge.appendChild(iconEl('play', true));
         cell.appendChild(badge);
       }
       // album children carry an A marker so they read as album members, not
-      // direct post media (top-LEFT — the ▶ badge owns top-right)
+      // direct post media (top-LEFT — the play badge owns top-right)
       if (it.album) {
         const ab = document.createElement('span');
         ab.className = 'xft-cell-badge xft-badge-album';

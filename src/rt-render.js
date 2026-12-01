@@ -366,14 +366,14 @@
       }
       const notes = [];
       if (hub.capNotice || cache.stopPersist) notes.push('Cache cap reached — new data kept in memory only (not persisted).');
-      if (hub.partialNotice) notes.push('Fetch stopped early — list is partial' + (hub.partialWhy ? ' (' + hub.partialWhy + ')' : '') + '. Press ▶ Resume to continue from where it stopped.');
+      if (hub.partialNotice) notes.push('Fetch stopped early — list is partial' + (hub.partialWhy ? ' (' + hub.partialWhy + ')' : '') + '. Press Resume to continue from where it stopped.');
       // partialNotice is runtime-only; a REVISITED thread (cached partial from
       // an earlier session) must not look complete — meta.complete is
       // persisted, so derive the notice from it. Covers boot-with-cache (no
       // auto-refetch by design) and autoFetch-off browsing.
       else if (!hub.fetchRunning && !hub.meta.complete && hub.records.size > 0) {
         const have = hub.pagesDone.size || (hub.meta.pagesDone || []).length;
-        notes.push('List is partial (' + have + '/' + hub.meta.pageCount + ' pages cached). Press ▶ Resume to fetch the rest.');
+        notes.push('List is partial (' + have + '/' + hub.meta.pageCount + ' pages cached). Press Resume to fetch the rest.');
       }
       noteEl.hidden = !notes.length;
       noteEl.textContent = notes.join(' ');

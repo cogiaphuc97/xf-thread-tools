@@ -103,7 +103,7 @@
 
     // Continue an incomplete fetch WITHOUT clearing anything: pagesDone pages
     // skip, the live page re-seeds, and each unfetched page gets a fresh
-    // retry budget. This is the ▶ Resume path — the affordance for "Fetch
+    // retry budget. This is the Resume path — the affordance for "Fetch
     // stopped early" (challenge blip, network drop) and for resuming a
     // user-stopped run on huge threads.
     function resumeFetch() {

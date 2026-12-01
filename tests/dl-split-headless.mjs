@@ -202,7 +202,7 @@ async function main() {
   const stats1 = await fx.stats();
 
   check('AC-DL-2: run completed, no truncation', /Saved/.test(statsText) && !/truncated/.test(statsText), JSON.stringify(statsText));
-  // 0.29.3: a finished run must hide the download-bar Stop and show ✕.
+  // 0.29.3: a finished run must hide the download-bar Stop and show the Close button.
   // COMPTED STYLE, not the hidden attribute: .xft-btn's own display rule
   // defeats the attribute (the original bug — attribute-only asserts were
   // false-green)

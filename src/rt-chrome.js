@@ -26,7 +26,7 @@
         panelResumeBtn.disabled = !partial;
       }
       // NOT disabled while pending: the second click cancels + sorts partial
-      if (sorterPending) setSortBtn(t ? '⚡ ' + t + '…' : '⚡ Sorting…', false);
+      if (sorterPending) setSortBtn(t ? t + '…' : 'Sorting…', false, 'zap');
     }
 
     function schedulePanelRender() {
@@ -149,11 +149,11 @@
       }
       const bar = document.createElement('div');
       bar.className = 'xft-viewer-bar';
-      bar.title = '← → to browse';
+      bar.title = 'Arrow keys to browse';
       const info = document.createElement('span');
       info.textContent = (viewerIndex + 1) + '/' + viewerItems.length + ' · [#' + it.pos + '] ' + (it.author || '?');
-      const prev = mkBtn('‹ Prev', () => openViewerAt(viewerIndex - 1));
-      const next = mkBtn('Next ›', () => openViewerAt(viewerIndex + 1));
+      const prev = mkBtn('Prev', () => openViewerAt(viewerIndex - 1), null, 'chevron-left');
+      const next = mkBtn('Next', () => openViewerAt(viewerIndex + 1), null, 'chevron-right');
       prev.disabled = viewerIndex === 0;
       next.disabled = viewerIndex === viewerItems.length - 1;
       const go = mkBtn('Go to comment', () => { jumpTo(it.postId); }); // viewer stays open — user request
@@ -174,7 +174,7 @@
       fit.setAttribute('aria-pressed', 'false');
       fit.title = 'Switch between fit-to-stage and natural size';
       fit.hidden = it.kind !== 'image'; // 1:1 has no meaning for an embed player
-      const close = mkBtn('✕ Close', closeViewer);
+      const close = mkBtn('Close', closeViewer, null, 'x', true);
       bar.append(info, prev, next, go, dlOne, openOrig, fit, close);
       v.append(bar, stage || mediaBox);
       if (viewerItems.length > 1) {

@@ -112,6 +112,13 @@
       return remaining > 0 ? remaining / spd : 0;
     }
     function setStat(el, text) { if (el.textContent !== text) el.textContent = text; }
+    // icon + text in one span, reconciled like setStat (rebuild only on change)
+    function setStatIcon(el, icon, text) {
+      const key = icon + '|' + text;
+      if (el._xftKey === key) return;
+      el._xftKey = key;
+      el.replaceChildren(iconEl(icon), document.createTextNode(text));
+    }
     // status dashboard: header (name/speed/ETA/stop), overall bar + counts,
     // and a live row per in-flight file plus pinned failures
     function updateDlDash() {
@@ -130,9 +137,9 @@
         while (dlStatsEl.children.length < 3) dlStatsEl.appendChild(document.createElement('span'));
         const c = dlStatsEl.children;
         setStat(c[0], finished + '/' + dlRun.total + ' files');
-        setStat(c[1], dlRun.done ? '✓ ' + dlRun.done : '');
+        setStatIcon(c[1], 'check', dlRun.done ? String(dlRun.done) : '');
         c[1].className = dlRun.done ? 'xft-dl-ok' : '';
-        setStat(c[2], dlRun.fail ? '✗ ' + dlRun.fail : '');
+        setStatIcon(c[2], 'x', dlRun.fail ? String(dlRun.fail) : '');
         c[2].className = dlRun.fail ? 'xft-dl-bad' : '';
         const eta = fmtEta(dlEtaSecs());
         const spd = fmtSpeed(dlSpeed()) + (eta ? ' · ' + eta : '');
@@ -149,7 +156,7 @@
         setStat(dlPctEl, ph === 'done' ? '100%' : '');
         dlStatsEl.textContent = ph === 'error'
           ? (dlRun.lastErr || 'zip error')
-          : (dlRun.cancel ? 'Stopped — ' : '✓ Saved ')
+          : (dlRun.cancel ? 'Stopped — ' : 'Saved ')
             + dlRun.done + '/' + dlRun.total + ' files'
             + (dlRun.fail ? ' · ' + dlRun.fail + ' failed' : '')
             + ' · ' + (dlRun.bytes / 1048576).toFixed(1) + ' MB';
@@ -205,7 +212,7 @@
         if (j.state === 'fail') {
           j._rowEl.classList.add('xft-dlrow-bad');
           j._rowFill.style.width = '100%';
-          j._rowPct.textContent = '✗';
+          j._rowPct.replaceChildren(iconEl('x'));
           j._rowMeta.textContent = j.errWhy || 'failed';
         } else {
           j._rowEl.classList.remove('xft-dlrow-bad');
@@ -374,7 +381,7 @@
         const cls = clsOverride || dlFailClass(status);
         if (cls === 'trans' && tryN < DL_RETRY_MAX) {
           const wait = retryAfter > 0 ? Math.min(30000, retryAfter * 1000) : (tryN === 0 ? 2000 : 6000);
-          job.badge = '↻ ' + (tryN + 1) + '/' + DL_RETRY_MAX;
+          job.badge = 'retry ' + (tryN + 1) + '/' + DL_RETRY_MAX;
           job.errWhy = why;
           updateDlDash();
           setTimeout(() => {
@@ -540,7 +547,7 @@
         const spans = rest.map((rg) => [rg[0] + DL_CHUNK_MIN, rg[1] + DL_CHUNK_MIN]);
         job.total = r.total;
         job.loaded = r.blob.size;
-        job.badge = '↔ ' + (spans.length + 1);
+        job.badge = 'parts ' + (spans.length + 1);
         const blobs = [r.blob];
         let left = spans.length;
         let dead = false;

@@ -315,7 +315,7 @@ async function main() {
     await ev(cdp, `window.__lt = []; true`);
 
     // ---- AC-B3: refresh-refetch + continuous scroll = held rebuilds, live counts ----
-    await ev(cdp, `[...document.querySelectorAll('#xft-panel button')].find((b) => b.textContent.trim() === '↻ Refresh').click(); true`);
+    await ev(cdp, `[...document.querySelectorAll('#xft-panel button')].find((b) => b.textContent.trim() === 'Refresh').click(); true`);
     await sleep(400); // fetch starts; the fling must overlap it
     await ev(cdp, `window.__pw = 0; window.__pwLast = 0; document.querySelector('#xft-panel .xft-body').addEventListener('wheel', () => { window.__pw++; window.__pwLast = performance.now(); }, { passive: true }); true`);
     const heldSample = await ev(cdp, `(() => {

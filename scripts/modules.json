@@ -192,6 +192,12 @@
   ],
   "runtimeFragments": [
     {
+      "name": "rt-icons",
+      "file": "src/rt-icons.js",
+      "anchor": "LUCIDE",
+      "desc": "Lucide icon path table (ISC) + builders: inline SVG element, CSS mask data URI."
+    },
+    {
       "name": "rt-settings",
       "file": "src/rt-settings.js",
       "anchor": "readStore",

@@ -12,7 +12,7 @@
       sortBtn.type = 'button';
       sortBtn.id = 'xft-sort-btn';
       sortBtn.className = 'button button--link';
-      sortBtn.textContent = '⚡ Sort by Reactions';
+      sortBtn.append(iconEl('zap'), document.createTextNode('Sort by Reactions'));
       sortBtn.addEventListener('click', () => sorter.toggle());
       host.append(sortBtn);
     }
@@ -41,6 +41,8 @@
         '--xft-accent:240 3.7% 15.9%;--xft-accent-fg:0 0% 98%;',
         '--xft-destructive:0 62.8% 50.6%;--xft-border:240 3.7% 15.9%;--xft-input:240 3.7% 15.9%;--xft-ring:240 4.9% 83.9%;',
         '}}',
+        // Lucide icons for CSS pseudo-elements (mask + background = theme colour)
+        ':root{--xft-i-refresh:' + iconMask('refresh-cw') + ';--xft-i-alert:' + iconMask('triangle-alert') + '}',
         // ---- surfaces ----
         '#xft-panel{position:fixed;top:0;right:0;bottom:0;width:560px;max-width:100vw;display:flex;flex-direction:column;background:hsl(var(--xft-bg));color:hsl(var(--xft-fg));border-left:1px solid hsl(var(--xft-border));box-shadow:0 10px 40px hsl(240 10% 3.9%/.18);z-index:9999;font:12px/1.5 -apple-system,BlinkMacSystemFont,\'Segoe UI\',Inter,Roboto,\'Helvetica Neue\',Arial,sans-serif;transform:translateX(100%);transition:transform .28s cubic-bezier(.16,1,.3,1)}',
         '#xft-panel.xft-open{transform:translateX(0)}',
@@ -52,6 +54,15 @@
         '.xft-btn:hover{background:hsl(var(--xft-accent));color:hsl(var(--xft-accent-fg))}',
         '.xft-btn:focus-visible,#xft-edge-btn:focus-visible,.xft-cell:focus-visible,.xft-vthumb:focus-visible{outline:2px solid transparent;box-shadow:0 0 0 2px hsl(var(--xft-bg)),0 0 0 4px hsl(var(--xft-ring))}',
         '.xft-btn:disabled{opacity:.45;cursor:default;pointer-events:none}',
+        '.xft-i{width:1em;height:1em;flex:none;display:inline-block;vertical-align:-.125em}',
+        // icon-only button: square box, the label is clipped screen-reader text
+        '.xft-btn.xft-btn-icon{width:26px;padding:0}',
+        '.xft-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}',
+        '.xft-jumps .xft-jumpbtn.xft-btn-icon{width:32px;font-size:16px}',
+        '.xft-ai-send.xft-btn-icon{font-size:16px}',
+        '.xft-ai-testmsg{display:flex;align-items:center;gap:4px}',
+        '.xft-ai-caret{display:inline-block;width:2px;height:1em;margin-left:2px;vertical-align:-.125em;background:hsl(var(--xft-fg));animation:xft-caret 1s steps(1) infinite}',
+        '@keyframes xft-caret{50%{opacity:0}}',
         // 0.29.3: our own display rules (inline-flex on buttons, flex/grid on
         // rows/bars) outrank the UA's [hidden]{display:none} — every element
         // we toggle via el.hidden stayed VISIBLE (download Stop button never
@@ -149,7 +160,7 @@
         '.xft-gicon{flex:none;width:16px;height:16px;border-radius:3px;overflow:hidden;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;color:hsl(var(--xft-primary-fg));background:hsl(var(--xft-primary))}',
         '.xft-gicon img{width:16px;height:16px;object-fit:contain;display:block}',
         '.xft-gcount{flex:none;font-size:10px;font-weight:600;color:hsl(var(--xft-accent-fg));background:hsl(var(--xft-accent));border-radius:9999px;padding:1px 7px}',
-        // per-album ⬇: compact ghost icon button at the header's right
+        // per-album Download album: compact ghost button at the header's right
         // end — matches the sub-tab control heights, not a fat square
         '.xft-ghead .xft-dlhead{flex:none;height:20px;padding:0 8px;margin-left:0;font-size:11px;line-height:1;border-radius:5px;background:transparent;border-color:hsl(var(--xft-border));color:hsl(var(--xft-muted-fg));white-space:nowrap}',
         '.xft-ghead .xft-dlhead:hover{background:hsl(var(--xft-accent));border-color:hsl(var(--xft-accent));color:hsl(var(--xft-accent-fg))}',
@@ -181,15 +192,15 @@
         '.xft-cell{position:relative;aspect-ratio:1;overflow:hidden;border:1px solid hsl(var(--xft-border));border-radius:calc(var(--xft-radius) - 2px);cursor:zoom-in;background:hsl(var(--xft-muted));padding:0;transition:box-shadow .15s}',
         '.xft-cell:hover{box-shadow:0 0 0 2px hsl(var(--xft-ring)/.35)}',
         '.xft-cell img,.xft-cell video{width:100%;height:100%;object-fit:cover;display:block}',
-        // video thumbs: no fetch — a muted gradient tile with the ▶ badge
+        // video thumbs: no fetch — a muted gradient tile with the play badge
         '.xft-cell .xft-vtile{width:100%;height:100%;background:linear-gradient(160deg,hsl(var(--xft-muted)),hsl(var(--xft-muted-fg)/.14));display:flex;align-items:center;justify-content:center;position:relative}',
-        // the video ▶ marker is the .xft-cell-badge chip — do not add a second one here
+        // the video play marker is the .xft-cell-badge chip — do not add a second one here
         // caption on a SOLID dark strip (0.31): the old transparent-to-dark gradient left the text over bright image areas below 4.5:1
         '.xft-cell-label{position:absolute;left:0;right:0;bottom:0;background:hsl(240 10% 3.9%/.86);color:hsl(0 0% 98%);font-size:10px;padding:2px 5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}',
-        // shadcn Badge (secondary) for the ▶ marker
-        // the ▶ play chip is centred (0.31): the top-right corner belongs to
+        // shadcn Badge (secondary) for the play marker
+        // the play chip is centred (0.31): the top-right corner belongs to
         // the selection checkbox
-        '.xft-cell-badge{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:32px;height:32px;display:flex;align-items:center;justify-content:center;background:hsl(240 10% 3.9%/.72);color:hsl(0 0% 98%);border-radius:9999px;font-size:14px;pointer-events:none}',
+        '.xft-cell-badge{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);width:32px;height:32px;display:flex;align-items:center;justify-content:center;background:hsl(240 10% 3.9%/.72);color:hsl(0 0% 98%);border-radius:9999px;font-size:16px;pointer-events:none}',
         '.xft-cell-badge.xft-badge-album{top:4px;left:4px;transform:none;width:auto;height:auto;display:block;padding:1px 7px;font-size:10px;font-weight:500}',
         '.xft-selbox{position:absolute;top:4px;right:4px;z-index:2;width:16px;height:16px;margin:0;cursor:pointer;opacity:0;transition:opacity .12s}',
         '.xft-cell:hover .xft-selbox,.xft-cell.xft-sel .xft-selbox{opacity:1}',
@@ -200,13 +211,15 @@
         '.xft-broken{opacity:.15;filter:grayscale(1)}',
         // stalled: origin is burst-failing — the slot is HELD while a
         // background ladder rechecks; visually distinct from shimmer
-        // (loading) and ⚠ (gone): muted, breathing, retry hint
+        // (loading) and the broken-link placeholder (gone): muted, breathing, retry hint
         '.xft-cell.xft-stalled{opacity:.45;animation:xft-skel-pulse 1.6s ease-in-out infinite}',
-        '.xft-cell.xft-stalled::after{content:"↻ retrying";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:500;color:hsl(var(--xft-muted-fg));pointer-events:none}',
+        '.xft-cell.xft-stalled::before{content:"";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-right:48px;pointer-events:none;background:hsl(var(--xft-muted-fg)) calc(50% - 24px) center/14px no-repeat;-webkit-mask:var(--xft-i-refresh) calc(50% - 24px) center/14px no-repeat;mask:var(--xft-i-refresh) calc(50% - 24px) center/14px no-repeat}',
+        '.xft-cell.xft-stalled::after{content:"retrying";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-left:48px;font-size:11px;font-weight:500;white-space:nowrap;color:hsl(var(--xft-muted-fg));pointer-events:none}',
         // a dead link renders as an explicit placeholder, never a black void
         '.xft-cell.xft-broken,.xft-vthumb.xft-broken{background:hsl(var(--xft-muted))}',
-        '.xft-cell.xft-broken::after{content:"⚠ broken link";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:500;color:hsl(var(--xft-muted-fg));pointer-events:none}',
-        '.xft-vthumb.xft-broken::after{content:"⚠";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:16px;color:hsl(0 0% 98%/.7)}',
+        '.xft-cell.xft-broken::before{content:"";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-right:56px;pointer-events:none;background:hsl(var(--xft-muted-fg)) calc(50% - 28px) center/14px no-repeat;-webkit-mask:var(--xft-i-alert) calc(50% - 28px) center/14px no-repeat;mask:var(--xft-i-alert) calc(50% - 28px) center/14px no-repeat}',
+        '.xft-cell.xft-broken::after{content:"broken link";position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding-left:56px;font-size:11px;font-weight:500;white-space:nowrap;color:hsl(var(--xft-muted-fg));pointer-events:none}',
+        '.xft-vthumb.xft-broken::after{content:"";position:absolute;inset:0;background:hsl(0 0% 98%/.7) center/16px no-repeat;-webkit-mask:var(--xft-i-alert) center/16px no-repeat;mask:var(--xft-i-alert) center/16px no-repeat}',
         // ---- links table ----
         '.xft-lrow{display:grid;grid-template-columns:170px 1fr;gap:8px;align-items:baseline;padding:3px 0;border-bottom:1px solid hsl(var(--xft-border)/.5)}',
         '.xft-lrow-first{padding-top:6px}',
@@ -377,7 +390,7 @@
         hub.meta.pageCount = Math.max(hub.meta.pageCount, getPageCount());
         hub.pagesDone = new Set(savedMeta.pagesDone || []);
         // always re-seed the live page: current-page records refresh with the
-        // latest extractor (new media forms appear without a full ↻ Refresh)
+        // latest extractor (new media forms appear without a full Refresh)
         seedLivePage();
         if (seededPage > 0) hub.pagesDone.add(seededPage);
         hub.progress = { done: hub.meta.complete ? hub.meta.pageCount : hub.pagesDone.size, total: hub.meta.pageCount };

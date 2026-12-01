@@ -1,6 +1,6 @@
 // rt-failpolicy: Failure policy: origin stats/verdicts, stall state + ladder + recovery queue, retire, animate-out, mark loaded, viewer img slot sizing, HQ stage/retry memory.
 // Order-preserving slice of main()'s body — shares main() scope; no imports.
-    // dead media URL: mark the containing cell/thumb (CSS shows the ⚠
+    // dead media URL: mark the containing cell/thumb (CSS shows the broken-link
     // placeholder), not just the <img> that may be replaced by the video retry
     function markMediaBroken(el, url) {
       if (url) noteOriginResult(url, false);

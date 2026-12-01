@@ -206,11 +206,11 @@ async function phaseMain() {
 
     // ---------- US-003: header state while idle + complete ----------
     await ac('AC-S1-1', 'Stop hidden while idle', async () => {
-      const d = await ev(cdp, `(() => { const s = window.__ui.headBtn('■'); return s ? getComputedStyle(s).display : 'missing'; })()`);
+      const d = await ev(cdp, `(() => { const s = window.__ui.headBtn('Stop'); return s ? getComputedStyle(s).display : 'missing'; })()`);
       return d === 'none' ? true : 'display=' + d;
     });
     await ac('AC-S1-2', 'Resume hidden on a complete list', async () => {
-      const d = await ev(cdp, `(() => { const s = window.__ui.headBtn('▶'); return s ? getComputedStyle(s).display : 'missing'; })()`);
+      const d = await ev(cdp, `(() => { const s = window.__ui.headBtn('Resume'); return s ? getComputedStyle(s).display : 'missing'; })()`);
       return d === 'none' ? true : 'display=' + d;
     });
     await ac('AC-S1-3', 'progress reads Pages <done>/<total> when complete', async () => {
@@ -218,9 +218,9 @@ async function phaseMain() {
       return t === 'Pages ' + PAGES + '/' + PAGES ? true : t;
     });
     await ac('AC-S1-4', 'after Refresh both idle buttons are hidden again', async () => {
-      await ev(cdp, `window.__ui.headBtn('↻').click(); true`);
+      await ev(cdp, `window.__ui.headBtn('Refresh').click(); true`);
       await waitFetched(cdp, 600);
-      const r = await ev(cdp, `({ stop: getComputedStyle(window.__ui.headBtn('■')).display, res: getComputedStyle(window.__ui.headBtn('▶')).display })`);
+      const r = await ev(cdp, `({ stop: getComputedStyle(window.__ui.headBtn('Stop')).display, res: getComputedStyle(window.__ui.headBtn('Resume')).display })`);
       return r.stop === 'none' && r.res === 'none' ? true : r;
     });
 
@@ -356,12 +356,12 @@ async function phaseMain() {
       const afterSort = await selCount(cdp);
       await ev(cdp, `(() => { const s = document.querySelector('#xft-panel .xft-ordsel'); s.value = 'default'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`); await sleep(800);
       await ctrl(0); await ctrl(1);
-      await ev(cdp, `window.__ui.headBtn('↻').click(); true`);
+      await ev(cdp, `window.__ui.headBtn('Refresh').click(); true`);
       const afterRefresh = await selCount(cdp), labRefresh = await dlLabel(cdp);
       await waitFetched(cdp, 600);
       return kept === 3 && afterTab === 3 && labTab === 'Download (3)' && afterSub === 0 && afterSort === 0 && afterRefresh === 0 && labRefresh === 'Download' ? true : { rowsSeen, kept, afterTab, labTab, afterSub, afterSort, afterRefresh, labRefresh };
     });
-    await ac('Select menu', 'Select ▾ All selects the whole list, None clears it', async () => {
+    await ac('Select menu', 'Select menu: All selects the whole list, None clears it', async () => {
       const menu = async (k) => { await ev(cdp, `(() => { const w = document.querySelector('#xft-panel .xft-selwrap'); w.querySelector('button').click(); [...w.querySelectorAll('.xft-fpop-head button')][${k}].click(); return true; })()`); await sleep(300); };
       await menu(0);
       const lab = await dlLabel(cdp); // viewerItems = every tile except the album tile
@@ -381,7 +381,7 @@ async function phaseMain() {
       return a.leaks.length === 0 && b2.leaks.length === 0 && a.sel === 'none' && b2.sel !== 'none' ? true : { a, b2 };
     });
     // ---------- US-004: settings ----------
-    const gear = async (open) => { await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-head button')].find((b) => b.textContent.trim() === '⚙').click(); true`); await sleep(350); };
+    const gear = async (open) => { await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-head button')].find((b) => b.textContent.trim() === 'Settings').click(); true`); await sleep(350); };
     const setRow = (label) => `[...document.querySelectorAll('#xft-panel .xft-set-row')].find((r) => r.querySelector('span').textContent === ${JSON.stringify(label)})`;
     const stored = () => ev(cdp, `JSON.parse(localStorage.getItem('xft_xfThreadTools:settings'))`);
     await ac('AC-S2-6', 'a 0.30.0 settings object (numeric 1/0 flags) loads with every value preserved', async () => {
@@ -564,26 +564,26 @@ async function phaseStop() {
     await boot(cdp, fx, { autoFetch: 1, delayMs: 400 });
     let running = null;
     for (let i = 0; i < 60 && !running; i++) {
-      running = await ev(cdp, `(() => { const s = window.__ui.headBtn('■'); const busy = !!document.querySelector('#xft-panel .xft-spinner'); return busy && s ? { stop: getComputedStyle(s).display, res: getComputedStyle(window.__ui.headBtn('▶')).display, text: document.querySelector('#xft-panel .xft-progress').textContent } : null; })()`);
+      running = await ev(cdp, `(() => { const s = window.__ui.headBtn('Stop'); const busy = !!document.querySelector('#xft-panel .xft-spinner'); return busy && s ? { stop: getComputedStyle(s).display, res: getComputedStyle(window.__ui.headBtn('Resume')).display, text: document.querySelector('#xft-panel .xft-progress').textContent } : null; })()`);
       if (!running) await sleep(200);
     }
     await ac('AC-S1-1', 'Stop visible while a fetch runs', () => running && running.stop !== 'none' ? true : running);
     await ac('AC-S1-3', 'progress reads Page <n>/<total>… with a spinner while running', () => running && /^Page \d+\/\d+…$/.test(running.text) ? true : running && running.text);
     await ac('AC-S1-2', 'Resume hidden while a fetch runs', () => running && running.res === 'none' ? true : running);
     const t0 = Date.now();
-    await ev(cdp, `window.__ui.headBtn('■').click(); true`);
+    await ev(cdp, `window.__ui.headBtn('Stop').click(); true`);
     let after = null;
     for (let i = 0; i < 80 && !(after && after.stop === 'none' && after.res !== 'none' && !after.resDis); i++) {
-      after = await ev(cdp, `(() => { const s = window.__ui.headBtn('■'), r = window.__ui.headBtn('▶'); return { stop: getComputedStyle(s).display, res: getComputedStyle(r).display, resDis: r.disabled, text: document.querySelector('#xft-panel .xft-progress').textContent }; })()`);
+      after = await ev(cdp, `(() => { const s = window.__ui.headBtn('Stop'), r = window.__ui.headBtn('Resume'); return { stop: getComputedStyle(s).display, res: getComputedStyle(r).display, resDis: r.disabled, text: document.querySelector('#xft-panel .xft-progress').textContent }; })()`);
       if (!(after.stop === 'none' && after.res !== 'none' && !after.resDis)) await sleep(100);
     }
     const ms = Date.now() - t0;
     await ac('AC-S1-4', 'Stop hides and Resume appears + enables right after a Stop', () =>
       after && after.stop === 'none' && after.res !== 'none' && after.resDis === false && /^Pages \d+\/\d+$/.test(after.text) ? true : { ms, after });
     // Resume restarts the walk: Stop is back
-    await ev(cdp, `window.__ui.headBtn('▶').click(); true`);
+    await ev(cdp, `window.__ui.headBtn('Resume').click(); true`);
     await sleep(600);
-    const again = await ev(cdp, `(() => { const s = window.__ui.headBtn('■'); return { stop: getComputedStyle(s).display, busy: !!document.querySelector('#xft-panel .xft-spinner') }; })()`);
+    const again = await ev(cdp, `(() => { const s = window.__ui.headBtn('Stop'); return { stop: getComputedStyle(s).display, busy: !!document.querySelector('#xft-panel .xft-spinner') }; })()`);
     await ac('AC-S1-4', 'Resume brings Stop back', () => again.stop !== 'none' && again.busy ? true : again);
   } finally {
     b.kill();

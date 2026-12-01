@@ -14,10 +14,10 @@
     }
 
     // ---------- step 7: sorter (clone rendering, chunked) ----------
-    function setSortBtn(label, busy) {
+    function setSortBtn(label, busy, icon) {
       const b = document.getElementById('xft-sort-btn');
       if (!b) return;
-      b.textContent = label;
+      b.replaceChildren(iconEl(icon || 'zap'), document.createTextNode(label));
       b.disabled = !!busy;
     }
 
@@ -61,7 +61,7 @@
         sorterPending = true;
         // NOT disabled: a second click while pending cancels the fetch and
         // sorts the partial data (toggle's abort branch above)
-        setSortBtn('⚡ …', false);
+        setSortBtn('…', false);
         updateProgressText();
         const p = ensureForSort();
         if (!hub.fetchRunning) {
@@ -75,7 +75,7 @@
 
       start() {
         const first = document.querySelector(SEL.post);
-        if (!first) { setSortBtn('⚡ Sort by Reactions', false); return; }
+        if (!first) { setSortBtn('Sort by Reactions', false); return; }
         this.container = first.parentElement;
         this.originals = Array.from(this.container.querySelectorAll(SEL.post));
         const last = this.originals[this.originals.length - 1];
@@ -99,7 +99,7 @@
         this.renderChunk();
         // label partial sorts: records exist but the thread is not fully fetched
         // (canceled fetch / HTTP stop / cache cap) — the view is a subset
-        setSortBtn(hub.meta.complete ? '↕ Chronological' : '↕ Chronological (partial)', false);
+        setSortBtn(hub.meta.complete ? 'Chronological' : 'Chronological (partial)', false, 'arrow-up-down');
       },
 
       renderChunk() {
@@ -147,7 +147,7 @@
         this.sorted = null;
         this.rendered = 0;
         this.observer = null;
-        setSortBtn('⚡ Sort by Reactions', false);
+        setSortBtn('Sort by Reactions', false);
       }
     };
 
