@@ -165,7 +165,7 @@
       if (isVideo) {
         const badge = document.createElement('span');
         badge.className = 'xft-cell-badge';
-        badge.appendChild(iconEl('play', true));
+        badge.appendChild(iconEl('play'));
         cell.appendChild(badge);
       }
       // album children carry an A marker so they read as album members, not

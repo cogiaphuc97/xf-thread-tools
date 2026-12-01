@@ -64,7 +64,7 @@
         b.className += ' xft-btn-icon';
         b.title = label;
       }
-      if (icon) b.appendChild(iconEl(icon, icon === 'play' || icon === 'square'));
+      if (icon) b.appendChild(iconEl(icon));
       const t = document.createElement('span');
       if (iconOnly) t.className = 'xft-sr';
       t.textContent = label;

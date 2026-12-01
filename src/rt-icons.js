@@ -33,19 +33,18 @@
       square: '<rect width="18" height="18" x="3" y="3" rx="2"/>',
       x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'
     };
-    // inline SVG element sized by the button's font-size (1em box, .xft-i);
-    // `fill` = solid glyph (the play badge needs a filled triangle)
-    function iconEl(name, fill) {
+    // inline SVG outline icon sized by the button's font-size (1em box,
+    // .xft-i). The attributes are a fallback only: host stylesheets override
+    // presentation attributes (an `svg{fill:...}` rule fills every icon), so
+    // the `svg.xft-i` rule in rt-boot.js pins stroke/fill with !important.
+    function iconEl(name) {
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
       svg.setAttribute('viewBox', '0 0 24 24');
-      if (fill) svg.setAttribute('fill', 'currentColor');
-      else {
-        svg.setAttribute('fill', 'none');
-        svg.setAttribute('stroke', 'currentColor');
-        svg.setAttribute('stroke-width', '2');
-        svg.setAttribute('stroke-linecap', 'round');
-        svg.setAttribute('stroke-linejoin', 'round');
-      }
+      svg.setAttribute('fill', 'none');
+      svg.setAttribute('stroke', 'currentColor');
+      svg.setAttribute('stroke-width', '2');
+      svg.setAttribute('stroke-linecap', 'round');
+      svg.setAttribute('stroke-linejoin', 'round');
       svg.setAttribute('aria-hidden', 'true');
       svg.setAttribute('focusable', 'false');
       svg.classList.add('xft-i');

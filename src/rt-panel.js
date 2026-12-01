@@ -159,7 +159,11 @@
       const b = document.createElement('button');
       b.type = 'button';
       b.id = 'xft-edge-btn';
-      b.append(iconEl('images'), document.createTextNode('Media'));
+      // icon only: the label is screen-reader text + the tooltip
+      const t = document.createElement('span');
+      t.className = 'xft-sr';
+      t.textContent = 'Media';
+      b.append(iconEl('images'), t);
       b.title = 'Open media panel';
       b.addEventListener('click', () => setPanelOpen(true));
       document.body.appendChild(b);

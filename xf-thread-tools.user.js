@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.32.0
+// @version      0.32.1
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -1901,19 +1901,18 @@
         square: '<rect width="18" height="18" x="3" y="3" rx="2"/>',
         x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'
       };
-      // inline SVG element sized by the button's font-size (1em box, .xft-i);
-      // `fill` = solid glyph (the play badge needs a filled triangle)
-      function iconEl(name, fill) {
+      // inline SVG outline icon sized by the button's font-size (1em box,
+      // .xft-i). The attributes are a fallback only: host stylesheets override
+      // presentation attributes (an `svg{fill:...}` rule fills every icon), so
+      // the `svg.xft-i` rule in rt-boot.js pins stroke/fill with !important.
+      function iconEl(name) {
         const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
         svg.setAttribute('viewBox', '0 0 24 24');
-        if (fill) svg.setAttribute('fill', 'currentColor');
-        else {
-          svg.setAttribute('fill', 'none');
-          svg.setAttribute('stroke', 'currentColor');
-          svg.setAttribute('stroke-width', '2');
-          svg.setAttribute('stroke-linecap', 'round');
-          svg.setAttribute('stroke-linejoin', 'round');
-        }
+        svg.setAttribute('fill', 'none');
+        svg.setAttribute('stroke', 'currentColor');
+        svg.setAttribute('stroke-width', '2');
+        svg.setAttribute('stroke-linecap', 'round');
+        svg.setAttribute('stroke-linejoin', 'round');
         svg.setAttribute('aria-hidden', 'true');
         svg.setAttribute('focusable', 'false');
         svg.classList.add('xft-i');
@@ -2888,7 +2887,7 @@
         if (isVideo) {
           const badge = document.createElement('span');
           badge.className = 'xft-cell-badge';
-          badge.appendChild(iconEl('play', true));
+          badge.appendChild(iconEl('play'));
           cell.appendChild(badge);
         }
         // album children carry an A marker so they read as album members, not
@@ -4562,7 +4561,7 @@
           b.className += ' xft-btn-icon';
           b.title = label;
         }
-        if (icon) b.appendChild(iconEl(icon, icon === 'play' || icon === 'square'));
+        if (icon) b.appendChild(iconEl(icon));
         const t = document.createElement('span');
         if (iconOnly) t.className = 'xft-sr';
         t.textContent = label;
@@ -7480,7 +7479,11 @@
         const b = document.createElement('button');
         b.type = 'button';
         b.id = 'xft-edge-btn';
-        b.append(iconEl('images'), document.createTextNode('Media'));
+        // icon only: the label is screen-reader text + the tooltip
+        const t = document.createElement('span');
+        t.className = 'xft-sr';
+        t.textContent = 'Media';
+        b.append(iconEl('images'), t);
         b.title = 'Open media panel';
         b.addEventListener('click', () => setPanelOpen(true));
         document.body.appendChild(b);
@@ -7752,7 +7755,7 @@
           // ---- surfaces ----
           '#xft-panel{position:fixed;top:0;right:0;bottom:0;width:560px;max-width:100vw;display:flex;flex-direction:column;background:hsl(var(--xft-bg));color:hsl(var(--xft-fg));border-left:1px solid hsl(var(--xft-border));box-shadow:0 10px 40px hsl(240 10% 3.9%/.18);z-index:9999;font:12px/1.5 -apple-system,BlinkMacSystemFont,\'Segoe UI\',Inter,Roboto,\'Helvetica Neue\',Arial,sans-serif;transform:translateX(100%);transition:transform .28s cubic-bezier(.16,1,.3,1)}',
           '#xft-panel.xft-open{transform:translateX(0)}',
-          '#xft-edge-btn{position:fixed;right:0;top:50%;transform:translateY(-50%);z-index:9998;border:1px solid hsl(var(--xft-border));border-right:none;border-radius:calc(var(--xft-radius) - 2px) 0 0 calc(var(--xft-radius) - 2px);background:hsl(var(--xft-bg));color:hsl(var(--xft-fg));padding:14px 9px;cursor:pointer;font:12px -apple-system,BlinkMacSystemFont,\'Segoe UI\',Inter,sans-serif;writing-mode:vertical-rl;box-shadow:0 4px 16px hsl(240 10% 3.9%/.15);transition:background .15s,opacity .2s}',
+          '#xft-edge-btn{position:fixed;right:0;top:50%;transform:translateY(-50%);z-index:9998;border:1px solid hsl(var(--xft-border));border-right:none;border-radius:calc(var(--xft-radius) - 2px) 0 0 calc(var(--xft-radius) - 2px);background:hsl(var(--xft-bg));color:hsl(var(--xft-fg));padding:10px 8px;cursor:pointer;font:16px/1 -apple-system,BlinkMacSystemFont,\'Segoe UI\',Inter,sans-serif;box-shadow:0 4px 16px hsl(240 10% 3.9%/.15);transition:background .15s,opacity .2s}',
           '#xft-edge-btn:hover{background:hsl(var(--xft-accent))}',
           '#xft-edge-btn.xft-edge-hidden{opacity:0;pointer-events:none}',
           // ---- button (secondary / outline / ghost variants) ----
@@ -7760,7 +7763,9 @@
           '.xft-btn:hover{background:hsl(var(--xft-accent));color:hsl(var(--xft-accent-fg))}',
           '.xft-btn:focus-visible,#xft-edge-btn:focus-visible,.xft-cell:focus-visible,.xft-vthumb:focus-visible{outline:2px solid transparent;box-shadow:0 0 0 2px hsl(var(--xft-bg)),0 0 0 4px hsl(var(--xft-ring))}',
           '.xft-btn:disabled{opacity:.45;cursor:default;pointer-events:none}',
-          '.xft-i{width:1em;height:1em;flex:none;display:inline-block;vertical-align:-.125em}',
+          // outline only, and immune to host `svg{fill|stroke}` rules
+          'svg.xft-i,svg.xft-i *{fill:none!important;stroke:currentColor!important;stroke-width:2!important;stroke-linecap:round!important;stroke-linejoin:round!important;vector-effect:none!important}',
+          'svg.xft-i{width:1em;height:1em;flex:none;display:inline-block!important;vertical-align:-.125em;overflow:visible}',
           // icon-only button: square box, the label is clipped screen-reader text
           '.xft-btn.xft-btn-icon{width:26px;padding:0}',
           '.xft-sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}',
@@ -7879,6 +7884,10 @@
           '.xft-linksbar input[type=search]::placeholder{color:hsl(var(--xft-muted-fg))}',
           '.xft-linksbar input[type=search]:focus-visible{outline:2px solid transparent;border-color:hsl(var(--xft-ring));box-shadow:0 0 0 2px hsl(var(--xft-ring)/.25)}',
           '.xft-filter{position:relative}',
+          // Select button wears the native select's chrome (22px, 11px, radius 6)
+          // so the two controls beside it read as one kind
+          '.xft-subr .xft-selwrap .xft-btn{height:22px;font-size:11px;font-weight:400;padding:0 4px 0 8px;gap:6px;border-radius:6px;box-shadow:none}',
+          '.xft-subr .xft-selwrap .xft-btn .xft-i{width:12px;height:12px;color:hsl(var(--xft-muted-fg))}',
           '.xft-filter-on{background:hsl(var(--xft-primary));color:hsl(var(--xft-primary-fg));font-weight:600}',
           '.xft-filter-on:hover{background:hsl(var(--xft-primary));color:hsl(var(--xft-primary-fg));opacity:.9}',
           // ---- body / grid ----
