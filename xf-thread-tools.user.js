@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.40.0
+// @version      0.41.0
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -53,6 +53,7 @@
     repliesHost: '.message-main',
     image: 'img.bbImage',
     unfurlImage: 'img.bbCodeBlockUnfurl-image',
+    unfurlTarget: '.bbCodeBlock--unfurl[data-url]', // link-preview card: data-url is the real target behind a redirect href
     attachment: 'a[href*="attachments"], a.file-preview', // file-preview: XF2 attachment anchors whose file URLs live outside any /attachments/ path (data/<type>/ mounts)
     quote: 'blockquote.bbCodeBlock--quote',
     signature: '.message-signature',
@@ -230,6 +231,36 @@
     if (!/^https?:\/\//i.test(s)) return false;
     const path = s.replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0];
     return /^\/a\/[A-Za-z0-9_.-]{3,64}$/.test(path);
+  }
+  
+  // Folder list pages: file hosts that group files behind a short list link
+  // (path /l/<id>) or an encrypted folder link (path /folder/<id>). Row only
+  // — no expansion parser exists for either family.
+  function isListPageUrl(u) {
+    const s = String(u || '');
+    if (!/^https?:\/\//i.test(s)) return false;
+    const path = s.replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0];
+    return /^\/(?:l|folder)\/[A-Za-z0-9_-]{3,64}$/.test(path);
+  }
+  
+  // Link-preview cards on forums that rewrite every external link to a
+  // forum-internal /goto/… redirect: the anchor text is the page title (not a
+  // URL), so the exit-gate text unwrap finds nothing, and the real target
+  // lives only on the card (data-url). Pure media shapes only — album pages,
+  // short-slug file pages and folder lists (user scope 0.41.0: a video page or
+  // a channel card is not listed). Returns the card URL, or '' when the href
+  // is not a forum-internal redirect, the card carries nothing usable, or the
+  // target is not a media shape (the caller keeps its own unwrap path).
+  function unfurlCardTarget(href, cardUrl, forumOrigin) {
+    const h = String(href || '');
+    const c = String(cardUrl || '').trim();
+    if (!/^(https?:\/\/|\/)/i.test(h) || !/^https?:\/\//i.test(c)) return ''; // a gate href is a rooted path
+    let gu; try { gu = new URL(h, forumOrigin); } catch (e) { return ''; }
+    if (gu.origin !== forumOrigin) return '';
+    let cu; try { cu = new URL(c); } catch (e) { return ''; }
+    if (cu.origin === forumOrigin) return '';
+    if (isAlbumPageUrl(c) || isListPageUrl(c)) return cu.href;
+    return /^\/d\/[A-Za-z0-9_-]{3,64}$/.test(cu.pathname) ? cu.href : '';
   }
   
   // Album display name from the album page HTML <title> (pure). Empty string
@@ -3958,7 +3989,11 @@
             // forum "exit gate" anchors: unwrap the real target from the text
             // or the t=v1 token before classification — rawLinks feed link
             // rows, media reclassification, and album routing alike
-            rawLinks.push(unwrapExitLink(href, a.textContent, location.origin) || href);
+            // 0.41.0: link-preview card behind a forum-internal redirect —
+            // the card's data-url is the target when it is a media shape
+            const card = SEL.unfurlTarget ? a.closest(SEL.unfurlTarget) : null;
+            const cardUrl = card ? (card.getAttribute('data-url') || '') : '';
+            rawLinks.push(unfurlCardTarget(href, cardUrl, location.origin) || unwrapExitLink(href, a.textContent, location.origin) || href);
           });
           body.querySelectorAll(SEL.image).forEach((im) => {
             if (skip(im)) return;

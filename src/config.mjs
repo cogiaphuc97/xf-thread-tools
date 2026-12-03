@@ -31,6 +31,7 @@ export const BASE_SEL = {
   repliesHost: '.message-main',
   image: 'img.bbImage',
   unfurlImage: 'img.bbCodeBlockUnfurl-image',
+  unfurlTarget: '.bbCodeBlock--unfurl[data-url]', // link-preview card: data-url is the real target behind a redirect href
   attachment: 'a[href*="attachments"], a.file-preview', // file-preview: XF2 attachment anchors whose file URLs live outside any /attachments/ path (data/<type>/ mounts)
   quote: 'blockquote.bbCodeBlock--quote',
   signature: '.message-signature',

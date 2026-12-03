@@ -168,6 +168,36 @@ export function isAlbumPageUrl(u) {
   return /^\/a\/[A-Za-z0-9_.-]{3,64}$/.test(path);
 }
 
+// Folder list pages: file hosts that group files behind a short list link
+// (path /l/<id>) or an encrypted folder link (path /folder/<id>). Row only
+// — no expansion parser exists for either family.
+export function isListPageUrl(u) {
+  const s = String(u || '');
+  if (!/^https?:\/\//i.test(s)) return false;
+  const path = s.replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/)[0];
+  return /^\/(?:l|folder)\/[A-Za-z0-9_-]{3,64}$/.test(path);
+}
+
+// Link-preview cards on forums that rewrite every external link to a
+// forum-internal /goto/… redirect: the anchor text is the page title (not a
+// URL), so the exit-gate text unwrap finds nothing, and the real target
+// lives only on the card (data-url). Pure media shapes only — album pages,
+// short-slug file pages and folder lists (user scope 0.41.0: a video page or
+// a channel card is not listed). Returns the card URL, or '' when the href
+// is not a forum-internal redirect, the card carries nothing usable, or the
+// target is not a media shape (the caller keeps its own unwrap path).
+export function unfurlCardTarget(href, cardUrl, forumOrigin) {
+  const h = String(href || '');
+  const c = String(cardUrl || '').trim();
+  if (!/^(https?:\/\/|\/)/i.test(h) || !/^https?:\/\//i.test(c)) return ''; // a gate href is a rooted path
+  let gu; try { gu = new URL(h, forumOrigin); } catch (e) { return ''; }
+  if (gu.origin !== forumOrigin) return '';
+  let cu; try { cu = new URL(c); } catch (e) { return ''; }
+  if (cu.origin === forumOrigin) return '';
+  if (isAlbumPageUrl(c) || isListPageUrl(c)) return cu.href;
+  return /^\/d\/[A-Za-z0-9_-]{3,64}$/.test(cu.pathname) ? cu.href : '';
+}
+
 // Album display name from the album page HTML <title> (pure). Empty string
 // when absent — callers fall back to the URL slug. The page is already
 // fetched for child parsing, so this costs no extra request.

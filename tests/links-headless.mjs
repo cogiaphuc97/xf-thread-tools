@@ -103,6 +103,11 @@ async function main() {
     richPosts: (n, albumOrigin) => n === 1 ? (
       '<a href="/external-link-exit/?t=v1.' + Buffer.from('https://ext.example/from-gate').toString('base64url') + '.9c24794ea3a02900" class="link link--external" rel="nofollow ugc noopener">https://ext.example/from-gate</a>' +
       '<a href="/external-link-exit/?t=v1.' + Buffer.from('https://ext.example/from-token').toString('base64url') + '.9c24794ea3a02900" class="link link--external" rel="nofollow ugc noopener">download here</a>' +
+      // 0.41.0 link-preview cards behind a forum-internal redirect: the
+      // real target is the card's data-url (the anchor text is a title).
+      // Media shape -> row; a video-page card is not listed (user scope)
+      '<div class="bbCodeBlock bbCodeBlock--unfurl js-unfurl" data-url="https://files.example/l/fromcard"><h3><a href="/goto/link-' + 'a'.repeat(98) + '" class="link link--external" rel="nofollow ugc noopener">a folder of files</a></h3></div>' +
+      '<div class="bbCodeBlock bbCodeBlock--unfurl js-unfurl" data-url="https://tube.example/video-abc123/some-clip"><h3><a href="/goto/link-' + 'b'.repeat(98) + '" class="link link--external" rel="nofollow ugc noopener">some clip</a></h3></div>' +
       '<iframe src="' + albumOrigin + '/ifr/rgtest1" allowfullscreen></iframe>'
     ) : null,
     imgUrl: (n, pageNo, albumOrigin) => n === 1 ? [
@@ -198,6 +203,9 @@ async function main() {
   const dRows = want(/\/d\/xyz$/);
   const ximgRows = want(/\/ximg\/1\.png$/);
   const pageRows = want(/^https:\/\/ext\.example\/page$/);
+  const cardRows = want(/^https:\/\/files\.example\/l\/fromcard$/); // 0.41.0
+  check('0.41.0: link-preview card row from data-url (media shape)', cardRows.length === 1, JSON.stringify(rows));
+  check('0.41.0: video-page card is not listed', !rows.some((r) => /tube\.example/.test(r)), JSON.stringify(rows));
 
   check('AC-LK-1: album link keeps a Links row', albumRows.length === 1, JSON.stringify(rows));
   check('AC-LK-1: /d/ file page keeps a Links row', dRows.length === 1, '');

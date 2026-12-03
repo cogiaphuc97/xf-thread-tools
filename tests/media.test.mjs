@@ -1,7 +1,7 @@
 // Unit tests for the media module (src/media.mjs). Regrouped to mirror the src/ split.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { albumDisplayName, albumHostMatches, boilerplateUrls, derivedVideoPoster, gofileAccountsUrl, gofileApiOrigin, gofileContentsUrl, gofileWebsiteToken, hqCandidates, imagePageHref, isAlbumPageUrl, isSmilieUrl, pairUnfurlPosters, parseAlbumApiResponse, parseAlbumPage, parseAlbumTitle, parseCyberdropAuth, parseCyberdropFileAnchors, parseCyberdropFileinfo, parseGofileAccounts, parseGofileContents, parseImageApiResponse, parseImagePage, sha256Hex, unwrapExitLink } from '../src/media.mjs';
+import { albumDisplayName, albumHostMatches, boilerplateUrls, derivedVideoPoster, gofileAccountsUrl, gofileApiOrigin, gofileContentsUrl, gofileWebsiteToken, hqCandidates, imagePageHref, isAlbumPageUrl, isSmilieUrl, pairUnfurlPosters, parseAlbumApiResponse, parseAlbumPage, parseAlbumTitle, parseCyberdropAuth, parseCyberdropFileAnchors, parseCyberdropFileinfo, parseGofileAccounts, parseGofileContents, parseImageApiResponse, parseImagePage, sha256Hex, unwrapExitLink, unfurlCardTarget } from '../src/media.mjs';
 import { createHash } from 'node:crypto';
 
 
@@ -399,6 +399,28 @@ test('unwrapExitLink: keeps plain / same-host / non-gate anchors', () => {
   assert.equal(unwrapExitLink('/threads/777/', 'https://forum.example/threads/777/', 'https://forum.example'), ''); // text same host
   assert.equal(unwrapExitLink('/attachments/a-b.jpg', 'pic.jpg', 'https://forum.example'), ''); // no URL text, no token
   assert.equal(unwrapExitLink('not a url', 'nope', 'https://forum.example'), ''); // unparseable href
+});
+
+// ---- unfurlCardTarget (forums that rewrite external links to /goto/…, 0.41.0) ----
+const ORIGIN = 'https://forum.example';
+const GATE = '/goto/link-' + 'x'.repeat(98);
+test('unfurlCardTarget: media-shaped card URL replaces a forum-internal redirect href', () => {
+  assert.equal(unfurlCardTarget(GATE, 'https://album.example/a/alb12345', ORIGIN), 'https://album.example/a/alb12345');
+  assert.equal(unfurlCardTarget(GATE, 'https://files.example/d/Ab3xyz', ORIGIN), 'https://files.example/d/Ab3xyz');
+  assert.equal(unfurlCardTarget(GATE, 'https://files.example/l/L8bhw2', ORIGIN), 'https://files.example/l/L8bhw2');
+  assert.equal(unfurlCardTarget(GATE + '?t=1#x', 'https://album.example/a/alb12345', ORIGIN), 'https://album.example/a/alb12345');
+  assert.equal(unfurlCardTarget(GATE, 'https://cloud.example/folder/Ab3xyz', ORIGIN), 'https://cloud.example/folder/Ab3xyz'); // folder row, no expansion
+});
+test('unfurlCardTarget: non-media cards, external hrefs and empty data-url are ignored', () => {
+  // a video page / a channel: the card title is words, nothing to list (user scope 0.41.0)
+  assert.equal(unfurlCardTarget(GATE, 'https://tube.example/video-Ab3xyz/some-slug', ORIGIN), '');
+  assert.equal(unfurlCardTarget(GATE, 'https://tv.example/channel/name', ORIGIN), '');
+  assert.equal(unfurlCardTarget(GATE, ORIGIN + '/a/alb12345', ORIGIN), ''); // the forum's own /a/ route
+  assert.equal(unfurlCardTarget(GATE, '', ORIGIN), '');
+  assert.equal(unfurlCardTarget(GATE, 'javascript:alert(1)', ORIGIN), '');
+  // href already external: not a gate, the caller keeps its own unwrap
+  assert.equal(unfurlCardTarget('https://album.example/a/alb12345', 'https://album.example/a/alb12345', ORIGIN), '');
+  assert.equal(unfurlCardTarget('not a url', 'https://album.example/a/alb12345', ORIGIN), '');
 });
 
 // ---- derivedVideoPoster (inline attachment videos, 0.28.1) ----

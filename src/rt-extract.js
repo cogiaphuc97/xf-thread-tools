@@ -66,7 +66,11 @@
           // forum "exit gate" anchors: unwrap the real target from the text
           // or the t=v1 token before classification — rawLinks feed link
           // rows, media reclassification, and album routing alike
-          rawLinks.push(unwrapExitLink(href, a.textContent, location.origin) || href);
+          // 0.41.0: link-preview card behind a forum-internal redirect —
+          // the card's data-url is the target when it is a media shape
+          const card = SEL.unfurlTarget ? a.closest(SEL.unfurlTarget) : null;
+          const cardUrl = card ? (card.getAttribute('data-url') || '') : '';
+          rawLinks.push(unfurlCardTarget(href, cardUrl, location.origin) || unwrapExitLink(href, a.textContent, location.origin) || href);
         });
         body.querySelectorAll(SEL.image).forEach((im) => {
           if (skip(im)) return;
