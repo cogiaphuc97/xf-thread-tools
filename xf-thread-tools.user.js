@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.39.1
+// @version      0.40.0
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -285,6 +285,31 @@
         let url = '';
         try { url = new URL('/f/' + sm[1], baseUrl).href; } catch (e) { continue; }
         out.push({ url: url, kind: kind, thumb: '', name: name });
+      }
+      if (out.length) return out;
+    }
+    // ---- turbo-shaped album shells (0.40.0): no item markup at all — the
+    // grid hydrates client-side from a plain-JS array with unquoted keys and
+    // JSON-escaped slashes:
+    //   const FILES = [ { id:"abc", name:"clip.mov", size: 1 , thumb:"https:\/\/…", views: 1 }, … ];
+    // A file's id doubles as its video id, so the child is the /embed/<id>
+    // URL the generic stream resolver already turns into a direct stream (the
+    // page's own /d/<id> links 404 without a same-site Referer, and carry no
+    // server-rendered player).
+    const tf = h.match(/\b(?:const|let|var)\s+FILES\s*=\s*(\[[\s\S]*?\])\s*[;\n]/);
+    if (tf) {
+      for (const b of tf[1].match(/\{[^{}]*\}/g) || []) {
+        const im = b.match(/\bid:\s*"([A-Za-z0-9_-]{3,64})"/);
+        const nm = b.match(/\bname:\s*"((?:[^"\\]|\\.)*)"/);
+        if (!im || !nm) continue;
+        const name = nm[1].replace(/\\\//g, '/');
+        const kind = VID_EXT_RE.test(name) ? 'video' : (IMG_EXT_RE.test(name) ? 'image' : '');
+        if (!kind) continue; // archives / unknown — not grid media
+        let url = '';
+        try { url = new URL('/embed/' + im[1], baseUrl).href; } catch (e) { continue; }
+        const th = b.match(/\bthumb:\s*"((?:[^"\\]|\\.)*)"/);
+        const thumb = th ? th[1].replace(/\\\//g, '/') : '';
+        out.push({ url: url, kind: kind, thumb: /^https?:\/\//.test(thumb) ? thumb : '', name: name });
       }
       if (out.length) return out;
     }

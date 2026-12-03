@@ -180,6 +180,37 @@ test('parseAlbumPage: bunkr window.albumFiles array -> /f/<slug> children (0.27)
   assert.ok(!kids.some((k) => /STRAY/.test(k.url))); // authoritative: stray theItem skipped
 });
 
+test('parseAlbumPage: inline const FILES array -> /embed/<id> children (0.40.0)', () => {
+  // SPA album shell: the grid hydrates client-side from a JS array with
+  // unquoted keys and JSON-escaped slashes. A file id doubles as the video
+  // id, so the child is the /embed/ URL the stream resolver already knows.
+  const html = [
+    '<script>',
+    '  const DOMAIN = "host.invalid";',
+    '  const ALBUM_ENC_ID = "alb0000001";',
+    '  const FILES = [',
+    '    { id:"file000001", name:"clip one.mov", size: 616043765 , views: 2495 , thumb:"https:\\/\\/static.scdn.st\\/u1\\/thumbs\\/file000001.jpg", dur: 12 },',
+    '    { id:"file000002", name:"pack.zip", size: 10, thumb:"", views: 1 },',
+    '    { id:"file000003", name:"still.jpg", size: 20, thumb:"https:\\/\\/static.scdn.st\\/u1\\/thumbs\\/file000003.jpg" },',
+    '  ];',
+    '  const dlUrl = f => `/d/${f.id}`;',
+    '</script>'
+  ].join('\n');
+  const kids = parseAlbumPage(html, 'https://host.invalid/a/alb0000001');
+  assert.deepEqual(kids, [
+    { url: 'https://host.invalid/embed/file000001', kind: 'video', thumb: 'https://static.scdn.st/u1/thumbs/file000001.jpg', name: 'clip one.mov' },
+    { url: 'https://host.invalid/embed/file000003', kind: 'image', thumb: 'https://static.scdn.st/u1/thumbs/file000003.jpg', name: 'still.jpg' }
+  ]);
+});
+
+test('parseAlbumPage: const FILES without usable records falls through', () => {
+  const html = '<script>const FILES = [];</script><div class="theItem" title="only.mp4">' +
+    '<a href="/f/ONLY1"></a></div>';
+  const kids = parseAlbumPage(html, 'https://host.invalid/a/x1');
+  assert.equal(kids.length, 1);
+  assert.equal(kids[0].url, 'https://host.invalid/f/ONLY1');
+});
+
 test('parseAlbumPage: albumFiles WITHOUT media falls through to the older branches', () => {
   const html = [
     '<script>window.albumFiles = [];</script>',
