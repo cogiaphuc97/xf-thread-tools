@@ -169,6 +169,42 @@ async function main() {
       await sleep(300);
     }
     check('US-001 network-failed album tile SURVIVES (cooldown, not empty)', !nfGone, JSON.stringify(urls));
+
+    // ---- 0.42.0 album tile: host chip + real states (no "album…") ----
+    const tileInfo = (re) => ev(cdp, `(() => {
+      const c = [...document.querySelectorAll('#xft-panel .xft-cell.xft-album')].find((x) => ${new RegExp(re)}.test(x.dataset.xftUrl || ''));
+      if (!c) return null;
+      const q = (s) => c.querySelector(s);
+      const vis = (el) => !!el && !el.hidden && el.getClientRects().length > 0;
+      return {
+        chip: q('.xft-album-host') ? q('.xft-album-host').textContent : null,
+        count: q('.xft-album-count') ? q('.xft-album-count').textContent : '',
+        countVisible: vis(q('.xft-album-count')),
+        spinner: vis(q('.xft-album-tile > .xft-spinner')),
+        fail: vis(q('.xft-album-fail')),
+        failText: q('.xft-album-fail') ? q('.xft-album-fail').textContent : '',
+        retry: !!q('.xft-album-fail button'),
+        label: q('.xft-cell-label') ? q('.xft-cell-label').textContent : '',
+        title: c.getAttribute('title')
+      };
+    })()`);
+    let nf = null;
+    // the reset connection only gives up at the 10s request timeout: allow for it
+    for (let i = 0; i < 80; i++) { nf = await tileInfo('netfail1$'); if (nf && nf.fail) break; await sleep(300); }
+    check(`0.42.0 failed album: Couldn't load + Retry, no spinner, no placeholder`, !!nf && nf.fail && /Couldn't load/.test(nf.failText) && nf.retry && !nf.spinner && !nf.countVisible && !/album…/.test(nf.count + nf.failText), JSON.stringify(nf));
+    check('0.42.0 failed album names its host + slug (chip, caption, tooltip)', !!nf && /^[0-9A-Za-z]?127\.0\.0\.1:\d+$/.test(nf.chip) && /^#\d+ netfail1$/.test(nf.label) && /127\.0\.0\.1:\d+ · netfail1 — open$/.test(nf.title), JSON.stringify(nf));
+    check('0.42.0 no tile anywhere still says "album…"', !/album…/.test(await ev(cdp, `document.getElementById('xft-panel').textContent`)));
+    const stA = await fx.stats();
+    const before = (stA['/api/albums/netfail1'] || 0);
+    await ev(cdp, `(() => { const c = [...document.querySelectorAll('#xft-panel .xft-cell.xft-album')].find((x) => /netfail1$/.test(x.dataset.xftUrl || '')); c.querySelector('.xft-album-fail button').click(); return true; })()`);
+    await sleep(150);
+    const mid = await tileInfo('netfail1$');
+    // a reset connection can fail within the first poll beat, so the mid sample may already be failed
+    check('0.42.0 Retry: tile settles failed again (cooldown path)', !!mid && (mid.spinner || mid.fail), JSON.stringify(mid));
+    let nf2 = null;
+    for (let i = 0; i < 40; i++) { nf2 = await tileInfo('netfail1$'); if (nf2 && nf2.fail) break; await sleep(250); }
+    const after = ((await fx.stats())['/api/albums/netfail1'] || 0);
+        check('0.42.0 Retry refetches the album API', !!nf2 && nf2.fail && after > before, JSON.stringify({ before, after }));
     // the sibling expands: children cells (3 files) appear
     let nKids = 0;
     for (let i = 0; i < 60; i++) {

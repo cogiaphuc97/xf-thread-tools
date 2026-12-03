@@ -189,6 +189,11 @@
       '.xft-cell.xft-sel{box-shadow:inset 0 0 0 2px hsl(var(--xft-primary)),0 0 0 2px hsl(var(--xft-primary))}',
       '.xft-badge-album{top:4px;left:4px;right:auto;background:hsl(var(--xft-ring)/.55)}',
       '.xft-album-tile{flex-direction:column;gap:2px}',
+      // album tile face (0.42.0): host chip top-left, state block centred
+      '.xft-album-host{position:absolute;top:5px;left:5px;display:flex;align-items:center;gap:3px;max-width:calc(100% - 10px);padding:1px 7px;font-size:10px;font-weight:600;color:hsl(var(--xft-muted-fg));background:hsl(var(--xft-muted)/.92);border-radius:9999px;white-space:nowrap;overflow:hidden;pointer-events:none}',
+      '.xft-album-host .xft-text{overflow:hidden;text-overflow:ellipsis}',
+      '.xft-album-fail{display:flex;flex-direction:column;align-items:center;gap:3px;font-size:11px;font-weight:600;color:hsl(var(--xft-muted-fg))}',
+      '.xft-album-fail[hidden],.xft-album-count[hidden],.xft-spinner[hidden]{display:none}',
       '.xft-album-count{font-size:11px;font-weight:600;color:hsl(var(--xft-muted-fg));background:hsl(var(--xft-muted));border-radius:9999px;padding:2px 10px}',
       '.xft-broken{opacity:.15;filter:grayscale(1)}',
       // stalled: origin is burst-failing — the slot is HELD while a

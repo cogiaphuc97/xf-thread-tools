@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.41.0
+// @version      0.42.0
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -3557,6 +3557,11 @@
         '.xft-cell.xft-sel{box-shadow:inset 0 0 0 2px hsl(var(--xft-primary)),0 0 0 2px hsl(var(--xft-primary))}',
         '.xft-badge-album{top:4px;left:4px;right:auto;background:hsl(var(--xft-ring)/.55)}',
         '.xft-album-tile{flex-direction:column;gap:2px}',
+        // album tile face (0.42.0): host chip top-left, state block centred
+        '.xft-album-host{position:absolute;top:5px;left:5px;display:flex;align-items:center;gap:3px;max-width:calc(100% - 10px);padding:1px 7px;font-size:10px;font-weight:600;color:hsl(var(--xft-muted-fg));background:hsl(var(--xft-muted)/.92);border-radius:9999px;white-space:nowrap;overflow:hidden;pointer-events:none}',
+        '.xft-album-host .xft-text{overflow:hidden;text-overflow:ellipsis}',
+        '.xft-album-fail{display:flex;flex-direction:column;align-items:center;gap:3px;font-size:11px;font-weight:600;color:hsl(var(--xft-muted-fg))}',
+        '.xft-album-fail[hidden],.xft-album-count[hidden],.xft-spinner[hidden]{display:none}',
         '.xft-album-count{font-size:11px;font-weight:600;color:hsl(var(--xft-muted-fg));background:hsl(var(--xft-muted));border-radius:9999px;padding:2px 10px}',
         '.xft-broken{opacity:.15;filter:grayscale(1)}',
         // stalled: origin is burst-failing — the slot is HELD while a
@@ -4659,25 +4664,58 @@
       // one grid cell (media el + label + badge + click-to-view). Used by both
       // the lazy fill and the removal reconciler.
       function buildMediaCell(it) {
+        // album tile identification (0.42.0): the host chip and the caption
+        // (post number + album name) are built from the same facts as the
+        // tooltip, so they are computed before the frame (attrs are creation-time)
+        const isAlbumTile = it.kind === 'album';
+        const host = isAlbumTile ? (extractDomain(it.url) || '?') : '';
+        const albumName = isAlbumTile ? albumDisplayName(it.url, albumMeta.get(it.url)) : '';
         // the tile is a uiMediaFrame (0.37.0): its loading / stalled / broken
         // state is patched through ui(), the class stays on the cell itself
         const cell = uiMediaFrame({
-          className: 'xft-cell' + (it.kind === 'album' ? ' xft-album' : ''),
-          attrs: { 'data-xft-url': it.url, title: '[#' + it.pos + '] ' + (it.r.author || '?') + ' — open' }
+          className: 'xft-cell' + (isAlbumTile ? ' xft-album' : ''),
+          attrs: { 'data-xft-url': it.url, title: isAlbumTile
+            ? '[#' + it.pos + '] ' + (it.r.author || '?') + ' — ' + host + ' · ' + albumName + ' — open'
+            : '[#' + it.pos + '] ' + (it.r.author || '?') + ' — open' }
         });
         // album tile: the link itself, not a viewer item — click opens the
-        // album page; the count label fills in once expansion lands
-        if (it.kind === 'album') {
-          const kids0 = albumChildren.get(it.url);
-          const cnt = uiText({ className: 'xft-album-count', value: kids0 && kids0.length ? kids0.length + ' files' : 'album…' });
-          const tile = uiEl({ tag: 'div', className: 'xft-vtile xft-album-tile', children: cnt });
-          const label = uiText({ className: 'xft-cell-label', value: '#' + it.pos + ' ' + (it.r.author || '?') });
-          cell.append(tile, label);
+        // album page. The face always names the host (chip: favicon + host,
+        // the letter when the favicon fails) and shows ONE real state instead
+        // of the old eternal "album…": a spinner while the expansion runs,
+        // "N files" once it lands, "Couldn't load" + Retry when it failed
+        // (or is waiting out the retry cooldown). The caption is the album
+        // (post number + name: page/API title, the URL slug until then); the
+        // author lives in the tooltip.
+        if (isAlbumTile) {
           const url0 = it.url;
+          const chip = uiEl({ tag: 'div', className: 'xft-album-host', children: [
+            uiIconBox({ src: faviconSrcFor(url0), fallback: hostLetterFor(url0), size: 12, className: 'xft-lico xft-iconbox' }),
+            uiText({ value: host })
+          ] });
+          const cntText = uiText({ value: '' });
+          const cnt = uiEl({ tag: 'div', className: 'xft-album-count', children: cntText, attrs: { hidden: '' } });
+          const spin = uiSpinner({ label: 'Loading album' });
+          const fail = uiEl({ tag: 'div', className: 'xft-album-fail', attrs: { hidden: '' }, children: [
+            uiText({ value: "Couldn't load" }),
+            uiButton({ label: 'Retry', icon: 'refresh-cw', variant: 'ghost', size: 'sm', title: 'Try this album again', onClick: (e) => { e.stopPropagation(); retryAlbum(url0); } })
+          ] });
+          const tile = uiEl({ tag: 'div', className: 'xft-vtile xft-album-tile', children: [chip, cnt, spin, fail] });
+          const label = uiText({ className: 'xft-cell-label', value: '#' + it.pos + ' ' + albumName });
+          cell.append(tile, label);
+          const paint = (st, n) => { // 'loading' | 'ok' | 'failed'
+            spin.ui({ hidden: st !== 'loading' });
+            cnt.ui({ attrs: { hidden: st === 'ok' ? null : '' } });
+            if (st === 'ok' && cntText.ui().value !== n + ' files') cntText.ui({ value: n + ' files' });
+            fail.ui({ attrs: { hidden: st === 'failed' ? null : '' } });
+          };
+          paint('loading');
           cell.addEventListener('click', () => { try { window.open(url0, '_blank', 'noopener'); } catch (e) {} });
-          ensureAlbum(url0, (ch) => {
-            if (ch && ch.length && cell.isConnected) cnt.ui({ value: ch.length + ' files' });
-          });
+          // the callback always fires (cache hit, cooldown and failure answer
+          // synchronously; an expansion in flight queues it). No isConnected
+          // guard: a cell is built BEFORE it is attached, so a synchronous
+          // answer must paint a detached cell or it stays on the spinner for
+          // good (the 0.42.0 probe caught exactly that)
+          ensureAlbum(url0, (ch) => { paint(ch && ch.length ? 'ok' : 'failed', ch ? ch.length : 0); });
           return cell;
         }
         const isVideo = it.kind === 'video' || it.kind === 'embed';
@@ -6115,6 +6153,15 @@
         if (Date.now() < (albumCooldown.get(url) || 0)) { done(null); return; }
         if (albumInflight.has(url)) { if (cb) albumInflight.get(url).push(cb); return; }
         albumInflight.set(url, cb ? [cb] : []);
+        expandAlbum(url);
+      }
+      // 0.42.0: the tile's Retry — a failed expansion only waits out a
+      // cooldown, nothing is cached for it, so clearing that and expanding is
+      // the whole retry
+      function retryAlbum(url) {
+        albumCooldown.delete(url);
+        if (albumInflight.has(url)) return;
+        albumInflight.set(url, []);
         expandAlbum(url);
       }
       // '[host] - [name]' group label (user spec 0.21): name = parsed page/API

@@ -315,6 +315,15 @@
       albumInflight.set(url, cb ? [cb] : []);
       expandAlbum(url);
     }
+    // 0.42.0: the tile's Retry — a failed expansion only waits out a
+    // cooldown, nothing is cached for it, so clearing that and expanding is
+    // the whole retry
+    function retryAlbum(url) {
+      albumCooldown.delete(url);
+      if (albumInflight.has(url)) return;
+      albumInflight.set(url, []);
+      expandAlbum(url);
+    }
     // '[host] - [name]' group label (user spec 0.21): name = parsed page/API
     // title, falling back to the /a/<slug> identifier from the URL
     function albumLabelFor(url) {
