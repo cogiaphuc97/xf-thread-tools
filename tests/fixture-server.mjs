@@ -203,7 +203,9 @@ export function startFixtureServer({ pages = 30, perPage = 50, port = 0, portAlb
         '<td class="text-center">' + (id === 9001 ? '12' : '40') + '</td><td class="text-center">' + (id === 9001 ? '3' : '1') + '</td><td class="text-center">' + (id === 9001 ? '1,234' : '98') + '</td></tr>';
       const rows = q === 'ABC-123'
         ? row(9002, 'neutral clip two', true, '') + row(9001, 'neutral clip one', false, 'magnet:?xt=urn:btih:' + 'A'.repeat(40) + '&amp;dn=x')
-        : '';
+        : q === 'LONG-777'
+          ? [9107, 9106, 9105, 9104, 9103, 9102, 9101].map((id) => row(id, 'neutral long clip ' + id, false, '')).join('')
+          : '';
       // ordinary answers lag a little so the instant 503 lands first
       sendDelayed(res, 300, '<!doctype html><html><head><title>search</title></head><body><table class="torrent-list"><tbody>' + rows + '</tbody></table></body></html>');
       return;

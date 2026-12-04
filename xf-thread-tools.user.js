@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.43.0
+// @version      0.43.1
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -3811,9 +3811,18 @@
         '.xft-suk-st{font-weight:400;opacity:.75}',
         '.xft-suk-h .xft-spinner{width:14px;height:14px}',
         '.xft-suk-code+.xft-suk-code{border-top:1px solid color-mix(in srgb,currentColor 14%,transparent)}',
-        '.xft-suk .xft-rrow{grid-template-columns:minmax(0,1fr) 62px 84px 24px 24px 28px 28px;gap:8px;align-items:center}',
-        '.xft-suk .xft-rrow:not(.xft-rhead) .xft-tcell:not(:first-child):not(:last-child){text-align:right;opacity:.8}',
-        '.xft-suk-t{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+        // name (capped at half the strip, one line, an ellipsis past it), magnet, then the numbers; a trailing spring keeps the set left-packed
+        '.xft-suk .xft-rrow{grid-template-columns:minmax(0,50%) 28px 62px 84px 24px 24px 28px minmax(0,1fr);gap:8px;align-items:center}',
+        '.xft-suk .xft-tcell{min-width:0}',
+        // every row is a fixed 28px, so the table is capped at the head plus
+        // exactly five data rows (6 x 28px); the head stays put while the rest
+        // scrolls
+        '.xft-suk .xft-rrow{height:28px;box-sizing:border-box;padding:4px 10px}',
+        '.xft-suk .xft-rtable{max-height:168px;overflow-y:auto}',
+        '.xft-suk .xft-rhead{position:sticky;top:0;z-index:1}',
+        '.xft-suk .xft-rrow:not(.xft-rhead) .xft-tcell:nth-child(n+3){text-align:right;opacity:.8;white-space:nowrap}',
+        '.xft-suk .xft-rrow:not(.xft-rhead) .xft-tcell:nth-child(1){padding-right:8px}',
+        '.xft-suk-t{display:block;min-width:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;word-break:normal;overflow-wrap:normal}',
         '.xft-suk-mag{display:inline-flex}',
         '.xft-suk-mag svg{width:14px;height:14px}',
         '.xft-rmore{display:block;padding:5px 10px;font-size:11px;border-top:1px solid color-mix(in srgb,currentColor 14%,transparent)}',
@@ -6564,14 +6573,14 @@
     const block = uiEl({ tag: 'div', className: 'xft-suk-code', children: head });
     if (st.state === 'ok') {
       block.appendChild(uiTable({
-        columns: ['Torrent', 'Size', 'Date', 'S', 'L', 'D', ''],
+        columns: ['Torrent', '', 'Size', 'Date', 'S', 'L', 'D', ''],
         // a node cell is used as is, so each gets its own structural cell span
         rows: st.torrents.map((t) => [
-          uiEl({ tag: 'span', className: 'xft-tcell', children: uiEl({ tag: 'a', className: 'xft-suk-t', attrs: { href: t.href, target: '_blank', rel: 'noopener noreferrer' }, children: t.name }) }),
+          uiEl({ tag: 'span', className: 'xft-tcell', children: uiEl({ tag: 'a', className: 'xft-suk-t', attrs: { href: t.href, target: '_blank', rel: 'noopener noreferrer', title: t.name }, children: t.name }) }),
+          t.magnet ? uiEl({ tag: 'span', className: 'xft-tcell', children: uiEl({ tag: 'a', className: 'xft-suk-mag', attrs: { href: t.magnet, title: 'Magnet link' }, children: uiIcon('magnet') }) }) : '',
           uiEl({ tag: 'span', className: 'xft-tcell', attrs: { title: t.size }, children: t.size }),
           t.date,
-          String(t.seeders), String(t.leechers), String(t.completed),
-          t.magnet ? uiEl({ tag: 'span', className: 'xft-tcell', children: uiEl({ tag: 'a', className: 'xft-suk-mag', attrs: { href: t.magnet, title: 'Magnet link' }, children: uiIcon('magnet') }) }) : ''
+          String(t.seeders), String(t.leechers), String(t.completed)
         ]),
         host: true
       }));

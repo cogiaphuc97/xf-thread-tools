@@ -102,7 +102,7 @@ async function main() {
   const fx = await startFixtureServer({
     pages: 1, perPage: 3, imgUrl: (n) => '/img/' + n + '.png',
     richPosts: (n) => (n === 1
-      ? '<p>Grab abc-123 and DEF-456 today</p>'
+      ? '<p>Grab abc-123, DEF-456 and LONG-777 today</p>'
       : n === 2
         ? '<p>nothing here https://host.tld/some-ghj-321-clip</p>'
         : '<blockquote class="bbCodeBlock bbCodeBlock--quote"><div class="bbWrapper">QQQ-111</div></blockquote><p>ABC-123 again, LIM-001, FC2-PPV-1234567 and ZZZ-999</p>')
@@ -132,9 +132,9 @@ async function main() {
 
     const bars = () => ev(cdp, `[...document.querySelectorAll('.xft-sukbtn')].map((b) => ({ pid: (b.closest('article').getAttribute('data-content') || '').slice(5), label: b.querySelector('span:not(.xft-sr)') ? b.querySelector('span:not(.xft-sr)').textContent : b.textContent, title: b.getAttribute('title'), inMain: !!b.closest('.message-main'), afterReplies: !!(b.previousElementSibling && b.previousElementSibling.classList.contains('xft-rbtn')) }))`);
     let b = await bars();
-    check('bar only on the two posts whose own text carries a code (first code + extra count)', b.length === 2 && b[0].pid === '1' && b[0].label === 'Torrents: ABC-123 +1' && b[1].pid === '3' && b[1].label === 'Torrents: ABC-123 +3', JSON.stringify(b));
+    check('bar only on the two posts whose own text carries a code (first code + extra count)', b.length === 2 && b[0].pid === '1' && b[0].label === 'Torrents: ABC-123 +2' && b[1].pid === '3' && b[1].label === 'Torrents: ABC-123 +3', JSON.stringify(b));
     check('bars sit in the post main cell, right after the replies bar', b.every((x) => x.inMain && x.afterReplies), JSON.stringify(b.map((x) => [x.inMain, x.afterReplies])));
-    check('bar tooltip lists every code', b[0].title === 'ABC-123, DEF-456' && b[1].title === 'ABC-123, LIM-001, FC2-PPV-1234567, ZZZ-999', JSON.stringify(b.map((x) => x.title)));
+    check('bar tooltip lists every code', b[0].title === 'ABC-123, DEF-456, LONG-777' && b[1].title === 'ABC-123, LIM-001, FC2-PPV-1234567, ZZZ-999', JSON.stringify(b.map((x) => x.title)));
 
     const inheritOk = await ev(cdp, `[...document.querySelectorAll('.xft-sukbtn')].every((x) => getComputedStyle(x).color === getComputedStyle(x.parentElement).color)`);
     check('bar text color = inherited page color (theme-safe)', inheritOk === true, 'inherit=' + inheritOk);
@@ -163,20 +163,28 @@ async function main() {
 
     await click(1);
     let s1 = null;
-    for (let i = 0; i < 40; i++) { s1 = await strip(1); if (s1 && s1.blocks.length === 2 && !s1.blocks.some((x) => x.spinning)) break; await sleep(250); }
+    for (let i = 0; i < 40; i++) { s1 = await strip(1); if (s1 && s1.blocks.length === 3 && !s1.blocks.some((x) => x.spinning)) break; await sleep(250); }
     const O = 'http://127.0.0.1:' + fx.albumPort;
     const blk = (s, code) => s && s.blocks.find((x) => x.code === code);
-    check('post 1: strip opens with one block per code', !!s1 && s1.visible && s1.blocks.length === 2 && blk(s1, 'ABC-123') && blk(s1, 'DEF-456'), JSON.stringify(s1));
+    check('post 1: strip opens with one block per code', !!s1 && s1.visible && s1.blocks.length === 3 && blk(s1, 'ABC-123') && blk(s1, 'DEF-456') && blk(s1, 'LONG-777'), JSON.stringify(s1));
     const a = blk(s1 || { blocks: [] }, 'ABC-123') || {};
-    check('ABC-123: "2 torrents", a 7-column table sorted by completed desc', a.status === '2 torrents' && a.rows.length === 2 && a.rows.every((r) => r.length === 7) && /view-9001/.test(JSON.stringify(a.rows[0])) === false && a.rows[0][0].h === O + '/view/9001' && a.rows[1][0].h === O + '/view/9002', JSON.stringify(a));
+    check('ABC-123: "2 torrents", a 7-cell table sorted by completed desc', a.status === '2 torrents' && a.rows.length === 2 && a.rows.every((r) => r.length === 7) && /view-9001/.test(JSON.stringify(a.rows[0])) === false && a.rows[0][0].h === O + '/view/9001' && a.rows[1][0].h === O + '/view/9002', JSON.stringify(a));
     check('row cells: name, size, date from the timestamp, S / L / D, magnet on the row that has one',
-      !!a.rows && a.rows[0][1] === '4.2 GiB' && a.rows[0][2] === '2023-11-14' && a.rows[0][3] === '12' && a.rows[0][4] === '3' && a.rows[0][5] === '1234' && /^magnet:\?xt=urn:btih:A{40}&dn=x$/.test(a.rows[0][6].h || '') && a.rows[1][6] === '',
+      !!a.rows && a.rows[0][1].h === 'magnet:?xt=urn:btih:' + 'A'.repeat(40) + '&dn=x' && a.rows[0][2] === '4.2 GiB' && a.rows[0][3] === '2023-11-14' && a.rows[0][4] === '12' && a.rows[0][5] === '3' && a.rows[0][6] === '1234' && a.rows[1][1] === '',
       JSON.stringify(a.rows));
+    // 0.43.1: the name is ONE line with an ellipsis, in a column capped near
+    // half the table; the magnet column sits right after it
+    const geo = await ev(cdp, `(() => { const t = document.querySelector('.xft-suk .xft-rtable'); if (!t) return null; const row = t.querySelector('.xft-rrow:not(.xft-rhead)'); const name = row.children[0].querySelector('a'); const mag = row.children[1].querySelector('a'); const r = name.getBoundingClientRect(); const cs = getComputedStyle(name); return { tableW: Math.round(t.getBoundingClientRect().width), nameW: Math.round(r.width), nameH: Math.round(r.height), fs: parseFloat(cs.fontSize), ws: cs.whiteSpace, ov: cs.overflow, ell: cs.textOverflow, title: name.getAttribute('title').length, magBeforeSize: mag.getBoundingClientRect().left < row.children[2].getBoundingClientRect().left }; })()`);
+    check('0.43.1 name column: one line, no wrap, ellipsis rule, capped near half the table; magnet column right after it', !!geo && geo.ws === 'nowrap' && geo.ov === 'hidden' && geo.ell === 'ellipsis' && geo.nameH <= geo.fs * 1.6 && geo.nameW <= geo.tableW / 2 + 1 && geo.nameW > 100 && geo.magBeforeSize, JSON.stringify(geo));
     check('DEF-456: "No torrents", no table', blk(s1 || { blocks: [] }, 'DEF-456').status === 'No torrents' && blk(s1 || { blocks: [] }, 'DEF-456').rows.length === 0, JSON.stringify(blk(s1 || { blocks: [] }, 'DEF-456')));
     check('the code itself links to its search page', blk(s1 || { blocks: [] }, 'ABC-123').q === O + '/?f=0&c=2_2&q=ABC-123', JSON.stringify(blk(s1 || { blocks: [] }, 'ABC-123').q));
     const st1 = await fx.stats();
-    check('one request per code', st1['suk:ABC-123'] === 1 && st1['suk:DEF-456'] === 1, JSON.stringify(st1));
+    check('one request per code', st1['suk:ABC-123'] === 1 && st1['suk:DEF-456'] === 1 && st1['suk:LONG-777'] === 1, JSON.stringify(st1));
 
+    // 0.43.1: a long table shows five data rows at most and scrolls inside;
+    // a short one is not scrolled
+    const hgt = await ev(cdp, `(() => { const blks = [...document.querySelectorAll('.xft-suk .xft-suk-code')]; const g = (code) => { const blk = blks.find((b) => b.querySelector('.xft-suk-q').textContent === code); const t = blk.querySelector('.xft-rtable'); const head = t.querySelector('.xft-rhead'); const r0 = t.querySelector('.xft-rrow:not(.xft-rhead)'); return { data: t.querySelectorAll('.xft-rrow:not(.xft-rhead)').length, clientH: t.clientHeight, scrollH: t.scrollHeight, oy: getComputedStyle(t).overflowY, rowH: Math.round(r0.getBoundingClientRect().height), headH: Math.round(head.getBoundingClientRect().height), sticky: getComputedStyle(head).position }; }; return { long: g('LONG-777'), short: g('ABC-123') }; })()`);
+    check('0.43.1 a long table shows at most 5 data rows and scrolls; the head is sticky', !!hgt && hgt.long.data === 7 && hgt.long.oy === 'auto' && hgt.long.clientH <= hgt.long.headH + hgt.long.rowH * 5 + 1 && (hgt.long.clientH - hgt.long.headH) / hgt.long.rowH <= 5.01 && hgt.long.scrollH > hgt.long.clientH && hgt.long.sticky === 'sticky' && hgt.short.clientH === hgt.short.scrollH, JSON.stringify(hgt));
     // toggle: hide, show, no refetch
     await click(1); await sleep(200);
     let h = await strip(1);
