@@ -28,6 +28,7 @@
 
       const inAuto = mkCheck(general, 'Auto fetch on load', settings.autoFetch).inp;
       const inAnim = mkCheck(general, 'Force animations', settings.forceAnimations).inp;
+      const inSuk = mkCheck(general, 'Torrent search on posts', settings.sukebeiSearch).inp;
       const inDelay = mkField(general, 'Fetch delay (ms)', settings.delayMs).inp;
       const inChunk = mkField(general, 'Render chunk', settings.chunkSize).inp;
       const inRows = mkField(general, 'Panel row cap (Links)', settings.rowCap).inp;
@@ -43,6 +44,7 @@
         };
         settings.autoFetch = inAuto.checked ? 1 : 0;
         settings.forceAnimations = inAnim.checked ? 1 : 0;
+        settings.sukebeiSearch = inSuk.checked ? 1 : 0;
         settings.delayMs = num(inDelay.value, DEFAULT_SETTINGS.delayMs);
         settings.chunkSize = num(inChunk.value, DEFAULT_SETTINGS.chunkSize);
         settings.rowCap = num(inRows.value, DEFAULT_SETTINGS.rowCap);
@@ -51,6 +53,7 @@
         settings.gofileSalt = inGfileSalt.value.trim().slice(0, 64);
         applyAnimOverride();
         saveSettings();
+        applySukebeiSetting();
         wrap.ui({ open: 'instant' });
         setTab(panelTab);
       } });
@@ -59,6 +62,7 @@
       const reset = uiButton({ label: 'Reset to defaults', onClick: () => {
         inAuto.ui({ checked: !!DEFAULT_SETTINGS.autoFetch });
         inAnim.ui({ checked: !!DEFAULT_SETTINGS.forceAnimations });
+        inSuk.ui({ checked: !!DEFAULT_SETTINGS.sukebeiSearch });
         inDelay.ui({ value: String(DEFAULT_SETTINGS.delayMs) });
         inChunk.ui({ value: String(DEFAULT_SETTINGS.chunkSize) });
         inRows.ui({ value: String(DEFAULT_SETTINGS.rowCap) });

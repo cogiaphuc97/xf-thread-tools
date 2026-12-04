@@ -150,7 +150,7 @@ function searchHtml(k, ids) {
   </body></html>`;
 }
 
-export function startFixtureServer({ pages = 30, perPage = 50, port = 0, portAlbum = 0, imgUrl = null, reactCounts = null, richPosts = null, attachPosts = null } = {}) {
+export function startFixtureServer({ pages = 30, perPage = 50, port = 0, portAlbum = 0, imgUrl = null, reactCounts = null, richPosts = null, attachPosts = null, albumFavicon = false } = {}) {
   const png = tinyPng();
   const bmp = bigBmp();
   const gif = animGif();
@@ -181,6 +181,39 @@ export function startFixtureServer({ pages = 30, perPage = 50, port = 0, portAlb
       res.setHeader('Access-Control-Allow-Headers', 'content-type,authorization,x-website-token,x-bl,referer');
       res.statusCode = 204;
       res.end();
+      return;
+    }
+    // torrent-search pages (0.43.0): the per-post search points its origin
+    // at this host (window.__XFT_SUKEBEI_ORIGIN_FOR_TESTS). Two neutral rows
+    // for one code, an empty result page for everything else, and a 503 for
+    // the rate-limit probe. Hits count as suk:<code>.
+    if (u.searchParams.get('c') === '2_2' && u.searchParams.get('q')) {
+      const q = u.searchParams.get('q');
+      hits.set('suk:' + q, (hits.get('suk:' + q) || 0) + 1);
+      ACAO(res); res.setHeader('content-type', 'text/html; charset=utf-8');
+      if (q === 'LIM-001') { res.statusCode = 503; res.end('too many requests'); return; }
+      const row = (id, name, withComments, magnet) =>
+        '<tr class="default"><td><a href="/?c=2_2" title="Category"><img src="/static/img/icons/x/2_2.png" alt="AV"></a></td>' +
+        (withComments ? '<td class="text-center"><a href="/view/' + id + '#comments" title="Comments"><i class="fa fa-fw fa-comments"></i></a></td>' : '') +
+        '<td colspan="2"><a href="/view/' + id + '" title="' + name + '">' + name + '</a></td>' +
+        '<td class="text-center"><a href="/download/' + id + '.torrent"><i class="fa fa-fw fa-download"></i></a>' +
+        (magnet ? '<a href="' + magnet + '"><i class="fa fa-fw fa-magnet"></i></a>' : '') + '</td>' +
+        '<td class="text-center">' + (id === 9001 ? '4.2 GiB' : '700 MiB') + '</td>' +
+        '<td class="text-center"' + (id === 9001 ? ' data-timestamp="1700000000"' : '') + '>' + (id === 9001 ? 'yesterday' : '2023-01-02') + '</td>' +
+        '<td class="text-center">' + (id === 9001 ? '12' : '40') + '</td><td class="text-center">' + (id === 9001 ? '3' : '1') + '</td><td class="text-center">' + (id === 9001 ? '1,234' : '98') + '</td></tr>';
+      const rows = q === 'ABC-123'
+        ? row(9002, 'neutral clip two', true, '') + row(9001, 'neutral clip one', false, 'magnet:?xt=urn:btih:' + 'A'.repeat(40) + '&amp;dn=x')
+        : '';
+      // ordinary answers lag a little so the instant 503 lands first
+      sendDelayed(res, 300, '<!doctype html><html><head><title>search</title></head><body><table class="torrent-list"><tbody>' + rows + '</tbody></table></body></html>');
+      return;
+    }
+    // opt-in REAL favicon on the album origin (albumFavicon, 0.42.1): only the
+    // albums probe turns it on, so the album tile's host chip shows a LOADED
+    // site icon there; every other probe keeps the letter fallback it asserts
+    if (albumFavicon && u.pathname === '/favicon.ico') {
+      ACAO(res); res.setHeader('content-type', 'image/png');
+      res.end(png);
       return;
     }
     // cross-host media anchor for the links probe: a real PNG on the OTHER

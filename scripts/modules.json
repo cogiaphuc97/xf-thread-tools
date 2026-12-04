@@ -130,6 +130,12 @@
       ]
     },
     {
+      "name": "sukebei",
+      "file": "src/sukebei.mjs",
+      "desc": "Pure code detection in post text (findCodes: loose boundaries, stoplist prefixes, FC2) + torrent-search URL builder.",
+      "symbols": ["STOP_PREFIXES", "findCodes", "codeKey", "codeLabel", "sukebeiSearchUrl"]
+    },
+    {
       "name": "ai",
       "file": "src/ai.mjs",
       "desc": "Pure AI helpers: htmlToText, transcript builder (query-boosted, budgeted), system prompts (en/vi), endpoint/base/native-chat URL math, context stats, model/reply parsers, markdown tokenizer/renderer core, SSE+NDJSON stream parser.",
@@ -292,6 +298,12 @@
       "file": "src/rt-replies.js",
       "anchor": "repliesCache",
       "desc": "Per-post replies table: View/Hide bar under each post, on-demand forum-search lookup (q=post-<id> scoped to thread) via gmGetText, session cache + failure cooldown, DOM-safe linkified rendering (Post # / Date / Reply)."
+    },
+    {
+      "name": "rt-sukebei",
+      "file": "src/rt-sukebei.js",
+      "anchor": "sukCodesOf",
+      "desc": "Per-post torrent search: a host-styled bar under every post whose own text carries media codes (pure findCodes in sukebei.mjs), on-demand search per code with a 2-wide queue and a rate-limit stop rule, GM-storage result cache, host uiTable strip (Torrent / Size / Date / S / L / D / Magnet)."
     },
     {
       "name": "rt-viewstate",

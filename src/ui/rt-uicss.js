@@ -192,6 +192,10 @@
       // album tile face (0.42.0): host chip top-left, state block centred
       '.xft-album-host{position:absolute;top:5px;left:5px;display:flex;align-items:center;gap:3px;max-width:calc(100% - 10px);padding:1px 7px;font-size:10px;font-weight:600;color:hsl(var(--xft-muted-fg));background:hsl(var(--xft-muted)/.92);border-radius:9999px;white-space:nowrap;overflow:hidden;pointer-events:none}',
       '.xft-album-host .xft-text{overflow:hidden;text-overflow:ellipsis}',
+      // the loaded favicon must stay an icon: the tile media rule
+      // (.xft-vtile img = 100% x 100%) outranks .xft-lico and blew the chip
+      // up to the whole tile on a real host (0.42.1)
+      '.xft-album-host .xft-lico{flex:none;width:12px;height:12px;object-fit:contain}',
       '.xft-album-fail{display:flex;flex-direction:column;align-items:center;gap:3px;font-size:11px;font-weight:600;color:hsl(var(--xft-muted-fg))}',
       '.xft-album-fail[hidden],.xft-album-count[hidden],.xft-spinner[hidden]{display:none}',
       '.xft-album-count{font-size:11px;font-weight:600;color:hsl(var(--xft-muted-fg));background:hsl(var(--xft-muted));border-radius:9999px;padding:2px 10px}',
@@ -360,6 +364,19 @@
       '.xft-rdate{color:inherit;opacity:.7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
       '.xft-rsnip{min-width:0;word-break:break-word;color:inherit}',
       '.xft-rload{padding:8px 10px;color:inherit;opacity:.7}',
+      // torrent-search bar and strip (0.43.0): the replies look (bar + boxed
+      // table, all colours from currentColor), one block per code
+      '.xft-sukbtn{display:flex;align-items:center;gap:6px}',
+      '.xft-sukbtn span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.xft-suk-h{display:flex;align-items:center;gap:8px;padding:6px 10px;font-weight:600}',
+      '.xft-suk-st{font-weight:400;opacity:.75}',
+      '.xft-suk-h .xft-spinner{width:14px;height:14px}',
+      '.xft-suk-code+.xft-suk-code{border-top:1px solid color-mix(in srgb,currentColor 14%,transparent)}',
+      '.xft-suk .xft-rrow{grid-template-columns:minmax(0,1fr) 62px 84px 24px 24px 28px 28px;gap:8px;align-items:center}',
+      '.xft-suk .xft-rrow:not(.xft-rhead) .xft-tcell:not(:first-child):not(:last-child){text-align:right;opacity:.8}',
+      '.xft-suk-t{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+      '.xft-suk-mag{display:inline-flex}',
+      '.xft-suk-mag svg{width:14px;height:14px}',
       '.xft-rmore{display:block;padding:5px 10px;font-size:11px;border-top:1px solid color-mix(in srgb,currentColor 14%,transparent)}',
       '@media (prefers-reduced-motion:reduce){html:not(.xft-anim-force) #xft-panel,html:not(.xft-anim-force) .xft-btn,html:not(.xft-anim-force) #xft-edge-btn,html:not(.xft-anim-force) .xft-cell{transition:none}html:not(.xft-anim-force) .xft-pulse{animation:none}html:not(.xft-anim-force) .xft-hq-top{transition:none}html:not(.xft-anim-force) .xft-dlzip .xft-dlprog>i{animation:none;background:hsl(var(--xft-ring))}html:not(.xft-anim-force) .xft-dlprog>i{transition:none}}',
       // ---- uiButton: variants + sizes (0.34). tab / subtab / host carry no

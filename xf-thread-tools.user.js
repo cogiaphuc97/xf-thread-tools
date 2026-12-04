@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.42.0
+// @version      0.43.0
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -12,6 +12,7 @@
 // @grant        GM_setValue
 // @grant        GM_getValue
 // @grant        GM_xmlhttpRequest
+// @connect      sukebei.nyaa.si
 // @grant        GM_setClipboard
 // @noframes
 // @updateURL   https://raw.githubusercontent.com/cogiaphuc97/xf-thread-tools/main/xf-thread-tools.user.js
@@ -30,6 +31,7 @@
     rowCap: 500,                 // panel rows rendered before "show more" (Links tab)
     capBytes: DEFAULT_CAP_BYTES, // IndexedDB persistence cap
     autoFetch: 1,                // 1 = fetch the whole thread in background on page load
+    sukebeiSearch: 1,            // 1 = a per-post torrent-search bar on posts whose text carries media codes
     basePath: '',                // '' = auto-detect the subpath the thread route sits under; '/forum' style override for exotic mounts
     forceAnimations: 0,          // 1 = run UI animations even under prefers-reduced-motion
     mediaGroup: 'flat',          // media grid grouping: flat | post | page | user
@@ -1347,6 +1349,74 @@
     }
     return lay;
   }
+  /* ==== pure module: sukebei ==== */
+  // sukebei: code detection in post text + torrent-search URL builder (pure).
+  // A post carries its codes in free text — filenames, comma lists, tags — so
+  // the detector is looser than a torrent-title one: a code may touch any
+  // punctuation on either side. It may NOT touch a letter, a digit or a
+  // slash, and nothing inside a URL counts (link text like
+  // https://host/some-title/mide-001-clip is a slug, not a code).
+  // Third-party constant rule: the search path was live-verified 2026-12-04
+  // (GET /?f=0&c=2_2&q=CODE -> 200, table rows tr.default / tr.success).
+  
+  const STOP_PREFIXES = [
+    'HD', 'FHD', 'UHD', 'SD', 'DVD', 'BT', 'MP4', 'CD', 'PART',
+    'X264', 'H264', 'X265', 'H265', // quality, codec and container spellings
+    'EP', 'VOL', 'ID', 'NO' // ordinary words a number follows in post text
+  ];
+  
+  // prefix: 2-8 characters, a letter first, digits allowed after it (T28-123
+  // matches); a digit-first prefix (300MIUM-001, 1PONDO-…) never matches — a
+  // known miss. id: 2-6 digits and an optional letter
+  const JAV_RE = /(^|[^A-Za-z0-9/])([A-Za-z][A-Za-z0-9]{1,7}-\d{2,6}[A-Za-z]?)(?=$|[^A-Za-z0-9])/g;
+  const FC2_RE = /FC2(?:[-_ ]?PPV)?[-_ ]?(\d{5,7})/gi;
+  
+  // true when the position sits inside a URL: the whitespace-delimited word
+  // it belongs to starts with a scheme or "www." (link text and autolinks)
+  function inUrl(text, at) {
+    let start = at;
+    while (start > 0 && !/\s/.test(text.charAt(start - 1))) start--;
+    return /^(https?:\/\/|www\.)/i.test(text.slice(start));
+  }
+  
+  // Every code in `text`, first-appearance order, one per id. A kind is
+  // 'jav' ({ id: 'ABC-123' }) or 'fc2' ({ id: '1234567' }).
+  function findCodes(text) {
+    const s = String(text || '');
+    const found = [];
+    const push = (at, kind, id) => found.push({ at, kind, id });
+    for (const m of s.matchAll(JAV_RE)) {
+      const id = m[2].toUpperCase();
+      const prefix = id.slice(0, id.indexOf('-'));
+      if (STOP_PREFIXES.indexOf(prefix) !== -1) continue;
+      if (inUrl(s, m.index)) continue; // a hyphenated slug inside a link text
+      push(m.index + m[1].length, 'jav', id);
+    }
+    for (const m of s.matchAll(FC2_RE)) push(m.index, 'fc2', m[1]);
+    found.sort((a, b) => a.at - b.at);
+    const out = [];
+    const seen = new Set();
+    for (const c of found) {
+      const k = codeKey(c);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push({ kind: c.kind, id: c.id });
+    }
+    return out;
+  }
+  
+  function codeKey(code) {
+    return code.kind + ':' + code.id;
+  }
+  
+  // The spelling shown on the button and typed into the search box.
+  function codeLabel(code) {
+    return code.kind === 'fc2' ? 'FC2-PPV-' + code.id : code.id;
+  }
+  
+  function sukebeiSearchUrl(code) {
+    return 'https://sukebei.nyaa.si/?f=0&c=2_2&q=' + encodeURIComponent(codeLabel(code));
+  }
   /* ==== pure module: ai ==== */
   // ai: Pure AI helpers: htmlToText, transcript builder (query-boosted, budgeted), system prompts (en/vi), endpoint/base/native-chat URL math, context stats, model/reply parsers, markdown tokenizer/renderer core, SSE+NDJSON stream parser. (split from the single-file userscript; see scripts/modules.json)
   // ---------- AI chat tab (pure — unit-tested, no DOM) ----------
@@ -1962,7 +2032,8 @@
         send: '<path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 1 1 1.112 1.11z"/><path d="m21.854 2.147-10.94 10.939"/>',
         settings: '<path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/>',
         square: '<rect width="18" height="18" x="3" y="3" rx="2"/>',
-        x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>'
+        x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+        magnet: '<path d="m6 15-4-4 6.75-6.77a7.79 7.79 0 0 1 11 11L13 22l-4-4 6.39-6.36a2.14 2.14 0 0 0-3-3L6 15"/><path d="m5 8 4 4"/><path d="m12 15 4 4"/>'
       };
       // The inline icon element itself is uiIcon() in src/ui/rt-ui.js (0.39.0);
       // this file holds the path table and the CSS-mask builder only.
@@ -3560,6 +3631,10 @@
         // album tile face (0.42.0): host chip top-left, state block centred
         '.xft-album-host{position:absolute;top:5px;left:5px;display:flex;align-items:center;gap:3px;max-width:calc(100% - 10px);padding:1px 7px;font-size:10px;font-weight:600;color:hsl(var(--xft-muted-fg));background:hsl(var(--xft-muted)/.92);border-radius:9999px;white-space:nowrap;overflow:hidden;pointer-events:none}',
         '.xft-album-host .xft-text{overflow:hidden;text-overflow:ellipsis}',
+        // the loaded favicon must stay an icon: the tile media rule
+        // (.xft-vtile img = 100% x 100%) outranks .xft-lico and blew the chip
+        // up to the whole tile on a real host (0.42.1)
+        '.xft-album-host .xft-lico{flex:none;width:12px;height:12px;object-fit:contain}',
         '.xft-album-fail{display:flex;flex-direction:column;align-items:center;gap:3px;font-size:11px;font-weight:600;color:hsl(var(--xft-muted-fg))}',
         '.xft-album-fail[hidden],.xft-album-count[hidden],.xft-spinner[hidden]{display:none}',
         '.xft-album-count{font-size:11px;font-weight:600;color:hsl(var(--xft-muted-fg));background:hsl(var(--xft-muted));border-radius:9999px;padding:2px 10px}',
@@ -3728,6 +3803,19 @@
         '.xft-rdate{color:inherit;opacity:.7;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
         '.xft-rsnip{min-width:0;word-break:break-word;color:inherit}',
         '.xft-rload{padding:8px 10px;color:inherit;opacity:.7}',
+        // torrent-search bar and strip (0.43.0): the replies look (bar + boxed
+        // table, all colours from currentColor), one block per code
+        '.xft-sukbtn{display:flex;align-items:center;gap:6px}',
+        '.xft-sukbtn span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+        '.xft-suk-h{display:flex;align-items:center;gap:8px;padding:6px 10px;font-weight:600}',
+        '.xft-suk-st{font-weight:400;opacity:.75}',
+        '.xft-suk-h .xft-spinner{width:14px;height:14px}',
+        '.xft-suk-code+.xft-suk-code{border-top:1px solid color-mix(in srgb,currentColor 14%,transparent)}',
+        '.xft-suk .xft-rrow{grid-template-columns:minmax(0,1fr) 62px 84px 24px 24px 28px 28px;gap:8px;align-items:center}',
+        '.xft-suk .xft-rrow:not(.xft-rhead) .xft-tcell:not(:first-child):not(:last-child){text-align:right;opacity:.8}',
+        '.xft-suk-t{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+        '.xft-suk-mag{display:inline-flex}',
+        '.xft-suk-mag svg{width:14px;height:14px}',
         '.xft-rmore{display:block;padding:5px 10px;font-size:11px;border-top:1px solid color-mix(in srgb,currentColor 14%,transparent)}',
         '@media (prefers-reduced-motion:reduce){html:not(.xft-anim-force) #xft-panel,html:not(.xft-anim-force) .xft-btn,html:not(.xft-anim-force) #xft-edge-btn,html:not(.xft-anim-force) .xft-cell{transition:none}html:not(.xft-anim-force) .xft-pulse{animation:none}html:not(.xft-anim-force) .xft-hq-top{transition:none}html:not(.xft-anim-force) .xft-dlzip .xft-dlprog>i{animation:none;background:hsl(var(--xft-ring))}html:not(.xft-anim-force) .xft-dlprog>i{transition:none}}',
         // ---- uiButton: variants + sizes (0.34). tab / subtab / host carry no
@@ -6281,6 +6369,274 @@
     wrap.replaceChildren();
     wrap.appendChild(repliesLine('Replies unavailable — try again shortly.'));
   }
+  // rt-sukebei: per-post torrent search (0.43.0). A host-styled bar under
+  // every post whose OWN text carries one or more media codes ("ABC-123",
+  // "FC2-PPV-1234567"); the thread title is not read (user decision
+  // 2026-12-04). Nothing is requested until the bar is clicked: the click
+  // searches a public torrent site per code, two requests at a time, and a
+  // strip under the post shows one block per code (count + table, "No
+  // torrents", a failure, or a rate limit). One rate-limit reply pauses every
+  // further search for a minute (queued codes show it at once). Results
+  // persist in GM storage —
+  // a hit for a day, "none" for an hour, failures not at all. Codes are
+  // found by the pure findCodes (src/sukebei.mjs). Quoted text and
+  // signatures are skipped, like the media extraction. Sorter clones (built
+  // from cached records) never carry the bar; sorter-moved ORIGINALS keep
+  // theirs, as with the replies bar.
+  const SUK_CACHE_KEY = 'xfThreadTools:sukebei';
+  const SUK_HIT_TTL_MS = 24 * 3600 * 1000;
+  const SUK_NONE_TTL_MS = 3600 * 1000;
+  const SUK_MAX_CACHED = 200;     // newest codes kept in storage
+  const SUK_CONCURRENCY = 2;      // searches in flight
+  const SUK_STOP_MS = 60000;      // how long one rate-limit reply pauses searches
+
+  const sukStore = (() => {
+    const v = readStore(SUK_CACHE_KEY, null);
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  })();
+  const sukState = new Map();     // code key -> { state, torrents }
+  const sukQueue = [];
+  let sukInFlight = 0;
+  let sukStopUntil = 0;
+
+  function sukIsStopped() { return Date.now() < sukStopUntil; }
+
+  // the search host is a test seam: probes point it at the fixture (read at
+  // call time, never at boot)
+  function sukOrigin() {
+    return (typeof window !== 'undefined' && window.__XFT_SUKEBEI_ORIGIN_FOR_TESTS) || 'https://sukebei.nyaa.si';
+  }
+
+  // Text of a post's own bodies: every .bbWrapper of the article that is not
+  // a quote or a signature, with quoted fragments inside them skipped too.
+  function sukPostText(art) {
+    let out = '';
+    for (const b of art.querySelectorAll(SEL.postBody)) {
+      if (b.closest(SEL.quote) || b.closest(SEL.signature)) continue;
+      const walker = document.createTreeWalker(b, NodeFilter.SHOW_TEXT, null);
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        const p = n.parentElement;
+        if (p && (p.closest(SEL.quote) || p.closest(SEL.signature))) continue;
+        out += ' ' + n.nodeValue;
+      }
+    }
+    return out;
+  }
+
+  // Result rows of a search page. The name cell (td[colspan="2"]) holds the
+  // /view/ link whose title is the torrent name; the row's last five cells
+  // are size, date, seeders, leechers, completed (a comments cell may sit
+  // before the name, so cells are read from the end). Hrefs are locked to
+  // the search origin; magnets to the btih scheme.
+  function sukParseRows(doc) {
+    const origin = sukOrigin();
+    const rows = [];
+    const num = (el) => {
+      const n = parseInt((el && el.textContent || '').replace(/,/g, ''), 10);
+      return isFinite(n) ? n : 0;
+    };
+    for (const row of doc.querySelectorAll('tr.default, tr.success')) {
+      const link = row.querySelector('td[colspan="2"] a[href^="/view/"]');
+      if (!link) continue;
+      let href = '';
+      try { href = new URL(link.getAttribute('href'), origin).href; } catch (e) { continue; }
+      if (href.indexOf(origin + '/') !== 0) continue;
+      const magnetEl = row.querySelector('a[href^="magnet:"]');
+      const magnet = magnetEl && /^magnet:\?xt=urn:btih:[A-Za-z0-9]+/i.test(magnetEl.getAttribute('href')) ? magnetEl.getAttribute('href') : '';
+      const tds = row.querySelectorAll('td');
+      const size = tds.length - 5;
+      if (size < 0) continue;
+      const dateEl = tds[size + 1];
+      let date = (dateEl && dateEl.textContent || '').trim();
+      const ts = parseInt(dateEl && dateEl.getAttribute('data-timestamp'), 10);
+      if (isFinite(ts) && ts > 0) date = new Date(ts * 1000).toISOString().slice(0, 10);
+      rows.push({
+        name: link.getAttribute('title') || link.textContent.trim(),
+        href: href,
+        magnet: magnet,
+        size: (tds[size].textContent || '').trim(),
+        date: date,
+        seeders: num(tds[size + 2]),
+        leechers: num(tds[size + 3]),
+        completed: num(tds[size + 4])
+      });
+    }
+    // healthiest first
+    rows.sort((a, b) => b.completed - a.completed);
+    return rows;
+  }
+
+  function sukPrune() {
+    const keys = Object.keys(sukStore);
+    if (keys.length <= SUK_MAX_CACHED) return;
+    keys.sort((a, b) => ((sukStore[a] && sukStore[a].at) || 0) - ((sukStore[b] && sukStore[b].at) || 0));
+    for (const k of keys.slice(0, keys.length - SUK_MAX_CACHED)) delete sukStore[k];
+  }
+
+  // One GET with its HTTP status (GM first, fetch fallback with a 20s leash).
+  // cb({ status, text }) always; status 0 = the request itself failed.
+  function sukRequest(url, cb) {
+    if (typeof GM_xmlhttpRequest === 'function') {
+      try {
+        GM_xmlhttpRequest({
+          method: 'GET', url: url, timeout: 20000,
+          onload: (r) => cb({ status: (r && r.status) || 0, text: (r && r.responseText) || '' }),
+          onerror: () => cb({ status: 0, text: '' }),
+          ontimeout: () => cb({ status: 0, text: '' }),
+          onabort: () => cb({ status: 0, text: '' })
+        });
+        return;
+      } catch (e) { /* fall through to fetch */ }
+    }
+    const ctl = new AbortController();
+    const t = setTimeout(() => { try { ctl.abort(); } catch (e) {} }, 20000);
+    let fired = false;
+    const done = (res) => { if (fired) return; fired = true; clearTimeout(t); cb(res); };
+    fetch(url, { signal: ctl.signal, credentials: 'omit' })
+      .then(async (r) => done({ status: r.status, text: r.status >= 200 && r.status < 300 ? await r.text() : '' }))
+      .catch(() => done({ status: 0, text: '' }));
+  }
+
+  function sukPump() {
+    while (sukInFlight < SUK_CONCURRENCY && sukQueue.length) {
+      const job = sukQueue.shift();
+      if (sukIsStopped()) { job.st.state = 'limited'; continue; }
+      sukInFlight += 1;
+      sukRequest(sukOrigin() + '/?f=0&c=2_2&q=' + encodeURIComponent(codeLabel(job.code)), (res) => {
+        sukInFlight -= 1;
+        const k = codeKey(job.code);
+        if (res.status === 429 || res.status === 503) {
+          sukStopUntil = Date.now() + SUK_STOP_MS;
+          job.st.state = 'limited';
+        } else if (res.status >= 200 && res.status < 300 && res.text) {
+          const rows = sukParseRows(new DOMParser().parseFromString(res.text, 'text/html'));
+          sukStore[k] = { t: rows, at: Date.now() };
+          sukPrune();
+          writeStore(SUK_CACHE_KEY, sukStore);
+          job.st.state = rows.length ? 'ok' : 'none';
+          job.st.torrents = rows;
+        } else job.st.state = 'error';
+        sukRenderOpen();
+        sukPump();
+      });
+    }
+  }
+
+  // The state of one code, starting its search when it has none yet. A
+  // finished state (ok / none) is kept for the page; error and rate-limit
+  // states are retried on the next ask.
+  function sukLookup(code) {
+    const k = codeKey(code);
+    const cur = sukState.get(k);
+    if (cur && cur.state !== 'error' && cur.state !== 'limited') return cur;
+    const cached = sukStore[k];
+    if (cached && Array.isArray(cached.t)) {
+      const ttl = cached.t.length ? SUK_HIT_TTL_MS : SUK_NONE_TTL_MS;
+      if (Date.now() - (cached.at || 0) < ttl) {
+        const hit = { state: cached.t.length ? 'ok' : 'none', torrents: cached.t };
+        sukState.set(k, hit);
+        return hit;
+      }
+    }
+    const st = { state: 'loading', torrents: [] };
+    sukState.set(k, st);
+    sukQueue.push({ code: code, st: st });
+    sukPump();
+    return st;
+  }
+
+  function sukStatusText(st) {
+    if (st.state === 'ok') return st.torrents.length + (st.torrents.length === 1 ? ' torrent' : ' torrents');
+    if (st.state === 'none') return 'No torrents';
+    if (st.state === 'limited') return 'Rate-limited — try again later';
+    if (st.state === 'error') return 'Could not load — click the code to search in a new tab';
+    return '';
+  }
+
+  // One code's block: a header (the code as a search link + its status) and,
+  // when found, the torrent table.
+  function sukBlock(code) {
+    const st = sukLookup(code);
+    const head = uiEl({ tag: 'div', className: 'xft-suk-h', children: [
+      uiEl({ tag: 'a', className: 'xft-suk-q', attrs: { href: sukOrigin() + '/?f=0&c=2_2&q=' + encodeURIComponent(codeLabel(code)), target: '_blank', rel: 'noopener noreferrer' }, children: codeLabel(code) }),
+      st.state === 'loading' ? uiSpinner({ label: 'Searching' }) : uiText({ className: 'xft-suk-st', value: sukStatusText(st) })
+    ] });
+    const block = uiEl({ tag: 'div', className: 'xft-suk-code', children: head });
+    if (st.state === 'ok') {
+      block.appendChild(uiTable({
+        columns: ['Torrent', 'Size', 'Date', 'S', 'L', 'D', ''],
+        // a node cell is used as is, so each gets its own structural cell span
+        rows: st.torrents.map((t) => [
+          uiEl({ tag: 'span', className: 'xft-tcell', children: uiEl({ tag: 'a', className: 'xft-suk-t', attrs: { href: t.href, target: '_blank', rel: 'noopener noreferrer' }, children: t.name }) }),
+          uiEl({ tag: 'span', className: 'xft-tcell', attrs: { title: t.size }, children: t.size }),
+          t.date,
+          String(t.seeders), String(t.leechers), String(t.completed),
+          t.magnet ? uiEl({ tag: 'span', className: 'xft-tcell', children: uiEl({ tag: 'a', className: 'xft-suk-mag', attrs: { href: t.magnet, title: 'Magnet link' }, children: uiIcon('magnet') }) }) : ''
+        ]),
+        host: true
+      }));
+    }
+    return block;
+  }
+
+  // The strip for one post: one block per code, in first-appearance order.
+  function sukRender(wrap, codes) {
+    wrap.ui({ children: codes.map(sukBlock) });
+  }
+
+  // Every open strip re-renders when a search settles (state lives in the
+  // maps, the DOM is rebuilt from it).
+  function sukRenderOpen() {
+    for (const wrap of document.querySelectorAll('.xft-suk:not([hidden])')) {
+      const codes = sukCodesOf.get(wrap);
+      if (codes) sukRender(wrap, codes);
+    }
+  }
+  const sukCodesOf = new WeakMap(); // strip -> its code list
+
+  function onSukebeiToggle(btn, host, codes) {
+    let wrap = host.querySelector('.xft-suk');
+    if (wrap) {
+      const hidden = wrap.hasAttribute('hidden');
+      wrap.ui({ attrs: { hidden: hidden ? null : '' } });
+      return;
+    }
+    wrap = uiEl({ tag: 'div', className: 'xft-rwrap xft-suk' });
+    sukCodesOf.set(wrap, codes);
+    host.appendChild(wrap);
+    sukRender(wrap, codes);
+  }
+
+  function attachSukebeiButtons() {
+    for (const art of document.querySelectorAll(SEL.post)) {
+      const host = (SEL.repliesHost && art.querySelector(SEL.repliesHost)) || art;
+      if (host.querySelector('.xft-sukbtn')) continue;
+      const codes = findCodes(sukPostText(art));
+      if (!codes.length) continue;
+      // host-styled, like the replies bar. The handler needs the button, so
+      // it is attached after creation
+      const btn = uiButton({
+        label: 'Torrents: ' + codeLabel(codes[0]) + (codes.length > 1 ? ' +' + (codes.length - 1) : ''),
+        icon: 'magnet', variant: 'host', className: 'xft-rbtn xft-sukbtn',
+        title: codes.map(codeLabel).join(', ')
+      });
+      btn.addEventListener('click', () => onSukebeiToggle(btn, host, codes));
+      const replies = host.querySelector('.xft-rbtn');
+      if (replies && replies.parentNode) replies.parentNode.insertBefore(btn, replies.nextSibling);
+      else host.appendChild(btn);
+    }
+  }
+
+  // test hook: the result parser against a real search page (read at call time)
+  if (typeof window !== 'undefined') {
+    window.__XFT_SUKEBEI_FOR_TESTS = { parse: (text) => sukParseRows(new DOMParser().parseFromString(text, 'text/html')) };
+  }
+
+  // Settings switch, applied live: off removes every bar and strip.
+  function applySukebeiSetting() {
+    if (settings.sukebeiSearch) { attachSukebeiButtons(); return; }
+    for (const el of document.querySelectorAll('.xft-sukbtn, .xft-suk')) el.remove();
+  }
       let settingsView = null;
       let panelTab = 'files';
       let panelSubTab = 'all';        // media sub-tab: all | image | video | album
@@ -8167,6 +8523,7 @@
 
         const inAuto = mkCheck(general, 'Auto fetch on load', settings.autoFetch).inp;
         const inAnim = mkCheck(general, 'Force animations', settings.forceAnimations).inp;
+        const inSuk = mkCheck(general, 'Torrent search on posts', settings.sukebeiSearch).inp;
         const inDelay = mkField(general, 'Fetch delay (ms)', settings.delayMs).inp;
         const inChunk = mkField(general, 'Render chunk', settings.chunkSize).inp;
         const inRows = mkField(general, 'Panel row cap (Links)', settings.rowCap).inp;
@@ -8182,6 +8539,7 @@
           };
           settings.autoFetch = inAuto.checked ? 1 : 0;
           settings.forceAnimations = inAnim.checked ? 1 : 0;
+          settings.sukebeiSearch = inSuk.checked ? 1 : 0;
           settings.delayMs = num(inDelay.value, DEFAULT_SETTINGS.delayMs);
           settings.chunkSize = num(inChunk.value, DEFAULT_SETTINGS.chunkSize);
           settings.rowCap = num(inRows.value, DEFAULT_SETTINGS.rowCap);
@@ -8190,6 +8548,7 @@
           settings.gofileSalt = inGfileSalt.value.trim().slice(0, 64);
           applyAnimOverride();
           saveSettings();
+          applySukebeiSetting();
           wrap.ui({ open: 'instant' });
           setTab(panelTab);
         } });
@@ -8198,6 +8557,7 @@
         const reset = uiButton({ label: 'Reset to defaults', onClick: () => {
           inAuto.ui({ checked: !!DEFAULT_SETTINGS.autoFetch });
           inAnim.ui({ checked: !!DEFAULT_SETTINGS.forceAnimations });
+          inSuk.ui({ checked: !!DEFAULT_SETTINGS.sukebeiSearch });
           inDelay.ui({ value: String(DEFAULT_SETTINGS.delayMs) });
           inChunk.ui({ value: String(DEFAULT_SETTINGS.chunkSize) });
           inRows.ui({ value: String(DEFAULT_SETTINGS.rowCap) });
@@ -9011,6 +9371,7 @@
         applyAnimOverride();
         updateProgressText();
         attachRepliesButtons();
+        applySukebeiSetting();
         // background full-thread fetch: starts on page load, resumes partials,
         // never waits for the user to open the panel (setting: autoFetch)
         if (settings.autoFetch && !hub.meta.complete && !currentRun) {

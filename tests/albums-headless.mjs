@@ -104,7 +104,9 @@ async function main() {
       ? '<a href="' + albumOrigin + '/a/ab12">album a</a><a href="' + albumOrigin + '/a/empty1">album b</a><a href="' + albumOrigin + '/a/netfail1">album c</a><a href="' + albumOrigin + '/a/bunk1">bunkr album</a>'
       : n === 2
         ? '<a href="' + albumOrigin + '/a/erome1">erome album</a><a href="' + albumOrigin + '/d/gf1">gofile album</a><a href="' + albumOrigin + '/a/cyb1">cyberdrop album</a>'
-        : null)
+        : null),
+    // 0.42.1: the album host chip must stay a small pill with a LOADED favicon
+    albumFavicon: true
   });
 
   const chrome = spawn(CHROME, [
@@ -193,6 +195,17 @@ async function main() {
     for (let i = 0; i < 80; i++) { nf = await tileInfo('netfail1$'); if (nf && nf.fail) break; await sleep(300); }
     check(`0.42.0 failed album: Couldn't load + Retry, no spinner, no placeholder`, !!nf && nf.fail && /Couldn't load/.test(nf.failText) && nf.retry && !nf.spinner && !nf.countVisible && !/album…/.test(nf.count + nf.failText), JSON.stringify(nf));
     check('0.42.0 failed album names its host + slug (chip, caption, tooltip)', !!nf && /^[0-9A-Za-z]?127\.0\.0\.1:\d+$/.test(nf.chip) && /^#\d+ netfail1$/.test(nf.label) && /127\.0\.0\.1:\d+ · netfail1 — open$/.test(nf.title), JSON.stringify(nf));
+    // 0.42.1: a LOADED favicon (the fixture album origin serves one) must stay
+    // an icon inside the chip — the tile media rule sized it to the whole
+    // tile on a real host and the chip covered the tile
+    const geo = await ev(cdp, `(() => [...document.querySelectorAll('#xft-panel .xft-cell.xft-album')].map((c) => {
+      const h = c.querySelector('.xft-album-host'); const img = h.querySelector('img'); const cr = c.getBoundingClientRect(); const hr = h.getBoundingClientRect();
+      const ir = img ? img.getBoundingClientRect() : null;
+      return { chipH: Math.round(hr.height), chipW: Math.round(hr.width), cellW: Math.round(cr.width), loaded: !!img && img.complete && img.naturalWidth > 0, imgW: ir ? Math.round(ir.width) : 0, imgH: ir ? Math.round(ir.height) : 0, top: Math.round(hr.top - cr.top), left: Math.round(hr.left - cr.left) };
+    }))()`);
+    const anyLoaded = geo.some((g) => g.loaded);
+    const sane = geo.every((g) => g.chipH <= 22 && g.chipW <= g.cellW - 10 && g.top >= 0 && g.left >= 0 && (!g.loaded || (g.imgW <= 14 && g.imgH <= 14)));
+    check('0.42.1 host chip is a small pill on every album tile (loaded favicon stays an icon)', geo.length >= 3 && anyLoaded && sane, JSON.stringify(geo));
     check('0.42.0 no tile anywhere still says "album…"', !/album…/.test(await ev(cdp, `document.getElementById('xft-panel').textContent`)));
     const stA = await fx.stats();
     const before = (stA['/api/albums/netfail1'] || 0);

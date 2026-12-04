@@ -8,6 +8,7 @@ export const DEFAULT_SETTINGS = {
   rowCap: 500,                 // panel rows rendered before "show more" (Links tab)
   capBytes: DEFAULT_CAP_BYTES, // IndexedDB persistence cap
   autoFetch: 1,                // 1 = fetch the whole thread in background on page load
+  sukebeiSearch: 1,            // 1 = a per-post torrent-search bar on posts whose text carries media codes
   basePath: '',                // '' = auto-detect the subpath the thread route sits under; '/forum' style override for exotic mounts
   forceAnimations: 0,          // 1 = run UI animations even under prefers-reduced-motion
   mediaGroup: 'flat',          // media grid grouping: flat | post | page | user

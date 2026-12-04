@@ -89,6 +89,7 @@
       applyAnimOverride();
       updateProgressText();
       attachRepliesButtons();
+      applySukebeiSetting();
       // background full-thread fetch: starts on page load, resumes partials,
       // never waits for the user to open the panel (setting: autoFetch)
       if (settings.autoFetch && !hub.meta.complete && !currentRun) {
