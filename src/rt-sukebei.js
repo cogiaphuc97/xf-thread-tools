@@ -193,11 +193,11 @@ function sukBlock(code) {
   const block = uiEl({ tag: 'div', className: 'xft-suk-code', children: head });
   if (st.state === 'ok') {
     block.appendChild(uiTable({
-      columns: ['Torrent', '', 'Size', 'Date', 'S', 'L', 'D', ''],
+      columns: ['', 'Torrent', 'Size', 'Date', 'S', 'L', 'D'],
       // a node cell is used as is, so each gets its own structural cell span
       rows: st.torrents.map((t) => [
-        uiEl({ tag: 'span', className: 'xft-tcell', children: uiEl({ tag: 'a', className: 'xft-suk-t', attrs: { href: t.href, target: '_blank', rel: 'noopener noreferrer', title: t.name }, children: t.name }) }),
         t.magnet ? uiEl({ tag: 'span', className: 'xft-tcell', children: uiEl({ tag: 'a', className: 'xft-suk-mag', attrs: { href: t.magnet, title: 'Magnet link' }, children: uiIcon('magnet') }) }) : '',
+        uiEl({ tag: 'span', className: 'xft-tcell', children: uiEl({ tag: 'a', className: 'xft-suk-t', attrs: { href: t.href, target: '_blank', rel: 'noopener noreferrer', title: t.name }, children: t.name }) }),
         uiEl({ tag: 'span', className: 'xft-tcell', attrs: { title: t.size }, children: t.size }),
         t.date,
         String(t.seeders), String(t.leechers), String(t.completed)
