@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.46.1
+// @version      0.46.2
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -4422,7 +4422,12 @@
           if (!res.ok) return { ok: false };
           let j = null;
           try { j = await res.json(); } catch (e) { j = null; }
-          if (!j || j.status === 'error' || j.errors || j.error) return { ok: false };
+          if (!j) return { ok: false };
+          // the site refuses removing the active reaction — posting the id that
+          // is already active means the desired reaction state is already in
+          // effect (e.g. stale DOM / another tab reacted first): proceed
+          if (Array.isArray(j.errors) && j.errors.some((m) => /cannot remove your reaction/i.test(String(m)))) return { ok: true };
+          if (j.status === 'error' || j.errors || j.error) return { ok: false };
           return { ok: true };
         } catch (e) {
           return { ok: false };
