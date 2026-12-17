@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.46.0
+// @version      0.46.1
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -4394,46 +4394,110 @@
         return input ? (input.value || '') : '';
       }
 
-      async function hideReactPost(url) {
+      // XF.ajax shape: POST JSON with _xfResponseType=json so the site answers
+      // {status, reactionId|errors} instead of an HTML page. The site REFUSES
+      // removing a reaction ("You cannot remove your reaction"), so a switch
+      // can only ever move between reaction ids, never back to none.
+      async function hideReactPost(ctl, rid) {
         const tok = hideCsrfToken();
-        if (!tok || !url) return false;
-        const body = new URLSearchParams();
-        body.set('_xfToken', tok);
-        body.set('_xfWithData', '1');
-        body.set('_xfRequestUri', location.pathname + location.search);
-        const res = await fetch(url, {
-          method: 'POST',
-          credentials: 'include',
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-            'X-Requested-With': 'XMLHttpRequest'
-          },
-          body: body.toString()
-        });
-        return res.ok;
+        const url = hideReactionUrl(ctl, rid);
+        if (!tok || !url) return { ok: false };
+        const payload = {
+          _xfResponseType: 'json',
+          _xfWithData: 1,
+          _xfRequestUri: location.pathname + location.search,
+          _xfToken: tok
+        };
+        try {
+          const res = await fetch(url, {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+              'Accept': 'application/json',
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'XMLHttpRequest'
+            },
+            body: JSON.stringify(payload)
+          });
+          if (!res.ok) return { ok: false };
+          let j = null;
+          try { j = await res.json(); } catch (e) { j = null; }
+          if (!j || j.status === 'error' || j.errors || j.error) return { ok: false };
+          return { ok: true };
+        } catch (e) {
+          return { ok: false };
+        }
       }
 
+      // check-hide in XF.ajax GET shape returns {status:'ok', html:{content,css,js}};
+      // accept that, a JSON string html, or raw HTML. Retries once on an empty /
+      // non-post body (transient challenge or render hiccup).
       async function hideFetchUnlocked(ctl, postId) {
-        const url = hideCheckHideUrl(ctl, postId);
-        const res = await fetch(url, { credentials: 'include', headers: { 'X-Requested-With': 'XMLHttpRequest' } });
-        if (!res.ok) return null;
-        let html = await res.text();
-        if (/^\s*\{/.test(html)) {
+        const baseUrl = hideCheckHideUrl(ctl, postId);
+        const tok = hideCsrfToken();
+        const qs = new URLSearchParams();
+        qs.set('_xfResponseType', 'json');
+        qs.set('_xfWithData', '1');
+        qs.set('_xfRequestUri', location.pathname + location.search);
+        if (tok) qs.set('_xfToken', tok);
+        const url = baseUrl + '&' + qs.toString();
+        for (let attempt = 0; attempt < 2; attempt++) {
           try {
-            const j = JSON.parse(html);
-            if (j && typeof j.html === 'string') html = j.html;
-          } catch (e) { /* raw HTML body */ }
-        }
-        if (!html) return null;
-        const doc = new DOMParser().parseFromString(html, 'text/html');
-        for (const a of doc.querySelectorAll(SEL.post)) {
-          if (hidePostIdOf(a) === postId) return a;
+            const res = await fetch(url, {
+              credentials: 'include',
+              headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+            });
+            if (res.ok) {
+              const txt = await res.text();
+              let html = '';
+              if (/^\s*\{/.test(txt)) {
+                try {
+                  const j = JSON.parse(txt);
+                  if (j && !j.errors && !j.error && j.status !== 'error') {
+                    const h = j.html;
+                    if (typeof h === 'string') html = h;
+                    else if (h && typeof h.content === 'string') html = h.content;
+                  }
+                } catch (e) { html = ''; }
+              } else {
+                html = txt;
+              }
+              if (html) {
+                const doc = new DOMParser().parseFromString(html, 'text/html');
+                for (const a of doc.querySelectorAll(SEL.post)) {
+                  if (hidePostIdOf(a) === postId) return { art: a };
+                }
+              }
+            }
+          } catch (e) { /* retry once */ }
+          if (attempt === 0) await sleep(400);
         }
         return null;
       }
 
+      // Replace the live post with the unlocked server-rendered article (what
+      // the site's own add-on does after a manual reaction) so the thread shows
+      // the unlocked content too, then re-attach our per-post widgets.
+      function hideApplyLivePost(oldArt, newArt) {
+        try {
+          const parent = oldArt && oldArt.parentElement;
+          if (!parent || !newArt) return false;
+          // the sorter keeps references to the original article nodes; do not
+          // swap one out from under an active sort view
+          if (typeof sorter !== 'undefined' && sorter && sorter.active) return false;
+          const el = oldArt.ownerDocument.importNode(newArt, true);
+          oldArt.replaceWith(el);
+          try { if (typeof XF !== 'undefined' && XF && typeof XF.activate === 'function') XF.activate(el); } catch (e) {}
+          try { attachRepliesButtons(); } catch (e) {}
+          try { applySukebeiSetting(); } catch (e) {}
+          return true;
+        } catch (e) { return false; }
+      }
+
       // Switch through the required reactions for one article, merging every
-      // unlocked state into `base`; always restores the original reaction.
+      // unlocked state into `base`. When the post had a reaction before, switch
+      // back to it; when it had none, the site forbids removal, so the last
+      // unlocked reaction stays active and the live DOM adopts that state.
       async function hideUnlockPost(art, pageN, seq, base, shouldStop) {
         const ctl = hideReactionCtl(art);
         if (!ctl || !hideCsrfToken() || !hideLockedBlocks(art).length) return null;
@@ -4443,8 +4507,10 @@
         const tried = [];
         let cur = original;
         let artNow = art;
+        let finalArt = null;
         let out = base;
         let changed = false;
+        let restoreOk = false;
         try {
           for (;;) {
             if (shouldStop && shouldStop()) break;
@@ -4453,28 +4519,29 @@
             const rid = hiddenReactionPick(ids, original, tried);
             if (!rid) break;
             tried.push(rid);
-            const url = hideReactionUrl(ctl, rid);
-            if (!url) break;
-            if (!(await hideReactPost(url))) break;
+            const res = await hideReactPost(ctl, rid);
+            if (!res || !res.ok) break;
             cur = rid;
             changed = true;
             if (settings.delayMs > 0) await sleep(settings.delayMs);
-            const nextArt = await hideFetchUnlocked(ctl, postId);
-            if (!nextArt) break;
-            artNow = nextArt;
-            out = mergePostRecord(out, extractPost(nextArt, pageN, seq));
+            const next = await hideFetchUnlocked(ctl, postId);
+            if (!next) break;
+            artNow = next.art;
+            finalArt = next.art;
+            out = mergePostRecord(out, extractPost(next.art, pageN, seq));
           }
         } finally {
-          if (changed && cur !== original) {
+          if (changed && original != null && cur !== original) {
             try {
-              // original reaction known: switch back to it; none before: POST
-              // the active reaction id again — XF toggles the same reaction off
-              const back = hideReactionUrl(ctl, original != null ? original : cur);
-              if (back) await hideReactPost(back);
-            } catch (e) { /* restore failure stays visible on the user's account */ }
+              const back = await hideReactPost(ctl, original);
+              restoreOk = !!(back && back.ok);
+            } catch (e) { restoreOk = false; }
+          } else if (changed && original != null && cur === original) {
+            restoreOk = true;
           }
         }
-        return out !== base ? out : null;
+        const rec = out !== base ? out : null;
+        return { rec: rec, art: finalArt, cur: cur, original: original, changed: changed, restored: original == null ? false : restoreOk };
       }
 
       // Fetched page path: merge unlocked extras into the page's extracted recs.
@@ -4493,11 +4560,11 @@
           const base = byId.get(pid);
           if (!base) continue;
           try {
-            const merged = await hideUnlockPost(art, pageN, base.seq || 0, base, shouldStop);
-            if (merged) {
+            const res = await hideUnlockPost(art, pageN, base.seq || 0, base, shouldStop);
+            if (res && res.rec) {
               const i = recs.indexOf(base);
-              if (i >= 0) recs[i] = merged;
-              byId.set(pid, merged);
+              if (i >= 0) recs[i] = res.rec;
+              byId.set(pid, res.rec);
             }
           } catch (e) { /* an unlock failure never fails the page fetch */ }
         }
@@ -4523,11 +4590,16 @@
             const base = hub.records.get(pid);
             if (!base) continue;
             try {
-              const merged = await hideUnlockPost(art, page, base.seq || 0, base, null);
-              if (merged) {
-                hub.records.set(pid, merged);
-                cachePutPosts([merged]);
+              const res = await hideUnlockPost(art, page, base.seq || 0, base, null);
+              if (res && res.rec) {
+                hub.records.set(pid, res.rec);
+                cachePutPosts([res.rec]);
                 changed = true;
+              }
+              // server keeps an unlocked reaction when none existed before (or
+              // the restore failed): mirror that real state onto the live post
+              if (res && res.changed && !res.restored && res.art) {
+                hideApplyLivePost(art, res.art);
               }
             } catch (e) { /* single-post failure is non-fatal */ }
           }

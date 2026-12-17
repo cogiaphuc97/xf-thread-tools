@@ -63,15 +63,20 @@ const POSTS = {
     blocks: [{ reqs: ['1'], media: ['like-103.png'] }, { reqs: ['2'], media: ['love-103.png'] }] },
   104: { page: 2, kind: 'post', count: 1, initial: null, blocks: [], plain: ['normal-104.png'] }
 };
-const state = new Map(Object.entries(POSTS).map(([id, s]) => [id, s.initial]));
-const log = []; // { m:'POST'|'GET', kind, id, rid?, tokOk?, xrwOk? }
+// second scenario: OP with NO prior reaction (site refuses removal, DOM adopts unlocked state)
+const POSTS2 = {
+  201: { page: 1, kind: 'article', count: 3, initial: null, blocks: [{ reqs: ['1'], media: ['like-201.png'] }] }
+};
+const ALL_POSTS = Object.assign({}, POSTS, POSTS2);
+const state = new Map(Object.entries(ALL_POSTS).map(([id, s]) => [id, s.initial]));
+const log = []; // { m:'POST'|'GET', kind, id, rid?, tokOk?, xrwOk?, jsonOk?, error? }
 
 function imgTag(name, cls) {
   return `<a href="/img/${name}" class="js-lbImage"><img src="/img/${name}" class="${cls || 'bbImage'}" data-url="/img/${name}" alt=""></a>`;
 }
 
 function postHtml(id) {
-  const spec = POSTS[id];
+  const spec = ALL_POSTS[id];
   const st = state.get(id);
   const parts = [];
   for (const b of spec.blocks) {
@@ -103,15 +108,16 @@ function postHtml(id) {
   </article>`;
 }
 
-function pageHtml(n) {
-  const ids = Object.keys(POSTS).filter((id) => POSTS[id].page === n);
+function pageHtml(n, thread) {
+  const threadNo = thread || '8801';
+  const ids = Object.keys(ALL_POSTS).filter((id) => ALL_POSTS[id].page === n && (threadNo === '8802' ? POSTS2[id] : POSTS[id]));
   const nav = `<nav class="pageNav"><div class="pageNav-inner"><span class="pageNav-page pageNav-page--current">1</span><a href="/threads/8801/page-2" class="pageNav-page">2</a></div></nav>`;
   return `<!doctype html><html id="XF" data-template="thread_view_type_article" data-csrf="${TOKEN}" lang="en">
 <head><meta charset="utf-8"><title>hide fixture</title></head>
 <body><div class="p-body"><div class="p-body-inner">
 <div class="p-title"><h1 class="p-title-value">hide fixture</h1></div>
 <script src="/js/xenconcept/hidebbcode/check-reaction.js"></script>
-${n === 1 ? nav : ''}
+${threadNo === '8801' && n === 1 ? nav : ''}
 <div class="block">${ids.map(postHtml).join('\n')}</div>
 </div></div></body></html>`;
 }
@@ -119,10 +125,10 @@ ${n === 1 ? nav : ''}
 function startServer() {
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
-    const pm = u.pathname.match(/^\/threads\/8801\/(?:page-(\d+))?\/?$/);
+    const pm = u.pathname.match(/^\/threads\/(8801|8802)\/(?:page-(\d+))?\/?$/);
     if (req.method === 'GET' && pm) {
       res.setHeader('content-type', 'text/html; charset=utf-8');
-      res.end(pageHtml(Math.max(1, parseInt(pm[1] || '1', 10))));
+      res.end(pageHtml(Math.max(1, parseInt(pm[2] || '1', 10)), pm[1]));
       return;
     }
     const rm = u.pathname.match(/^\/posts\/(\d+)\/react$/);
@@ -131,24 +137,38 @@ function startServer() {
       let raw = '';
       req.on('data', (d) => { raw += d; });
       req.on('end', () => {
-        const body = new URLSearchParams(raw);
+        let body = null;
+        try { body = JSON.parse(raw); } catch (e) { body = null; }
         const rid = u.searchParams.get('reaction_id') || '';
-        const tokOk = body.get('_xfToken') === TOKEN;
+        const tokOk = !!(body && body._xfToken === TOKEN);
         const xrwOk = (req.headers['x-requested-with'] || '') === 'XMLHttpRequest';
-        log.push({ m: 'POST', kind: 'react', id, rid, tokOk, xrwOk });
-        if (tokOk && xrwOk && POSTS[id]) state.set(id, state.get(id) === rid ? null : rid);
-        res.setHeader('content-type', 'text/html; charset=utf-8');
-        res.end('ok');
+        const jsonOk = /application\/json/.test(req.headers['content-type'] || '') && /application\/json/.test(req.headers['accept'] || '');
+        let ok = false;
+        let error = null;
+        if (tokOk && xrwOk && jsonOk && ALL_POSTS[id]) {
+          // site rule (verified live): the same reaction id cannot be removed
+          if (state.get(id) === rid) error = 'You cannot remove your reaction';
+          else { state.set(id, rid); ok = true; }
+        }
+        log.push({ m: 'POST', kind: 'react', id, rid, tokOk, xrwOk, jsonOk, ...(error ? { error } : {}), ...(ok ? {} : { rejected: true }) });
+        res.setHeader('content-type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify(ok ? { status: 'ok', reactionId: Number(rid) } : { status: 'error', errors: [error || 'bad request'] }));
       });
       return;
     }
     if (req.method === 'GET' && u.pathname === '/index.php') {
-      const cm = u.search.match(/^\?posts\/([^/]+)\/check-hide$/);
+      const cm = u.search.match(/^\?posts\/([^/]+)\/check-hide(?:&|$)/);
       if (cm) {
         const id = cm[1];
         log.push({ m: 'GET', kind: 'check', id });
-        res.setHeader('content-type', 'text/html; charset=utf-8');
-        res.end(`<!doctype html><html><body><div class="p-pageWrapper">${POSTS[id] ? postHtml(id) : ''}</div></body></html>`);
+        const content = ALL_POSTS[id] ? postHtml(id) : '';
+        if (u.searchParams.get('_xfResponseType') === 'json' || /application\/json/.test(req.headers.accept || '')) {
+          res.setHeader('content-type', 'application/json; charset=utf-8');
+          res.end(JSON.stringify({ status: 'ok', html: { content: `<div class="p-pageWrapper">${content}</div>`, css: '', js: [] } }));
+        } else {
+          res.setHeader('content-type', 'text/html; charset=utf-8');
+          res.end(`<!doctype html><html><body><div class="p-pageWrapper">${content}</div></body></html>`);
+        }
         return;
       }
     }
@@ -289,8 +309,7 @@ async function main() {
 
     // network shape: POST react (csrf + XRW), check-hide GET, restore last
     const reactLog = log.filter((l) => l.kind === 'react');
-    const metaOk = reactLog.length > 0 && reactLog.every((l) => l.tokOk && l.xrwOk);
-    check('every reaction POST carried _xfToken + X-Requested-With', metaOk, JSON.stringify(reactLog));
+    check('every reaction POST is XF.ajax-shaped (JSON, _xfToken, Accept/Content-Type, X-Requested-With)', reactLog.length > 0 && reactLog.every((l) => l.tokOk && l.xrwOk && l.jsonOk && !l.error), JSON.stringify(reactLog));
     const ridsOf = (id) => reactLog.filter((l) => l.id === id).map((l) => l.rid);
     check('original post switches Love then Like, then restores Hot (Hot visible captured from page)', JSON.stringify(ridsOf('101')) === JSON.stringify(['2', '1', '6']), JSON.stringify(ridsOf('101')));
     check('comment posts get no reaction requests (not unlocked)', ridsOf('102').length === 0 && ridsOf('103').length === 0 && ridsOf('104').length === 0, JSON.stringify({ 102: ridsOf('102'), 103: ridsOf('103'), 104: ridsOf('104') }));
@@ -307,6 +326,35 @@ async function main() {
       await sleep(250);
     }
     check('panel renders original-post media only (3 cells, comments excluded)', cells.length === 3 && cells.every((u) => /(hot|love|like)-101\.png$/.test(u)), 'cells=' + cells.length + ' ' + JSON.stringify(cells.map((u) => (u.match(/[^/]+$/) || [''])[0])));
+    check('restore to a pre-existing original reaction used a switch (no removal attempt)', reactLog.every((l) => !l.error), JSON.stringify(reactLog.filter((l) => l.error)));
+
+    // ---- second scenario: OP had NO reaction; the site refuses removal ----
+    // The script must not try to remove it; the reaction stays active and the
+    // live thread post is replaced with the unlocked server-rendered HTML.
+    log.length = 0;
+    await cdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/threads/8802/` });
+    await sleep(1200);
+    await ev(cdp, `localStorage.setItem('xft_xfThreadTools:settings', JSON.stringify({ autoFetch: 1, delayMs: 0, rowCap: 500, chunkSize: 50 })); true`);
+    const inj2 = await cdp.send('Runtime.evaluate', { expression: inject });
+    if (inj2.exceptionDetails) console.log('INJECT2 EXCEPTION:', JSON.stringify((inj2.exceptionDetails.exception || {}).description || '').slice(0, 600));
+    let dom2 = null;
+    for (let i = 0; i < 60; i++) {
+      dom2 = await ev(cdp, `(() => { const a = document.querySelector('article.message'); if (!a) return null; return { id: a.id, hidden: a.querySelectorAll('.hideBlock--hidden').length, visible: a.querySelectorAll('.hideBlock--visible').length, img: [...a.querySelectorAll('img.bbImage')].some((im) => /like-201\\.png$/.test(im.getAttribute('src') || '')) }; })()`);
+      const rr = log.filter((l) => l.kind === 'react' && l.id === '201');
+      if (dom2 && dom2.hidden === 0 && dom2.visible === 1 && dom2.img && rr.length >= 1) break;
+      await sleep(250);
+    }
+    const react2 = log.filter((l) => l.kind === 'react' && l.id === '201');
+    check('OP with no prior reaction: one react POST, no removal attempt, reaction left active', JSON.stringify(react2.map((l) => l.rid)) === JSON.stringify(['1']) && !react2.some((l) => l.error) && state.get('201') === '1', JSON.stringify({ react2, state: state.get('201') }));
+    check('live thread post replaced with unlocked HTML (visible block + image)', !!dom2 && dom2.id === 'js-post-201' && dom2.hidden === 0 && dom2.visible === 1 && dom2.img === true, JSON.stringify(dom2));
+    await ev(cdp, `(() => { const b = document.getElementById('xft-edge-btn'); if (b) b.click(); return true; })()`);
+    let cells2 = [];
+    for (let i = 0; i < 40; i++) {
+      cells2 = await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-cell')].map((c) => c.dataset.xftUrl || (c.querySelector('img') ? c.querySelector('img').getAttribute('data-xft-url') || '' : '')).filter(Boolean)`);
+      if (cells2.length >= 1) break;
+      await sleep(250);
+    }
+    check('panel shows the newly unlocked OP media (1 cell, like-201.png)', cells2.length === 1 && /like-201\.png$/.test(cells2[0]), JSON.stringify(cells2.map((u) => (u.match(/[^/]+$/) || [''])[0])));
 
     const fails = results.filter((r) => !r.ok).length;
     console.log(fails ? '\n' + fails + ' FAIL' : '\nALL PASS');
