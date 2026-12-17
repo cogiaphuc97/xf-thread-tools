@@ -1,5 +1,18 @@
 // rt-hide: reaction-gated hidden sections (hide-bbcode add-on): unlock cycle during page fetch, merge unlocked media/links into the post record, then restore the user's original reaction.
 // Order-preserving slice of main()'s body — shares main() scope; no imports.
+    // Sites running the hide-bbcode reaction add-on load its scripts on every
+    // thread page (all templates). On those sites the panel shows content
+    // from the ORIGINAL post only (page-1 first post): comments stay out of
+    // Media/Links/downloads and are never reaction-unlocked; their records
+    // remain cached for the reaction sorter.
+    function hideSiteOpOnly(doc) {
+      try { return !!((doc || document).querySelector('script[src*="hidebbcode"]')); } catch (e) { return false; }
+    }
+
+    function hideIsOpRecord(r) {
+      return !!r && r.pageN === 1 && r.seq === 0;
+    }
+
     // A locked section is a hide-bbcode block rendered as hideBlock--hidden with
     // the required reaction emoji(s) inside [data-reaction-id]. The unlocked
     // markup is server-rendered only for the user's CURRENT reaction on the post
@@ -147,9 +160,13 @@
     // Fetched page path: merge unlocked extras into the page's extracted recs.
     async function hideUnlockIntoDoc(doc, recs, pageN, shouldStop) {
       if (!recs || !recs.length) return;
+      const opOnly = hideSiteOpOnly(doc);
+      if (opOnly && pageN !== 1) return;
       const byId = new Map();
       for (const r of recs) byId.set(r.postId, r);
-      for (const art of doc.querySelectorAll(SEL.post)) {
+      let arts = Array.from(doc.querySelectorAll(SEL.post));
+      if (opOnly) arts = arts.slice(0, 1); // original post only
+      for (const art of arts) {
         if (shouldStop && shouldStop()) break;
         if (!hideLockedBlocks(art).length) continue;
         const pid = hidePostIdOf(art);
@@ -175,8 +192,12 @@
       if (liveHiddenPromise) return liveHiddenPromise;
       liveHiddenPromise = (async () => {
         const page = getCurrentPage();
+        const opOnly = hideSiteOpOnly(document);
+        if (opOnly && page !== 1) return;
         let changed = false;
-        for (const art of document.querySelectorAll(SEL.post)) {
+        let arts = Array.from(document.querySelectorAll(SEL.post));
+        if (opOnly) arts = arts.slice(0, 1); // original post only
+        for (const art of arts) {
           if (!hideLockedBlocks(art).length) continue;
           const pid = hidePostIdOf(art);
           const base = hub.records.get(pid);

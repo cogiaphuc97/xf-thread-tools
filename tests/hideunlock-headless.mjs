@@ -56,7 +56,7 @@ window.GM_xmlhttpRequest = function (o) {
 
 const POSTS = {
   101: { page: 1, kind: 'article', count: 7, initial: '6',
-    blocks: [{ reqs: ['6'], media: ['hot-101.png'] }, { reqs: ['2'], media: ['love-101.png'] }] },
+    blocks: [{ reqs: ['6'], media: ['hot-101.png'] }, { reqs: ['2'], media: ['love-101.png'] }, { reqs: ['1'], media: ['like-101.png'] }] },
   102: { page: 1, kind: 'post', count: 2, initial: null,
     blocks: [{ reqs: ['1'], media: ['like-102.png'] }] },
   103: { page: 2, kind: 'post', count: 5, initial: null,
@@ -110,6 +110,7 @@ function pageHtml(n) {
 <head><meta charset="utf-8"><title>hide fixture</title></head>
 <body><div class="p-body"><div class="p-body-inner">
 <div class="p-title"><h1 class="p-title-value">hide fixture</h1></div>
+<script src="/js/xenconcept/hidebbcode/check-reaction.js"></script>
 ${n === 1 ? nav : ''}
 <div class="block">${ids.map(postHtml).join('\n')}</div>
 </div></div></body></html>`;
@@ -154,6 +155,11 @@ function startServer() {
     if (req.method === 'GET' && u.pathname.startsWith('/img/') && u.pathname.endsWith('.png')) {
       res.setHeader('content-type', 'image/png');
       res.end(PNG);
+      return;
+    }
+    if (req.method === 'GET' && u.pathname.indexOf('/hidebbcode/') >= 0) {
+      res.setHeader('content-type', 'application/javascript');
+      res.end('');
       return;
     }
     res.statusCode = 404;
@@ -215,9 +221,9 @@ const READ_RECS = `(async () => {
 })()`;
 
 const EXPECT = {
-  101: ['hot-101.png', 'love-101.png'],
-  102: ['like-102.png'],
-  103: ['like-103.png', 'love-103.png'],
+  101: ['hot-101.png', 'love-101.png', 'like-101.png'],
+  102: [],
+  103: [],
   104: ['normal-104.png']
 };
 
@@ -275,7 +281,8 @@ async function main() {
     for (const id of Object.keys(EXPECT)) {
       const r = byId.get(id) || {};
       const got = (r.images || []).map((x) => x.replace(/^.*\//, ''));
-      check('post ' + id + ' images = original visible + every emoji-unlocked state (' + EXPECT[id].join(', ') + ')', got.length === EXPECT[id].length && EXPECT[id].every((x, j) => got[j] === x), JSON.stringify(got));
+      if (id === '101') check('original post images = original visible + every emoji-unlocked state (' + EXPECT[id].join(', ') + ')', got.length === EXPECT[id].length && EXPECT[id].every((x, j) => got[j] === x), JSON.stringify(got));
+      else check('comment post ' + id + ' kept in cache with its own visible media only (' + (EXPECT[id].join(', ') || 'none') + ')', got.length === EXPECT[id].length && EXPECT[id].every((x, j) => got[j] === x), JSON.stringify(got));
     }
     check('reaction prompt emoji images are not extracted as media', (recs || []).every((r) => !(r.images || []).some((u) => /emoji-/.test(u))), JSON.stringify(recs));
     check('merged post keeps the original reaction count (scalar not overwritten by unlocked state)', (byId.get('101') || {}).reactionCount === 7, 'rc=' + (byId.get('101') || {}).reactionCount);
@@ -285,23 +292,21 @@ async function main() {
     const metaOk = reactLog.length > 0 && reactLog.every((l) => l.tokOk && l.xrwOk);
     check('every reaction POST carried _xfToken + X-Requested-With', metaOk, JSON.stringify(reactLog));
     const ridsOf = (id) => reactLog.filter((l) => l.id === id).map((l) => l.rid);
-    check('post 101 switches Love then restores Hot (Hot visible captured from page)', JSON.stringify(ridsOf('101')) === JSON.stringify(['2', '6']), JSON.stringify(ridsOf('101')));
-    check('post 102 toggles Like on then off again (no original reaction)', JSON.stringify(ridsOf('102')) === JSON.stringify(['1', '1']), JSON.stringify(ridsOf('102')));
-    check('post 103 cycles Like then Love, then toggles Love off', JSON.stringify(ridsOf('103')) === JSON.stringify(['1', '2', '2']), JSON.stringify(ridsOf('103')));
-    check('post 104 (no locked sections) gets no reaction requests', ridsOf('104').length === 0, JSON.stringify(ridsOf('104')));
+    check('original post switches Love then Like, then restores Hot (Hot visible captured from page)', JSON.stringify(ridsOf('101')) === JSON.stringify(['2', '1', '6']), JSON.stringify(ridsOf('101')));
+    check('comment posts get no reaction requests (not unlocked)', ridsOf('102').length === 0 && ridsOf('103').length === 0 && ridsOf('104').length === 0, JSON.stringify({ 102: ridsOf('102'), 103: ridsOf('103'), 104: ridsOf('104') }));
     const checkLog = log.filter((l) => l.kind === 'check').map((l) => l.id);
-    check('check-hide fetched once per unlocked reaction state', JSON.stringify(checkLog.slice().sort()) === JSON.stringify(['101', '102', '103', '103']), JSON.stringify(checkLog));
+    check('check-hide fetched once per unlocked original-post reaction state', JSON.stringify(checkLog.slice().sort()) === JSON.stringify(['101', '101']), JSON.stringify(checkLog));
     check('server reaction state restored to initial for every post', Object.keys(POSTS).every((id) => state.get(id) === POSTS[id].initial), JSON.stringify(Object.fromEntries(state)));
 
-    // panel opens and shows the merged media (6 images total)
+    // panel opens and shows the original post's merged media only (3 images)
     await ev(cdp, `(() => { const b = document.getElementById('xft-edge-btn'); if (b) b.click(); return true; })()`);
     let cells = [];
     for (let i = 0; i < 40; i++) {
       cells = await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-cell')].map((c) => c.dataset.xftUrl || (c.querySelector('img') ? c.querySelector('img').getAttribute('data-xft-url') || '' : '')).filter(Boolean)`);
-      if (cells.length >= 6) break;
+      if (cells.length >= 3) break;
       await sleep(250);
     }
-    check('panel renders all 6 merged media cells', cells.length === 6, 'cells=' + cells.length);
+    check('panel renders original-post media only (3 cells, comments excluded)', cells.length === 3 && cells.every((u) => /(hot|love|like)-101\.png$/.test(u)), 'cells=' + cells.length + ' ' + JSON.stringify(cells.map((u) => (u.match(/[^/]+$/) || [''])[0])));
 
     const fails = results.filter((r) => !r.ok).length;
     console.log(fails ? '\n' + fails + ' FAIL' : '\nALL PASS');

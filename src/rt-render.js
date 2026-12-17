@@ -23,6 +23,9 @@
         while (hub.pagesDone.has(f + 1)) f += 1;
         orderedShown = ordered.filter((r) => r.pageN <= f);
       }
+      // hide-bbcode sites: panel content (media, links, downloads) comes from
+      // the original post only — comments stay cached for the sorter
+      if (hideSiteOpOnly(document)) orderedShown = orderedShown.filter(hideIsOpRecord);
       const posMap = new Map(ordered.map((r, i) => [r.postId, i + 1]));
       // signature/"sent via app" boilerplate: URLs recurring across >=3
       // distinct authors — filtered at render so stale caches heal without Refresh
