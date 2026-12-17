@@ -348,20 +348,24 @@
       await cache.init();
       thumbScan(); // warm the thumb-cache LRU table once the DB handle exists
       const savedMeta = await cache.getThreadMeta(threadKey);
+      // hide-bbcode sites: panel content is the OP on page 1 only — never
+      // fetch or walk pages 2..N (only page 1 can ever contribute)
+      const opOnlySite = hideSiteOpOnly(document);
+      const pageCount = opOnlySite ? 1 : getPageCount();
       if (savedMeta) {
         // load complete AND partial caches — partial data stays usable (resume)
         const recs = await cache.getAllPosts(threadKey);
         for (const r of recs) hub.records.set(r.postId, r);
         recordsVersion += 1;
-        hub.meta = Object.assign({ threadKey: threadKey, pageCount: getPageCount(), postIds: [], pagesDone: [], fetchedAt: 0, complete: false }, savedMeta);
-        hub.meta.pageCount = Math.max(hub.meta.pageCount, getPageCount());
+        hub.meta = Object.assign({ threadKey: threadKey, pageCount: pageCount, postIds: [], pagesDone: [], fetchedAt: 0, complete: false }, savedMeta);
+        hub.meta.pageCount = pageCount;
         hub.pagesDone = new Set(savedMeta.pagesDone || []);
         // always re-seed the live page: current-page records refresh with the
         // latest extractor (new media forms appear without a full Refresh)
         seedLivePage();
         if (seededPage > 0) hub.pagesDone.add(seededPage);
         hub.progress = { done: hub.meta.complete ? hub.meta.pageCount : hub.pagesDone.size, total: hub.meta.pageCount };
-        if (hub.meta.pageCount === 1 && hub.pagesDone.has(1)) {
+        if (pageCount === 1 && hub.pagesDone.has(1)) {
           hub.meta.complete = true;
           hub.meta.fetchedAt = Date.now();
           hub.meta.postIds = orderedRecords().map((r) => r.postId);
@@ -369,6 +373,7 @@
           cache.putThreadMeta(hub.meta).catch(() => {});
         }
       } else {
+        hub.meta.pageCount = pageCount;
         seedLivePage();
         if (hub.meta.pageCount === 1 && seededPage === 1) {
           // whole single-page thread is already in the live DOM: no fetch needed

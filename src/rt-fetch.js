@@ -30,7 +30,9 @@
         if (seededPage > 0) hub.pagesDone.add(seededPage);
         // reaction-gated sections of the live page (Refresh reseeds -> re-run)
         await hideLiveUnlockStart(!!force);
-        const total = hub.meta.pageCount;
+        // hide-bbcode sites: only page 1 holds the original post — stop after it
+        const total = hideSiteOpOnly(document) ? 1 : hub.meta.pageCount;
+        hub.meta.pageCount = total;
         hub.progress = { done: 0, total: total };
         notify();
         for (let n = 1; n <= total; n++) {
@@ -74,7 +76,7 @@
         }
         const complete =
           (!hub.abortRef.aborted && !warned && !cache.stopPersist) ||
-          (hub.meta.pageCount === 1 && seededPage === 1);
+          (total === 1 && (seededPage === 1 || hub.pagesDone.has(1)));
         hub.meta.complete = complete;
         if (complete) { hub.partialNotice = false; hub.partialWhy = ''; } // a finished run clears the stale stop notice
         hub.meta.fetchedAt = Date.now();

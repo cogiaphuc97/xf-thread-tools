@@ -123,10 +123,12 @@ ${threadNo === '8801' && n === 1 ? nav : ''}
 }
 
 function startServer() {
+  const pagesHit = [];
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
     const pm = u.pathname.match(/^\/threads\/(8801|8802)\/(?:page-(\d+))?\/?$/);
     if (req.method === 'GET' && pm) {
+      pagesHit.push(pm[1] + ':' + Math.max(1, parseInt(pm[2] || '1', 10)));
       res.setHeader('content-type', 'text/html; charset=utf-8');
       res.end(pageHtml(Math.max(1, parseInt(pm[2] || '1', 10)), pm[1]));
       return;
@@ -185,7 +187,7 @@ function startServer() {
     res.statusCode = 404;
     res.end('nope');
   });
-  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port })));
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port, pagesHit })));
 }
 
 function connect(wsUrl) {
@@ -242,15 +244,13 @@ const READ_RECS = `(async () => {
 
 const EXPECT = {
   101: ['hot-101.png', 'love-101.png', 'like-101.png'],
-  102: [],
-  103: [],
-  104: ['normal-104.png']
+  102: []
 };
 
 async function main() {
   rmSync(TMP, { recursive: true, force: true });
   mkdirSync(TMP + '/profile', { recursive: true });
-  const { server, port } = await startServer();
+  const { server, port, pagesHit } = await startServer();
 
   const chrome = spawn(CHROME, [
     '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
@@ -305,6 +305,7 @@ async function main() {
       else check('comment post ' + id + ' kept in cache with its own visible media only (' + (EXPECT[id].join(', ') || 'none') + ')', got.length === EXPECT[id].length && EXPECT[id].every((x, j) => got[j] === x), JSON.stringify(got));
     }
     check('reaction prompt emoji images are not extracted as media', (recs || []).every((r) => !(r.images || []).some((u) => /emoji-/.test(u))), JSON.stringify(recs));
+    check('hide-bbcode site never fetches pages after page 1 (no page-2 request, no page-2 records)', !byId.get('103') && !byId.get('104') && !pagesHit.some((x) => x === '8801:2' || x === '8802:2'), JSON.stringify({ pagesHit, recs: (recs || []).map((r) => r.postId) }));
     check('merged post keeps the original reaction count (scalar not overwritten by unlocked state)', (byId.get('101') || {}).reactionCount === 7, 'rc=' + (byId.get('101') || {}).reactionCount);
 
     // network shape: POST react (csrf + XRW), check-hide GET, restore last

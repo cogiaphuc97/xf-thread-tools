@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.46.2
+// @version      0.46.3
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -4818,7 +4818,9 @@
           if (seededPage > 0) hub.pagesDone.add(seededPage);
           // reaction-gated sections of the live page (Refresh reseeds -> re-run)
           await hideLiveUnlockStart(!!force);
-          const total = hub.meta.pageCount;
+          // hide-bbcode sites: only page 1 holds the original post — stop after it
+          const total = hideSiteOpOnly(document) ? 1 : hub.meta.pageCount;
+          hub.meta.pageCount = total;
           hub.progress = { done: 0, total: total };
           notify();
           for (let n = 1; n <= total; n++) {
@@ -4862,7 +4864,7 @@
           }
           const complete =
             (!hub.abortRef.aborted && !warned && !cache.stopPersist) ||
-            (hub.meta.pageCount === 1 && seededPage === 1);
+            (total === 1 && (seededPage === 1 || hub.pagesDone.has(1)));
           hub.meta.complete = complete;
           if (complete) { hub.partialNotice = false; hub.partialWhy = ''; } // a finished run clears the stale stop notice
           hub.meta.fetchedAt = Date.now();
@@ -10014,20 +10016,24 @@
         await cache.init();
         thumbScan(); // warm the thumb-cache LRU table once the DB handle exists
         const savedMeta = await cache.getThreadMeta(threadKey);
+        // hide-bbcode sites: panel content is the OP on page 1 only — never
+        // fetch or walk pages 2..N (only page 1 can ever contribute)
+        const opOnlySite = hideSiteOpOnly(document);
+        const pageCount = opOnlySite ? 1 : getPageCount();
         if (savedMeta) {
           // load complete AND partial caches — partial data stays usable (resume)
           const recs = await cache.getAllPosts(threadKey);
           for (const r of recs) hub.records.set(r.postId, r);
           recordsVersion += 1;
-          hub.meta = Object.assign({ threadKey: threadKey, pageCount: getPageCount(), postIds: [], pagesDone: [], fetchedAt: 0, complete: false }, savedMeta);
-          hub.meta.pageCount = Math.max(hub.meta.pageCount, getPageCount());
+          hub.meta = Object.assign({ threadKey: threadKey, pageCount: pageCount, postIds: [], pagesDone: [], fetchedAt: 0, complete: false }, savedMeta);
+          hub.meta.pageCount = pageCount;
           hub.pagesDone = new Set(savedMeta.pagesDone || []);
           // always re-seed the live page: current-page records refresh with the
           // latest extractor (new media forms appear without a full Refresh)
           seedLivePage();
           if (seededPage > 0) hub.pagesDone.add(seededPage);
           hub.progress = { done: hub.meta.complete ? hub.meta.pageCount : hub.pagesDone.size, total: hub.meta.pageCount };
-          if (hub.meta.pageCount === 1 && hub.pagesDone.has(1)) {
+          if (pageCount === 1 && hub.pagesDone.has(1)) {
             hub.meta.complete = true;
             hub.meta.fetchedAt = Date.now();
             hub.meta.postIds = orderedRecords().map((r) => r.postId);
@@ -10035,6 +10041,7 @@
             cache.putThreadMeta(hub.meta).catch(() => {});
           }
         } else {
+          hub.meta.pageCount = pageCount;
           seedLivePage();
           if (hub.meta.pageCount === 1 && seededPage === 1) {
             // whole single-page thread is already in the live DOM: no fetch needed
