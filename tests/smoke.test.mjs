@@ -34,7 +34,7 @@ test('bundle copy lock: no leaked ids, no lowercase settings labels', () => {
 test('bundle is a userscript with current version header', () => {
   const text = readFileSync(bundlePath, 'utf8');
   assert.ok(text.startsWith('// ==UserScript=='), 'meta header first');
-  assert.match(text, /@version\s+0\.43\.2/);
+  assert.match(text, /@version\s+0\.44\.0/);
   // 0.28.2: gofile albums default-on — the shipped default must carry the host
   assert.match(text, /albumHosts:\s*\['gofile\.io'\]/);
   assert.match(text, /@grant\s+GM_xmlhttpRequest/);
@@ -61,13 +61,13 @@ test('runtime guard stays inert under Node (require touches no DOM)', () => {
 
 // Font lock (0.33): the panel font is embedded, so the UI never depends on
 // what the host page or the OS has installed, and never requests a font.
-test('bundle embeds Inter as data URIs and names it XFT Inter', () => {
+test('bundle embeds Figtree + JetBrains Mono as data URIs and names them XFT Figtree / XFT JetBrains Mono', () => {
   const text = readFileSync(bundlePath, 'utf8');
-  assert.equal((text.match(/@font-face\{font-family:"XFT Inter"/g) || []).length, 2);
-  assert.equal((text.match(/src:url\(data:font\/woff2;base64,/g) || []).length, 2);
+  assert.equal((text.match(/@font-face\{font-family:"XFT Figtree"/g) || []).length, 2);
+  assert.equal((text.match(/@font-face\{font-family:"XFT JetBrains Mono"/g) || []).length, 2);
+  assert.equal((text.match(/src:url\(data:font\/woff2;base64,/g) || []).length, 4);
   assert.ok(!/fonts\.g(?:oogleapis|static)\.com/.test(text), 'bundle must not reference a font CDN');
-  assert.ok(text.includes('SIL Open Font License'), 'OFL notice must travel with the font');
-  assert.ok(!text.includes("font-family:'Inter'") && !text.includes(',"Inter"'), 'host-defined Inter must not be picked up');
+  assert.ok(text.includes('SIL Open Font License'), 'OFL notice must travel with the fonts');
 });
 
 // ---- component folder (0.34): src/ui/CLAUDE.md describes the contract ----
@@ -295,7 +295,7 @@ test('L4: every .xft- class selector lives in src/ui/rt-uicss.js; rt-boot.js inj
   assert.match(read('ui/rt-uicss.js'), /function uiCss\(/);
   // the three host-defence rules, word for word (0.29.3, 0.32.1, 0.33.1)
   const css = read('ui/rt-uicss.js');
-  assert.ok(css.includes("'svg.xft-i,svg.xft-i *{fill:none!important;stroke:currentColor!important;stroke-width:2!important;"));
+  assert.ok(css.includes('svg.xft-i,svg.xft-i *{fill:none!important;stroke:currentColor!important;stroke-width:2!important;'));
   assert.ok(css.includes('{font-family:inherit !important}'));
   assert.ok(/\[class\^="xft-"\]\[hidden\]/.test(css));
 });

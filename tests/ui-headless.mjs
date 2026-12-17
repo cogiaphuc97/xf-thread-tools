@@ -448,8 +448,8 @@ async function phaseMain() {
       if (C.root !== 'INPUT' || C.checked !== false || C.title !== 't2' || C.ti !== '0' || C.value !== 'w' || C.cls !== 'xft-ctest-cb2' || JSON.stringify(C.evs) !== '[2]' || C.title2 !== 'only-label') bad.push('uiCheckbox ' + JSON.stringify(C));
       if (F.tag !== 'LABEL' || F.cls !== 'xft-set-row' || !F.spanSame || F.text !== 'L2' || !F.ctrlSame || F.order !== 'SPAN|INPUT|BUTTON|SPAN' || !F.hintSame || F.hint !== 'h2') bad.push('uiField ' + JSON.stringify(F));
       if (CO.tag !== 'DETAILS' || CO.cls !== 'xft-set-adv' || !CO.sumSame || !CO.bodySame || CO.label !== 'B' || !CO.open || CO.n !== 2) bad.push('uiCollapsible ' + JSON.stringify(CO));
-      if (!T.same || T.n !== 4 || T.labels !== 'A 30|B 4|C|T' || T.active !== 'false|true|false|false' || T.cls !== 'xft-tabs' || T.hidden || T.disp === 'none' || !/xft-btn xft-tab|xft-v-tab|xft-size-lg/.test(T.tabCls) || T.size !== '32px' || !T.trailLast || JSON.stringify(T.evs) !== '["a!","b!"]' || !T.ui) bad.push('uiTabs ' + JSON.stringify(T));
-      if (M.text !== 'P: B2' || !/xft-btn xft-menu-btn/.test(M.cls) || !/xft-menu|xft-ctest-menu/.test(M.wrap) || /xft-grow/.test(M.wrap) || M.title !== 'T2' || M.hidden || M.disp === 'none' || !M.pop || M.items !== 'A2|B2|C2' || M.marked !== 'B2' || !M.popGone || M.text2 !== 'P: C2' || JSON.stringify(M.evs) !== '["SEL:c"]' || M.h !== '22px' || M.mw !== '' || !M.btnSame) bad.push('uiMenu select ' + JSON.stringify(M));
+      if (!T.same || T.n !== 4 || T.labels !== 'A 30|B 4|C|T' || T.active !== 'false|true|false|false' || T.cls !== 'xft-tabs' || T.hidden || T.disp === 'none' || !/xft-btn xft-tab|xft-v-tab|xft-size-lg/.test(T.tabCls) || T.size !== '40px' || !T.trailLast || JSON.stringify(T.evs) !== '["a!","b!"]' || !T.ui) bad.push('uiTabs ' + JSON.stringify(T));
+      if (M.text !== 'P: B2' || !/xft-btn xft-menu-btn/.test(M.cls) || !/xft-menu|xft-ctest-menu/.test(M.wrap) || /xft-grow/.test(M.wrap) || M.title !== 'T2' || M.hidden || M.disp === 'none' || !M.pop || M.items !== 'A2|B2|C2' || M.marked !== 'B2' || !M.popGone || M.text2 !== 'P: C2' || JSON.stringify(M.evs) !== '["SEL:c"]' || M.h !== '24px' || M.mw !== '' || !M.btnSame) bad.push('uiMenu select ' + JSON.stringify(M));
       if (FI.headLabels !== 'All|None' || FI.n !== 3 || FI.rowLabels !== 'u|v|(no name)' || !FI.activeLook || FI.rowTitle !== 'u' || // the old rule: the active look while NOT every value is checked (None included)
       FI.afterAll.active || !FI.afterAll.checked || !FI.afterNone.active || FI.afterNone.checked || JSON.stringify(FI.evs) !== '["v+","null",""]' || !FI.stillOpen) bad.push('uiMenu filter ' + JSON.stringify(FI));
       if (r.filterEmpty !== 'No values yet.') bad.push('uiMenu filter emptyText ' + JSON.stringify(r.filterEmpty));
@@ -754,7 +754,7 @@ async function phaseMain() {
       })()`);
       const same = (k) => r.styles.every((s) => s[k] === r.styles[0][k]);
       await ev(cdp, `window.__ui.tab('Media').click(); true`); await sleep(400);
-      return r.n === 8 && r.allBtn && r.selects === 0 && same('h') && same('f') && same('r') && r.styles[0].h === '22px' && r.styles[0].r === '6px' && r.styles[0].f.includes('XFT Inter') ? true : r;
+      return r.n === 8 && r.allBtn && r.selects === 0 && same('h') && same('f') && same('r') && r.styles[0].h === '24px' && r.styles[0].r === '8px' && r.styles[0].f.includes('XFT Figtree') ? true : r;
     });
     await ac('AC-9', 'exactly one document click listener serves all menus (counted through a wrapped addEventListener)', async () => {
       const before = await ev(cdp, `window.__docClickListeners`);
@@ -802,8 +802,8 @@ async function phaseMain() {
       const r = (el) => { if (!el) return null; const b = el.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, left: b.left, right: b.right, h: b.height, w: b.width }; };
       const v = document.getElementById('xft-viewer');
       const act = v.querySelector('.xft-vthumb-active');
-      const cs = act ? getComputedStyle(act) : null;
-      return { vh: innerHeight, vw: innerWidth, viewer: r(v), bar: r(v.querySelector('.xft-viewer-bar')), stage: r(v.querySelector('.xft-vstage')), strip: r(v.querySelector('.xft-viewer-strip')), act: r(act), aria: act ? act.getAttribute('aria-current') : null, ow: cs ? cs.outlineWidth : '', os: cs ? cs.outlineStyle : '', barTitle: v.querySelector('.xft-viewer-bar').title };
+      const cs = act ? getComputedStyle(act, '::after') : null;
+      return { vh: innerHeight, vw: innerWidth, viewer: r(v), bar: r(v.querySelector('.xft-viewer-bar')), stage: r(v.querySelector('.xft-vstage')), strip: r(v.querySelector('.xft-viewer-strip')), act: r(act), aria: act ? act.getAttribute('aria-current') : null, ow: cs ? cs.borderTopWidth : '', os: cs ? cs.borderTopStyle : '', barTitle: v.querySelector('.xft-viewer-bar').title };
     })()`);
     await ac('AC-S1-8', 'bar / stage / filmstrip never intersect; stage height fixed while paging', async () => {
       await scrollBody(cdp, 0, 500);
@@ -821,7 +821,7 @@ async function phaseMain() {
       await closeViewer();
       return r.full && r.beside === 'xft-viewer' ? true : r;
     });
-    await ac('AC-S1-10', 'active thumb has aria-current and a 2px outline', async () => {
+    await ac('AC-S1-10', 'active thumb has aria-current and a 2px solid ring', async () => {
       await ev(cdp, `window.__ui.click(window.__ui.mediaCells()[0]); true`); await sleep(500);
       const r = await vRects();
       await closeViewer();
@@ -976,7 +976,7 @@ async function phaseMain() {
       await sleep(200);
       const r = await ev(cdp, `(() => { const f = (sel) => getComputedStyle(document.querySelector(sel)).fontFamily; return { btn: f('#xft-panel .xft-head .xft-btn'), subtab: f('#xft-panel .xft-subtab'), ordsel: f('#xft-panel .xft-ordsel .xft-menu-btn'), gsel: f('#xft-panel .xft-gsel .xft-menu-btn'), sel: f('#xft-panel .xft-selwrap .xft-menu-btn'), search: f('#xft-panel .xft-linksbar input[type=search]') }; })()`);
       await ev(cdp, `document.getElementById('hostfont').remove(); true`);
-      for (const k of Object.keys(r)) if (!r[k].includes('XFT Inter')) return { k, got: r[k] };
+      for (const k of Object.keys(r)) if (!r[k].includes('XFT Figtree')) return { k, got: r[k] };
       return true;
     });
     const gear = async (open) => { await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-head button')].find((b) => b.textContent.trim() === 'Settings').click(); true`); await sleep(350); };
@@ -1075,7 +1075,7 @@ async function phaseMain() {
       if (!v0 || v0.ui !== 'function' || v0.win !== true) bad.push('viewer open ' + JSON.stringify(v0));
       if (!v1 || !v1.close || /xft-vwin/.test(v1.cls)) bad.push('viewer closing ' + JSON.stringify(v1));
       if (v2 !== true || v3 !== false || v4 !== false) bad.push('viewer removal timing: at 90ms ' + v2 + ', at 490ms ' + v3 + ', after the Close button ' + v4);
-            if (!/#xft-viewer\.xft-vclose\s*\{[^}]*(?:\.|0\.)16s[^}]*xft-out/.test(css) || !/#xft-viewer\.xft-vwin\s*\{[^}]*(?:\.|0\.)2s[^}]*xft-pop/.test(css) || !/#xft-panel\.xft-open\s*\{\s*transform:\s*translateX\(0(?:px)?\)/.test(css)) bad.push('animation rules: ' + css);
+            if (!/#xft-viewer\.xft-vclose\s*\{[^}]*(?:xft-out[^}]*(?:(?:\.|0\.)16s|var\(--xft-dur-fast\))|(?:(?:\.|0\.)16s|var\(--xft-dur-fast\))[^}]*xft-out)/.test(css) || !/#xft-viewer\.xft-vwin\s*\{[^}]*(?:xft-pop[^}]*(?:(?:\.|0\.)2s|var\(--xft-dur-base\))|(?:(?:\.|0\.)2s|var\(--xft-dur-base\))[^}]*xft-pop)/.test(css) || !/#xft-panel\.xft-open\s*\{\s*transform:\s*translateX\(0(?:px)?\)/.test(css)) bad.push('animation rules: ' + css);
       return bad.length ? bad : true;
     });
 
@@ -1269,9 +1269,8 @@ async function phaseMain() {
       const c = [...document.querySelectorAll('#xft-panel .xft-cell[data-xft-url]')].find((x) => ${sel}.test(x.dataset.xftUrl));
       const note = c.querySelector('.xft-frame-note'); if (!note) return { note: null, n: c.childNodes.length };
       const span = note.firstChild, cs = getComputedStyle(note), ss = getComputedStyle(span);
-      const ref = document.createElement('span'); ref.style.color = 'hsl(var(--xft-muted-fg))'; c.parentNode.appendChild(ref); const want = getComputedStyle(ref).color; ref.remove();
-      const cr = c.getBoundingClientRect(), tr = span.getBoundingClientRect();
-      return { text: note.textContent, tn: span.firstChild.nodeType, ownText: [...note.childNodes].filter((k) => k.nodeType === 3).length, n: c.childNodes.length, after: getComputedStyle(c, '::after').content, bg: cs.backgroundColor, color: ss.color, want, size: ss.fontSize, weight: ss.fontWeight, dx: Math.round((tr.left + tr.width / 2) - (cr.left + cr.width / 2)), dy: Math.round((tr.top + tr.height / 2) - (cr.top + cr.height / 2)), last: c.lastChild === note, disp: cs.display, cls: c.className, state: c.ui().state };
+      const cr = c.getBoundingClientRect(), nr = note.getBoundingClientRect();
+      return { text: note.textContent, tn: span.firstChild.nodeType, ownText: [...note.childNodes].filter((k) => k.nodeType === 3).length, n: c.childNodes.length, bg: cs.backgroundColor, color: ss.color, size: ss.fontSize, weight: ss.fontWeight, dx: Math.round((nr.left + nr.width / 2) - (cr.left + cr.width / 2)), dy: Math.round((nr.top + nr.height / 2) - (cr.top + cr.height / 2)), last: c.lastChild === note, disp: cs.display, cls: c.className, state: c.ui().state };
     })()`);
     await ac('AC-21a', 'healthy tiles keep the base child count (0.36.0: image 3, video 4) — no wrapper, frame on the cell', async () => {
       const img = await cellShape(cdp, '/\\.png$/');
@@ -1290,9 +1289,10 @@ async function phaseMain() {
       const back = await cellShape(cdp, sel);
       const bad = [];
       if (!s.text) return { s, b, back };
-      for (const [o, text, dx] of [[s, 'retrying', 24], [b, 'broken link', 28]]) {
-        if (o.text !== text || o.tn !== 3 || o.ownText !== 0 || o.n !== 4 || o.after !== 'none' || o.bg !== 'rgba(0, 0, 0, 0)' || o.color !== o.want || o.size !== '11px' || o.weight !== '500' || o.disp !== 'flex' || !o.last || Math.abs(o.dx - dx) > 1 || Math.abs(o.dy) > 1) bad.push(JSON.stringify(o));
+      for (const [o, text] of [[s, 'retrying'], [b, 'broken link']]) {
+        if (o.text !== text || o.tn !== 3 || o.ownText !== 0 || o.n !== 4 || o.bg === 'rgba(0, 0, 0, 0)' || o.size !== '11px' || o.weight !== '600' || o.disp !== 'flex' || !o.last || Math.abs(o.dx) > 1 || Math.abs(o.dy) > 1) bad.push(JSON.stringify(o));
       }
+      if (s.bg === b.bg) bad.push('stalled and broken overlays must differ in tone');
       if (!/xft-stalled/.test(s.cls) || !/xft-broken/.test(b.cls) || /xft-stalled/.test(b.cls) || s.state !== 'stalled' || b.state !== 'broken') bad.push('state classes ' + s.cls + ' / ' + b.cls);
       if (!back || back.n !== 3 || back.state !== null || back.cls !== 'xft-cell xft-frame') bad.push('recovery ' + JSON.stringify(back));
       return bad.length ? bad : true;
@@ -1303,7 +1303,7 @@ async function phaseMain() {
       const b = await overlayLook(cdp, sel);
       await ev(cdp, `(() => { const c = [...document.querySelectorAll('#xft-panel .xft-cell[data-xft-url]')].find((x) => ${sel}.test(x.dataset.xftUrl)); c.ui({ state: 'ok' }); return true; })()`); await sleep(100);
       const back = await cellShape(cdp, sel);
-      return b.text === 'broken link' && b.n === 5 && b.last && b.color === b.want && back.n === 4 && back.cls === 'xft-cell xft-frame' ? true : { b, back };
+      return b.text === 'broken link' && b.n === 5 && b.last && b.bg !== 'rgba(0, 0, 0, 0)' && back.n === 4 && back.cls === 'xft-cell xft-frame' ? true : { b, back };
     });
     await ac('AC-22b', 'link rows are uiLinkRow: the anchor, its tooltip and the favicon slot come from the row; only a post\'s first row carries the label cell', async () => {
       await ev(cdp, `window.__ui.tab('Links').click(); true`); await sleep(900);
@@ -1394,10 +1394,9 @@ async function phaseMain() {
     });
     // 0.34 (AC-4): the jump buttons are floating uiButtons, children of the
     // panel next to the body (the body wipes its children on every render),
-    // anchored where the old .xft-jumps wrapper sat: 10px in from the panel's
-    // right edge; 14px up from its bottom for 'Go to bottom' and 14 + 32 + 6
-    // (the wrapper's gap) for 'Go to top'
-    await ac('AC-4', 'jump buttons: floating uiButtons in the panel (no wrapper), at their 0.33.1 corners', async () => {
+    // anchored 14px in from the panel's right edge; 14px up from its bottom
+    // for 'Go to bottom' and 14 + 38 (floatOffset) for 'Go to top'
+    await ac('AC-4', 'jump buttons: floating uiButtons in the panel (no wrapper), at their Soft Studio corners', async () => {
       await scrollBody(cdp, 1000, 500);
       const r = await ev(cdp, `(() => {
         const panel = document.getElementById('xft-panel').getBoundingClientRect();
@@ -1420,7 +1419,7 @@ async function phaseMain() {
       await scrollBody(cdp, 0, 500);
       const t = r.top, bo = r.bottom;
       return r.wrapper === false && r.n === 2 && r.parent.every(Boolean) && r.floats.every((f) => f === 'bottom-end') && r.pos === 'absolute' && r.ui && r.visibleText.every((n) => n === 0)
-        && t.disp !== 'none' && bo.disp !== 'none' && t.right === 10 && bo.right === 10 && bo.bottom === 14 && Math.abs(t.bottom - 52) <= 1 && t.w === 32 && t.h === 32 && bo.w === 32 && bo.h === 32 ? true : r;
+        && t.disp !== 'none' && bo.disp !== 'none' && t.right === 14 && bo.right === 14 && bo.bottom === 14 && Math.abs(t.bottom - 52) <= 1 && t.w === 32 && t.h === 32 && bo.w === 32 && bo.h === 32 ? true : r;
     });
     await ac('AC-4b', 'float: top-start lands in a container\'s top-left corner; floatOffset moves a bottom-end button toward the centre', async () => {
       const r = await ev(cdp, `(() => {
@@ -1434,10 +1433,9 @@ async function phaseMain() {
         c.remove(); return res;
       })()`);
       // floatOffset moves the button away from its anchored edge (the stacking
-      // axis): 14 + 40. The side inset stays 10px — see the report on the spec's
-      // "both axes" wording, which cannot hold together with AC-4's 1px budget
-      const ok = r.topStart.left === 10 && r.topStart.top === 14 && r.bottomEnd.right === 10 && r.bottomEnd.bottom === 14 && r.restored.right === 10 && r.restored.bottom === 14
-        && r.withOffset.right === 10 && r.withOffset.bottom === 54;
+      // axis): 14 + 40. The side inset stays 14px
+      const ok = r.topStart.left === 14 && r.topStart.top === 14 && r.bottomEnd.right === 14 && r.bottomEnd.bottom === 14 && r.restored.right === 14 && r.restored.bottom === 14
+        && r.withOffset.right === 14 && r.withOffset.bottom === 54;
       return ok ? true : r;
     });
     await ac('AC-S3-5', 'viewer Download saves exactly one file through the shared engine', async () => {
