@@ -1,0 +1,316 @@
+// Headless HIDE-UNLOCK probe against a local XF article-view fixture (0.45.0).
+//
+//   node tests/hideunlock-headless.mjs
+//
+// Drives reaction-gated hidden sections end to end: an article-view thread
+// (data-template="thread_view_type_article", article.message--article starter
+// post + standard replies, author .message-articleUserName) whose locked
+// .bbCodeBlock--hide.hideBlock--hidden blocks list required reaction ids.
+// The script must boot on the article template, read the unlocked check-hide
+// fragment per reaction state, merge media from every state into the post
+// record, and restore each post's original reaction (including toggling off a
+// reaction that did not exist before). Requires Chrome (headless) + the BUILT
+// bundle. Not part of npm test.
+import { spawn } from 'node:child_process';
+import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import http from 'node:http';
+import { tinyPng } from './fixture-server.mjs';
+
+const CHROME = '/opt/google/chrome/chrome';
+const TMP = '/tmp/xf-hideunlock-' + process.pid;
+const PORT = 9441;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const TOKEN = 'fixture-csrf-token-0123456789';
+const PNG = tinyPng();
+
+const results = [];
+function check(name, ok, detail) {
+  results.push({ name, ok, detail });
+  console.log((ok ? 'PASS' : 'FAIL') + '  ' + name + (detail ? '  [' + detail + ']' : ''));
+}
+
+const STUB = `
+window.GM_getValue = function (k, d) {
+  const v = localStorage.getItem('xft_' + k);
+  return v === null ? d : JSON.parse(v);
+};
+window.GM_setValue = function (k, v) { localStorage.setItem('xft_' + k, JSON.stringify(v)); };
+window.GM_deleteValue = function (k) { localStorage.removeItem('xft_' + k); };
+window.GM_xmlhttpRequest = function (o) {
+  const ctl = new AbortController();
+  const t = o.timeout ? setTimeout(() => { try { ctl.abort(); } catch (e) {} if (o.ontimeout) o.ontimeout(); }, o.timeout) : 0;
+  const hs = Object.assign({}, o.headers || {});
+  const ref = hs.Referer; delete hs.Referer;
+  fetch(o.url, { method: o.method || 'GET', signal: ctl.signal, headers: hs, referrer: ref, credentials: 'omit' })
+    .then(async (r) => {
+      clearTimeout(t);
+      const res = { status: r.status, responseHeaders: [...r.headers.entries()].map(([k2, v2]) => k2 + ': ' + v2).join('\\r\\n') };
+      if (o.responseType === 'blob') res.response = await r.blob();
+      else res.responseText = await r.text();
+      if (o.onload) o.onload(res);
+    })
+    .catch(() => { clearTimeout(t); if (o.onerror) o.onerror(); });
+  return { abort: () => { try { ctl.abort(); } catch (e) {} } };
+};
+`;
+
+const POSTS = {
+  101: { page: 1, kind: 'article', count: 7, initial: '6',
+    blocks: [{ reqs: ['6'], media: ['hot-101.png'] }, { reqs: ['2'], media: ['love-101.png'] }] },
+  102: { page: 1, kind: 'post', count: 2, initial: null,
+    blocks: [{ reqs: ['1'], media: ['like-102.png'] }] },
+  103: { page: 2, kind: 'post', count: 5, initial: null,
+    blocks: [{ reqs: ['1'], media: ['like-103.png'] }, { reqs: ['2'], media: ['love-103.png'] }] },
+  104: { page: 2, kind: 'post', count: 1, initial: null, blocks: [], plain: ['normal-104.png'] }
+};
+const state = new Map(Object.entries(POSTS).map(([id, s]) => [id, s.initial]));
+const log = []; // { m:'POST'|'GET', kind, id, rid?, tokOk?, xrwOk? }
+
+function imgTag(name, cls) {
+  return `<a href="/img/${name}" class="js-lbImage"><img src="/img/${name}" class="${cls || 'bbImage'}" data-url="/img/${name}" alt=""></a>`;
+}
+
+function postHtml(id) {
+  const spec = POSTS[id];
+  const st = state.get(id);
+  const parts = [];
+  for (const b of spec.blocks) {
+    if (st && b.reqs.indexOf(st) >= 0) {
+      parts.push(`<div class="bbCodeBlock bbCodeBlock--hide hideBlock--hide-hidereact hideBlock--visible bbCodeBlock--visible"><div class="bbCodeBlock-content"><div class="bbCodeBlock-expandContent">${b.media.map((m) => imgTag(m)).join('')}</div></div></div>`);
+    } else {
+      const spans = b.reqs.map((r) => `<span class="reaction reaction--small has-reaction reaction--${r}" data-reaction-id="${r}"><img class="reaction-image reaction-image--emoji js-reaction" src="/img/emoji-${r}.png" alt="e${r}"></span>`).join('');
+      parts.push(`<div class="bbCodeBlock bbCodeBlock--hide hideBlock--hide-hidereact hideBlock--hidden bbCodeBlock--hidden"><div class="bbCodeBlock-content"><div class="bbCodeBlock-expandContent">React to unlock ${spans}</div></div></div>`);
+    }
+  }
+  for (const m of spec.plain || []) parts.push(imgTag(m));
+  // reaction count differs in one unlocked state to prove scalar fields stay
+  // those of the original state (mergePostRecord keeps base reactionCount)
+  const count = id === '101' && st !== spec.initial ? 1 : spec.count;
+  const reactionText = count === 1 ? 'u1' : count === 2 ? 'u1, u2' : 'u1, u2 and ' + (count - 2) + ' others';
+  const author = spec.kind === 'article'
+    ? `<h3 class="message-articleUserName"><a class="username" href="/members/u${id}/">u${id}</a></h3>`
+    : `<h4 class="message-name"><a class="username" href="/members/u${id}/">u${id}</a></h4>`;
+  const ctlCls = st ? `has-reaction reaction--${st}` : 'reaction--imageHidden reaction--1';
+  return `<article class="message ${spec.kind === 'article' ? 'message--article' : 'message--post'} js-post js-inlineModContainer" id="js-post-${id}" data-content="post-${id}" data-author="u${id}">
+    <div class="message-inner"><div class="message-cell"><div class="message-main js-quickEditTarget">
+      <header>${author}</header>
+      <div class="message-body"><div class="bbWrapper">${parts.join('')}</div></div>
+      <footer>
+        <div class="reactionsBar js-reactionsList is-active"><a class="reactionsBar-link">${reactionText}</a></div>
+        <div class="actionBar"><a class="reaction reaction--small actionBar-action actionBar-action--reaction ${ctlCls}" data-xf-init="reaction" data-reaction-id="${st || '1'}" href="/posts/${id}/react?reaction_id=${st || '1'}"><span class="reaction-text js-reactionText">${st ? 'Reacted' : 'React'}</span></a></div>
+      </footer>
+    </div></div></div>
+  </article>`;
+}
+
+function pageHtml(n) {
+  const ids = Object.keys(POSTS).filter((id) => POSTS[id].page === n);
+  const nav = `<nav class="pageNav"><div class="pageNav-inner"><span class="pageNav-page pageNav-page--current">1</span><a href="/threads/8801/page-2" class="pageNav-page">2</a></div></nav>`;
+  return `<!doctype html><html id="XF" data-template="thread_view_type_article" data-csrf="${TOKEN}" lang="en">
+<head><meta charset="utf-8"><title>hide fixture</title></head>
+<body><div class="p-body"><div class="p-body-inner">
+<div class="p-title"><h1 class="p-title-value">hide fixture</h1></div>
+${n === 1 ? nav : ''}
+<div class="block">${ids.map(postHtml).join('\n')}</div>
+</div></div></body></html>`;
+}
+
+function startServer() {
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    const pm = u.pathname.match(/^\/threads\/8801\/(?:page-(\d+))?\/?$/);
+    if (req.method === 'GET' && pm) {
+      res.setHeader('content-type', 'text/html; charset=utf-8');
+      res.end(pageHtml(Math.max(1, parseInt(pm[1] || '1', 10))));
+      return;
+    }
+    const rm = u.pathname.match(/^\/posts\/(\d+)\/react$/);
+    if (req.method === 'POST' && rm) {
+      const id = rm[1];
+      let raw = '';
+      req.on('data', (d) => { raw += d; });
+      req.on('end', () => {
+        const body = new URLSearchParams(raw);
+        const rid = u.searchParams.get('reaction_id') || '';
+        const tokOk = body.get('_xfToken') === TOKEN;
+        const xrwOk = (req.headers['x-requested-with'] || '') === 'XMLHttpRequest';
+        log.push({ m: 'POST', kind: 'react', id, rid, tokOk, xrwOk });
+        if (tokOk && xrwOk && POSTS[id]) state.set(id, state.get(id) === rid ? null : rid);
+        res.setHeader('content-type', 'text/html; charset=utf-8');
+        res.end('ok');
+      });
+      return;
+    }
+    if (req.method === 'GET' && u.pathname === '/index.php') {
+      const cm = u.search.match(/^\?posts\/([^/]+)\/check-hide$/);
+      if (cm) {
+        const id = cm[1];
+        log.push({ m: 'GET', kind: 'check', id });
+        res.setHeader('content-type', 'text/html; charset=utf-8');
+        res.end(`<!doctype html><html><body><div class="p-pageWrapper">${POSTS[id] ? postHtml(id) : ''}</div></body></html>`);
+        return;
+      }
+    }
+    if (req.method === 'GET' && u.pathname.startsWith('/img/') && u.pathname.endsWith('.png')) {
+      res.setHeader('content-type', 'image/png');
+      res.end(PNG);
+      return;
+    }
+    res.statusCode = 404;
+    res.end('nope');
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port })));
+}
+
+function connect(wsUrl) {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(wsUrl);
+    let id = 0;
+    const pending = new Map();
+    ws.addEventListener('open', () => {
+      resolve({
+        send(method, params = {}) {
+          return new Promise((res, rej) => {
+            const mid = ++id;
+            pending.set(mid, (m) => (m.error ? rej(new Error(method + ': ' + m.error.message)) : res(m.result)));
+            ws.send(JSON.stringify({ id: mid, method, params }));
+          });
+        }
+      });
+    });
+    ws.addEventListener('error', () => reject(new Error('ws error')));
+    ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); }
+    });
+  });
+}
+
+async function ev(cdp, expression) {
+  const r = await cdp.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+  if (r.exceptionDetails) throw new Error('page eval failed: ' + JSON.stringify(r.exceptionDetails.exception?.description || r.exceptionDetails.text).slice(0, 500));
+  return r.result.value;
+}
+
+async function pageWs() {
+  for (let i = 0; i < 60; i++) {
+    try {
+      const list = await (await fetch('http://127.0.0.1:' + PORT + '/json/list')).json();
+      const page = list.find((t) => t.type === 'page' && t.url === 'about:blank') || list.find((t) => t.type === 'page');
+      if (page) return page.webSocketDebuggerUrl;
+    } catch (e) { /* endpoint not up yet */ }
+    await sleep(250);
+  }
+  throw new Error('chrome devtools endpoint never came up');
+}
+
+const READ_RECS = `(async () => {
+  const db = await new Promise((res, rej) => { const r = indexedDB.open('xf-thread-tools'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  const recs = await new Promise((res, rej) => { const rq = db.transaction('posts', 'readonly').objectStore('posts').getAll(); rq.onsuccess = () => res(rq.result); rq.onerror = () => rej(rq.error); });
+  return recs.map((r) => ({
+    postId: r.postId, author: r.author, reactionCount: r.reactionCount,
+    images: (r.images || []).map((u) => u.replace(/^http:\\/\\/127\\.0\\.0\\.1:\\d+\\/img\\//, '')),
+    videos: r.videos || [], embeds: r.embeds || []
+  }));
+})()`;
+
+const EXPECT = {
+  101: ['hot-101.png', 'love-101.png'],
+  102: ['like-102.png'],
+  103: ['like-103.png', 'love-103.png'],
+  104: ['normal-104.png']
+};
+
+async function main() {
+  rmSync(TMP, { recursive: true, force: true });
+  mkdirSync(TMP + '/profile', { recursive: true });
+  const { server, port } = await startServer();
+
+  const chrome = spawn(CHROME, [
+    '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+    '--disable-features=Translate', '--window-size=1400,900',
+    `--user-data-dir=${TMP}/profile`, '--remote-debugging-port=' + PORT,
+    'about:blank'
+  ], { stdio: 'ignore' });
+  process.on('exit', () => { try { chrome.kill('SIGKILL'); } catch (e) {} });
+  try {
+    const cdp = await connect(await pageWs());
+    await cdp.send('Page.enable');
+    await cdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/threads/8801/` });
+    await sleep(1200);
+
+    await ev(cdp, `localStorage.setItem('xft_xfThreadTools:settings', JSON.stringify({ autoFetch: 1, delayMs: 0, rowCap: 500, chunkSize: 50 })); true`);
+    const inject = STUB + '\n' + readFileSync(new URL('../xf-thread-tools.user.js', import.meta.url), 'utf8');
+    writeFileSync(TMP + '/inject.js', inject);
+    const inj = await cdp.send('Runtime.evaluate', { expression: inject });
+    if (inj.exceptionDetails) console.log('INJECT EXCEPTION:', JSON.stringify((inj.exceptionDetails.exception || {}).description || '').slice(0, 600));
+
+    // boot on thread_view_type_article (guard accepts the sufficed template)
+    let edge = false;
+    for (let i = 0; i < 40; i++) {
+      edge = await ev(cdp, `!!document.getElementById('xft-edge-btn')`);
+      if (edge) break;
+      await sleep(200);
+    }
+    check('script boots on thread_view_type_article (edge button injected)', edge === true, 'edge=' + edge);
+
+    // wait for: article starter post seeded on live page, page 2 fetched,
+    // every locked post unlocked + extracted + restored
+    let recs = null;
+    for (let i = 0; i < 80; i++) {
+      try { recs = await ev(cdp, READ_RECS); } catch (e) { recs = null; }
+      const byId = new Map((recs || []).map((r) => [String(r.postId), r]));
+      const okAll = Object.keys(EXPECT).every((id) => {
+        const r = byId.get(id);
+        if (!r) return false;
+        const got = r.images.map((x) => x.replace(/^.*\//, ''));
+        return got.length === EXPECT[id].length && EXPECT[id].every((x, j) => got[j] === x);
+      });
+      const restored = Object.keys(POSTS).every((id) => state.get(id) === POSTS[id].initial);
+      if (okAll && restored) break;
+      await sleep(250);
+    }
+    const byId = new Map((recs || []).map((r) => [String(r.postId), r]));
+    check('article starter post (message--article + .message-articleUserName) extracted with author', (byId.get('101') || {}).author === 'u101', JSON.stringify((byId.get('101') || {}).author));
+    for (const id of Object.keys(EXPECT)) {
+      const r = byId.get(id) || {};
+      const got = (r.images || []).map((x) => x.replace(/^.*\//, ''));
+      check('post ' + id + ' images = original visible + every emoji-unlocked state (' + EXPECT[id].join(', ') + ')', got.length === EXPECT[id].length && EXPECT[id].every((x, j) => got[j] === x), JSON.stringify(got));
+    }
+    check('reaction prompt emoji images are not extracted as media', (recs || []).every((r) => !(r.images || []).some((u) => /emoji-/.test(u))), JSON.stringify(recs));
+    check('merged post keeps the original reaction count (scalar not overwritten by unlocked state)', (byId.get('101') || {}).reactionCount === 7, 'rc=' + (byId.get('101') || {}).reactionCount);
+
+    // network shape: POST react (csrf + XRW), check-hide GET, restore last
+    const reactLog = log.filter((l) => l.kind === 'react');
+    const metaOk = reactLog.length > 0 && reactLog.every((l) => l.tokOk && l.xrwOk);
+    check('every reaction POST carried _xfToken + X-Requested-With', metaOk, JSON.stringify(reactLog));
+    const ridsOf = (id) => reactLog.filter((l) => l.id === id).map((l) => l.rid);
+    check('post 101 switches Love then restores Hot (Hot visible captured from page)', JSON.stringify(ridsOf('101')) === JSON.stringify(['2', '6']), JSON.stringify(ridsOf('101')));
+    check('post 102 toggles Like on then off again (no original reaction)', JSON.stringify(ridsOf('102')) === JSON.stringify(['1', '1']), JSON.stringify(ridsOf('102')));
+    check('post 103 cycles Like then Love, then toggles Love off', JSON.stringify(ridsOf('103')) === JSON.stringify(['1', '2', '2']), JSON.stringify(ridsOf('103')));
+    check('post 104 (no locked sections) gets no reaction requests', ridsOf('104').length === 0, JSON.stringify(ridsOf('104')));
+    const checkLog = log.filter((l) => l.kind === 'check').map((l) => l.id);
+    check('check-hide fetched once per unlocked reaction state', JSON.stringify(checkLog.slice().sort()) === JSON.stringify(['101', '102', '103', '103']), JSON.stringify(checkLog));
+    check('server reaction state restored to initial for every post', Object.keys(POSTS).every((id) => state.get(id) === POSTS[id].initial), JSON.stringify(Object.fromEntries(state)));
+
+    // panel opens and shows the merged media (6 images total)
+    await ev(cdp, `(() => { const b = document.getElementById('xft-edge-btn'); if (b) b.click(); return true; })()`);
+    let cells = [];
+    for (let i = 0; i < 40; i++) {
+      cells = await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-cell')].map((c) => c.dataset.xftUrl || (c.querySelector('img') ? c.querySelector('img').getAttribute('data-xft-url') || '' : '')).filter(Boolean)`);
+      if (cells.length >= 6) break;
+      await sleep(250);
+    }
+    check('panel renders all 6 merged media cells', cells.length === 6, 'cells=' + cells.length);
+
+    const fails = results.filter((r) => !r.ok).length;
+    console.log(fails ? '\n' + fails + ' FAIL' : '\nALL PASS');
+    process.exitCode = fails ? 1 : 0;
+  } finally {
+    try { chrome.kill('SIGKILL'); } catch (e) {}
+    rmSync(TMP, { recursive: true, force: true });
+    server.close();
+  }
+}
+
+main().catch((e) => { console.error('PROBE ERROR:', e); process.exit(1); });

@@ -385,6 +385,7 @@
       updateProgressText();
       attachRepliesButtons();
       applySukebeiSetting();
+      hideLiveUnlockStart(); // reaction-gated hidden sections on the current page
       // background full-thread fetch: starts on page load, resumes partials,
       // never waits for the user to open the panel (setting: autoFetch)
       if (settings.autoFetch && !hub.meta.complete && !currentRun) {

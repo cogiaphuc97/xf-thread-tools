@@ -28,6 +28,8 @@
         }
         seedLivePage(); // current page comes free from the live DOM
         if (seededPage > 0) hub.pagesDone.add(seededPage);
+        // reaction-gated sections of the live page (Refresh reseeds -> re-run)
+        await hideLiveUnlockStart(!!force);
         const total = hub.meta.pageCount;
         hub.progress = { done: 0, total: total };
         notify();
@@ -60,6 +62,8 @@
           if (html === null) { warnOnce('fetch stopped: ' + (partialWhy || 'aborted') + ' on page ' + n); break; }
           const doc = new DOMParser().parseFromString(html, 'text/html');
           const recs = extractPostsFromDoc(doc, n);
+          await hideUnlockIntoDoc(doc, recs, n, () => hub.abortRef.aborted);
+          if (hub.abortRef.aborted) break;
           for (const r of recs) hub.records.set(r.postId, r);
           recordsVersion += 1;
           cachePutPosts(recs);

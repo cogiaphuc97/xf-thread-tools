@@ -194,6 +194,15 @@
         "downscaleTarget",
         "prunePlan"
       ]
+    },
+    {
+      "name": "hide",
+      "file": "src/hide.mjs",
+      "desc": "Pure reaction-gated hidden-section helpers: pick the next required reaction id, merge media/links from unlocked states into a post record.",
+      "symbols": [
+        "hiddenReactionPick",
+        "mergePostRecord"
+      ]
     }
   ],
   "runtimeFragments": [
@@ -238,6 +247,12 @@
       "file": "src/rt-extract.js",
       "anchor": "orderedRecords",
       "desc": "Record ordering/positions, URL absolutize, lazy body HTML, extractPost (media/links/imgPages/albums, quote+signature skip), doc extraction, live-page seed, size measurement."
+    },
+    {
+      "name": "rt-hide",
+      "file": "src/rt-hide.js",
+      "anchor": "hideLockedBlocks",
+      "desc": "Reaction-gated hidden sections (hide-bbcode): detect locked blocks, switch required reactions, read check-hide HTML, merge unlocked media into the post record, restore the original reaction (live page + fetched pages)."
     },
     {
       "name": "rt-cache",

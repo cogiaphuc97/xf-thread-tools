@@ -23,9 +23,12 @@ export const DEFAULT_SETTINGS = {
   aiCtxTokens: 0               // context window for chat: 0 = auto (min(model,16k))
 };
 export const BASE_SEL = {
-  post: 'article.message--post[data-content^="post-"]',
+  // message--post covers stock threads; message--article is the article-view
+  // starter post (same data-content="post-<id>", no message--post class) — both
+  // stay listed by the shape that matters (article.message with a post id)
+  post: 'article.message[data-content^="post-"]',
   postBody: '.bbWrapper',
-  author: '.message-name',
+  author: '.message-name, .message-articleUserName .username',
   date: 'time[datetime]',
   reactionsBar: '.reactionsBar.js-reactionsList',
   reactionsLink: 'a.reactionsBar-link',
