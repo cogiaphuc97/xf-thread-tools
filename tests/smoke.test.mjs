@@ -34,10 +34,13 @@ test('bundle copy lock: no leaked ids, no lowercase settings labels', () => {
 test('bundle is a userscript with current version header', () => {
   const text = readFileSync(bundlePath, 'utf8');
   assert.ok(text.startsWith('// ==UserScript=='), 'meta header first');
-  assert.match(text, /@version\s+0\.45\.0/);
+  assert.match(text, /@version\s+0\.45\.1/);
   // 0.28.2: gofile albums default-on — the shipped default must carry the host
   assert.match(text, /albumHosts:\s*\['gofile\.io'\]/);
   assert.match(text, /@grant\s+GM_xmlhttpRequest/);
+  // media CDNs are arbitrary hosts: Tampermonkey refuses GM_xmlhttpRequest
+  // unless the connect list allows them (0.45.1)
+  assert.match(text, /@connect\s+\*/);
 });
 
 test('bundle passes node --check', () => {
