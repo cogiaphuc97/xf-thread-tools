@@ -8,6 +8,8 @@
       memThreads: new Map(),
       stopPersist: false,
       totalBytes: 0,
+      bytesByPost: new Map(),
+      postThread: new Map(),
 
       open() {
         return new Promise((resolve, reject) => {
@@ -44,10 +46,62 @@
           if (typeof indexedDB === 'undefined') throw new Error('IndexedDB unavailable');
           this.db = await this.open();
           this.mode = 'idb';
+          await this.loadUsage();
         } catch (err) {
           this.mode = 'memory';
           console.warn('[xf-thread-tools] IndexedDB unavailable (' + ((err && err.message) || err) + ') — session-only in-memory cache.');
         }
+      },
+
+      // rebuild persisted post usage once per page load (the cap is global
+      // across threads; a fresh in-memory counter would miss every cached post)
+      loadUsage() {
+        const self = this;
+        if (this.mode !== 'idb' || !this.db) return Promise.resolve();
+        return new Promise((resolve) => {
+          let tx;
+          try { tx = self.db.transaction('posts', 'readonly'); } catch (e) { resolve(); return; }
+          let req;
+          try { req = tx.objectStore('posts').openCursor(); } catch (e) { resolve(); return; }
+          const bytes = new Map();
+          const owners = new Map();
+          let total = 0;
+          req.onsuccess = () => {
+            const cur = req.result;
+            if (!cur) return;
+            const r = cur.value;
+            if (r && r.postId != null) {
+              const b = measure(r);
+              bytes.set(r.postId, b);
+              owners.set(r.postId, r.threadKey || '');
+              total += b;
+            }
+            cur.continue();
+          };
+          tx.oncomplete = () => {
+            self.bytesByPost = bytes;
+            self.postThread = owners;
+            self.totalBytes = total;
+            const est = estimateSize(self.totalBytes, settings.capBytes);
+            self.stopPersist = !!est.stopPersist;
+            if (est.stopPersist) hub.capNotice = true;
+            resolve();
+          };
+          tx.onerror = () => resolve();
+          tx.onabort = () => resolve();
+        });
+      },
+
+      usageBytes() {
+        const posts = Math.max(0, this.totalBytes | 0);
+        const thumbs = typeof thumbUsageBytes === 'function' ? Math.max(0, thumbUsageBytes() | 0) : 0;
+        return { posts: posts, thumbs: thumbs, total: posts + thumbs };
+      },
+
+      usageText() {
+        const u = this.usageBytes();
+        const mb = (b) => (Math.max(0, b || 0) / 1048576).toFixed(1);
+        return 'Cache: ' + mb(u.total) + ' MB (posts ' + mb(u.posts) + ' MB · thumbs ' + mb(u.thumbs) + ' MB)';
       },
 
       degradeToMemory(err) {
@@ -59,8 +113,9 @@
         const self = this;
         if (!recs.length) return Promise.resolve();
         for (const r of recs) {
+          this.totalBytes = usagePut(this.bytesByPost, this.totalBytes, r.postId, measure(r));
+          this.postThread.set(r.postId, r.threadKey || '');
           this.memPosts.set(r.postId, r);
-          this.totalBytes += measure(r);
         }
         const est = estimateSize(this.totalBytes, settings.capBytes);
         if (est.stopPersist && !this.stopPersist) {
@@ -135,12 +190,22 @@
 
       clearThread(tk) {
         const self = this;
+        for (const [pid, owner] of Array.from(this.postThread.entries())) {
+          if (owner !== tk) continue;
+          this.totalBytes = usageRemove(this.bytesByPost, this.totalBytes, pid);
+          this.postThread.delete(pid);
+        }
         for (const [k, r] of Array.from(this.memPosts.entries())) {
-          if (r.threadKey === tk) this.memPosts.delete(k);
+          if (r.threadKey === tk) {
+            if (!this.bytesByPost.has(k)) this.totalBytes = Math.max(0, this.totalBytes - measure(r));
+            this.memPosts.delete(k);
+          }
         }
         this.memThreads.delete(tk);
-        this.totalBytes = 0;
-        this.stopPersist = false;
+        if (this.stopPersist) {
+          const est = estimateSize(this.totalBytes, settings.capBytes);
+          if (!est.stopPersist) { this.stopPersist = false; hub.capNotice = false; }
+        }
         if (this.mode !== 'idb') return Promise.resolve();
         return new Promise((resolve) => {
           let tx;
@@ -161,6 +226,30 @@
             tx2.oncomplete = () => resolve();
             tx2.onerror = () => resolve();
           };
+          tx.onerror = () => { self.degradeToMemory(tx.error); resolve(); };
+          tx.onabort = () => { self.degradeToMemory(tx.error); resolve(); };
+        });
+      },
+
+      clearAll() {
+        const self = this;
+        this.memPosts.clear();
+        this.memThreads.clear();
+        this.bytesByPost.clear();
+        this.postThread.clear();
+        this.totalBytes = 0;
+        this.stopPersist = false;
+        hub.capNotice = false;
+        try { if (typeof thumbClearAll === 'function') thumbClearAll(false); } catch (e) {}
+        if (this.mode !== 'idb' || !this.db) return Promise.resolve();
+        return new Promise((resolve) => {
+          let tx;
+          try { tx = self.db.transaction(['posts', 'threads', 'thumbs', 'thumbsMeta'], 'readwrite'); }
+          catch (err) { self.degradeToMemory(err); resolve(); return; }
+          for (const name of ['posts', 'threads', 'thumbs', 'thumbsMeta']) {
+            try { tx.objectStore(name).clear(); } catch (e) { /* missing store degrades gracefully */ }
+          }
+          tx.oncomplete = () => resolve();
           tx.onerror = () => { self.degradeToMemory(tx.error); resolve(); };
           tx.onabort = () => { self.degradeToMemory(tx.error); resolve(); };
         });

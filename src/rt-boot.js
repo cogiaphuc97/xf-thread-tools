@@ -347,7 +347,12 @@
       injectStyles();
       await cache.init();
       thumbScan(); // warm the thumb-cache LRU table once the DB handle exists
-      const savedMeta = await cache.getThreadMeta(threadKey);
+      let savedMeta = await cache.getThreadMeta(threadKey);
+      if (savedMeta && cacheMetaStale(savedMeta, EXTRACT_VERSION)) {
+        console.warn('[xf-thread-tools] stale cache (' + (savedMeta.extractVersion || 'pre-version') + ' -> ' + EXTRACT_VERSION + ') — refetching thread.');
+        await cache.clearThread(threadKey);
+        savedMeta = null;
+      }
       // hide-bbcode sites: panel content is the OP on page 1 only — never
       // fetch or walk pages 2..N (only page 1 can ever contribute)
       const opOnlySite = hideSiteOpOnly(document);
@@ -359,6 +364,7 @@
         recordsVersion += 1;
         hub.meta = Object.assign({ threadKey: threadKey, pageCount: pageCount, postIds: [], pagesDone: [], fetchedAt: 0, complete: false }, savedMeta);
         hub.meta.pageCount = pageCount;
+        hub.meta.extractVersion = EXTRACT_VERSION;
         hub.pagesDone = new Set(savedMeta.pagesDone || []);
         // always re-seed the live page: current-page records refresh with the
         // latest extractor (new media forms appear without a full Refresh)
@@ -370,6 +376,7 @@
           hub.meta.fetchedAt = Date.now();
           hub.meta.postIds = orderedRecords().map((r) => r.postId);
           hub.meta.pagesDone = Array.from(hub.pagesDone);
+          hub.meta.extractVersion = EXTRACT_VERSION;
           cache.putThreadMeta(hub.meta).catch(() => {});
         }
       } else {
@@ -381,6 +388,7 @@
           hub.meta.fetchedAt = Date.now();
           hub.meta.pagesDone = Array.from(hub.pagesDone);
           hub.meta.postIds = orderedRecords().map((r) => r.postId);
+          hub.meta.extractVersion = EXTRACT_VERSION;
           cache.putThreadMeta(hub.meta).catch(() => {});
         }
       }

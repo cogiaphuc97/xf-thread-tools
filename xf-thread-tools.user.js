@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.46.4
+// @version      0.47.0
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -24,6 +24,14 @@
   /* ==== pure module: config ==== */
   // config: Storage keys, default settings (delays, caps, AI opts), BASE_SEL selector defaults. No functions, no DOM. (split from the single-file userscript; see scripts/modules.json)
   const SETTINGS_KEY = 'xfThreadTools:settings';
+  // Bump when extractPost output fields/semantics change (e.g. imgPages, albums,
+  // posters, hide-merged records): cached thread pages carrying an older version
+  // are discarded at boot so stale records never hide new extraction shapes.
+  const EXTRACT_VERSION = 1;
+  function cacheMetaStale(meta, currentVersion) {
+    if (!meta || typeof meta !== 'object') return true;
+    return meta.extractVersion !== currentVersion;
+  }
   const AI_KEY = 'xfThreadTools:aiKey'; // API key: GM storage ONLY, never the localStorage fallback (page-readable)
   const DEFAULT_CAP_BYTES = 100 * 1024 * 1024; // 100 MB persistence cap
   const DEFAULT_SETTINGS = {
@@ -811,7 +819,23 @@
     return { totalBytes: total, capBytes: cap, stopPersist: total > cap };
   }
   
-  // Panel item ordering (0.23.0, modes 0.24.0): order the collected panel
+  // Post-byte accounting (pure): bytesByPost is a Map(postId -> bytes). Putting
+  // a record subtracts the previous size when overwriting; removing subtracts
+  // the recorded size. Totals never go negative.
+  function usagePut(bytesByPost, total, postId, bytes) {
+    const b = Math.max(0, Number(bytes) || 0);
+    const prev = bytesByPost.has(postId) ? (bytesByPost.get(postId) || 0) : 0;
+    bytesByPost.set(postId, b);
+    return Math.max(0, (Number(total) || 0) - prev + b);
+  }
+  function usageRemove(bytesByPost, total, postId) {
+    if (!bytesByPost.has(postId)) return Math.max(0, Number(total) || 0);
+    const prev = bytesByPost.get(postId) || 0;
+    bytesByPost.delete(postId);
+    return Math.max(0, (Number(total) || 0) - prev);
+  }
+  
+  // Panel item ordering (0.23.0, modes 0.24.0): order the collected panel items
   // items — media tiles and links rows share one item shape
   // { r, url, pos, kind, ord } — by source-post page number or reaction
   // count. Modes: 'default' (stream order — returns the SAME reference,
@@ -3764,6 +3788,7 @@
   .xft-set-row>.xft-input{flex:1 1 auto;min-width:0;width:auto}
   .xft-set-row>.xft-menu{flex:1 1 auto;min-width:0}
   .xft-set-row>.xft-btn{flex:none}
+  .xft-set-row>.xft-set-cache{flex:1 1 auto;min-width:0;white-space:normal;overflow-wrap:anywhere}
   .xft-set-row input[type=checkbox].xft-set-check{margin-left:auto}
   .xft-set-adv{margin-top:var(--xft-sp-2)}
   .xft-set-adv>summary{cursor:pointer;font-size:var(--xft-fs-xs);font-weight:var(--xft-fw-semibold);color:hsl(var(--xft-c-text-2));padding:var(--xft-sp-3) var(--xft-sp-1);user-select:none;list-style:none;display:flex;align-items:center;justify-content:space-between}
@@ -4083,7 +4108,7 @@
       // ---------- shared state ----------
       const hub = {
         records: new Map(),            // postId -> record
-        meta: { threadKey: threadKey, pageCount: getPageCount(), postIds: [], fetchedAt: 0, complete: false },
+        meta: { threadKey: threadKey, pageCount: getPageCount(), extractVersion: EXTRACT_VERSION, postIds: [], fetchedAt: 0, complete: false },
         progress: { done: 0, total: 0 },
         fetchRunning: false,
         abortRef: null,                // { aborted: boolean }
@@ -4623,6 +4648,8 @@
         memThreads: new Map(),
         stopPersist: false,
         totalBytes: 0,
+        bytesByPost: new Map(),
+        postThread: new Map(),
 
         open() {
           return new Promise((resolve, reject) => {
@@ -4659,10 +4686,62 @@
             if (typeof indexedDB === 'undefined') throw new Error('IndexedDB unavailable');
             this.db = await this.open();
             this.mode = 'idb';
+            await this.loadUsage();
           } catch (err) {
             this.mode = 'memory';
             console.warn('[xf-thread-tools] IndexedDB unavailable (' + ((err && err.message) || err) + ') — session-only in-memory cache.');
           }
+        },
+
+        // rebuild persisted post usage once per page load (the cap is global
+        // across threads; a fresh in-memory counter would miss every cached post)
+        loadUsage() {
+          const self = this;
+          if (this.mode !== 'idb' || !this.db) return Promise.resolve();
+          return new Promise((resolve) => {
+            let tx;
+            try { tx = self.db.transaction('posts', 'readonly'); } catch (e) { resolve(); return; }
+            let req;
+            try { req = tx.objectStore('posts').openCursor(); } catch (e) { resolve(); return; }
+            const bytes = new Map();
+            const owners = new Map();
+            let total = 0;
+            req.onsuccess = () => {
+              const cur = req.result;
+              if (!cur) return;
+              const r = cur.value;
+              if (r && r.postId != null) {
+                const b = measure(r);
+                bytes.set(r.postId, b);
+                owners.set(r.postId, r.threadKey || '');
+                total += b;
+              }
+              cur.continue();
+            };
+            tx.oncomplete = () => {
+              self.bytesByPost = bytes;
+              self.postThread = owners;
+              self.totalBytes = total;
+              const est = estimateSize(self.totalBytes, settings.capBytes);
+              self.stopPersist = !!est.stopPersist;
+              if (est.stopPersist) hub.capNotice = true;
+              resolve();
+            };
+            tx.onerror = () => resolve();
+            tx.onabort = () => resolve();
+          });
+        },
+
+        usageBytes() {
+          const posts = Math.max(0, this.totalBytes | 0);
+          const thumbs = typeof thumbUsageBytes === 'function' ? Math.max(0, thumbUsageBytes() | 0) : 0;
+          return { posts: posts, thumbs: thumbs, total: posts + thumbs };
+        },
+
+        usageText() {
+          const u = this.usageBytes();
+          const mb = (b) => (Math.max(0, b || 0) / 1048576).toFixed(1);
+          return 'Cache: ' + mb(u.total) + ' MB (posts ' + mb(u.posts) + ' MB · thumbs ' + mb(u.thumbs) + ' MB)';
         },
 
         degradeToMemory(err) {
@@ -4674,8 +4753,9 @@
           const self = this;
           if (!recs.length) return Promise.resolve();
           for (const r of recs) {
+            this.totalBytes = usagePut(this.bytesByPost, this.totalBytes, r.postId, measure(r));
+            this.postThread.set(r.postId, r.threadKey || '');
             this.memPosts.set(r.postId, r);
-            this.totalBytes += measure(r);
           }
           const est = estimateSize(this.totalBytes, settings.capBytes);
           if (est.stopPersist && !this.stopPersist) {
@@ -4750,12 +4830,22 @@
 
         clearThread(tk) {
           const self = this;
+          for (const [pid, owner] of Array.from(this.postThread.entries())) {
+            if (owner !== tk) continue;
+            this.totalBytes = usageRemove(this.bytesByPost, this.totalBytes, pid);
+            this.postThread.delete(pid);
+          }
           for (const [k, r] of Array.from(this.memPosts.entries())) {
-            if (r.threadKey === tk) this.memPosts.delete(k);
+            if (r.threadKey === tk) {
+              if (!this.bytesByPost.has(k)) this.totalBytes = Math.max(0, this.totalBytes - measure(r));
+              this.memPosts.delete(k);
+            }
           }
           this.memThreads.delete(tk);
-          this.totalBytes = 0;
-          this.stopPersist = false;
+          if (this.stopPersist) {
+            const est = estimateSize(this.totalBytes, settings.capBytes);
+            if (!est.stopPersist) { this.stopPersist = false; hub.capNotice = false; }
+          }
           if (this.mode !== 'idb') return Promise.resolve();
           return new Promise((resolve) => {
             let tx;
@@ -4776,6 +4866,30 @@
               tx2.oncomplete = () => resolve();
               tx2.onerror = () => resolve();
             };
+            tx.onerror = () => { self.degradeToMemory(tx.error); resolve(); };
+            tx.onabort = () => { self.degradeToMemory(tx.error); resolve(); };
+          });
+        },
+
+        clearAll() {
+          const self = this;
+          this.memPosts.clear();
+          this.memThreads.clear();
+          this.bytesByPost.clear();
+          this.postThread.clear();
+          this.totalBytes = 0;
+          this.stopPersist = false;
+          hub.capNotice = false;
+          try { if (typeof thumbClearAll === 'function') thumbClearAll(false); } catch (e) {}
+          if (this.mode !== 'idb' || !this.db) return Promise.resolve();
+          return new Promise((resolve) => {
+            let tx;
+            try { tx = self.db.transaction(['posts', 'threads', 'thumbs', 'thumbsMeta'], 'readwrite'); }
+            catch (err) { self.degradeToMemory(err); resolve(); return; }
+            for (const name of ['posts', 'threads', 'thumbs', 'thumbsMeta']) {
+              try { tx.objectStore(name).clear(); } catch (e) { /* missing store degrades gracefully */ }
+            }
+            tx.oncomplete = () => resolve();
             tx.onerror = () => { self.degradeToMemory(tx.error); resolve(); };
             tx.onabort = () => { self.degradeToMemory(tx.error); resolve(); };
           });
@@ -4870,6 +4984,7 @@
           hub.meta.fetchedAt = Date.now();
           hub.meta.postIds = orderedRecords().map((r) => r.postId);
           hub.meta.pagesDone = Array.from(hub.pagesDone);
+          hub.meta.extractVersion = EXTRACT_VERSION;
           cache.putThreadMeta(hub.meta).catch(() => {});
         } finally {
           hub.fetchRunning = false;
@@ -6052,6 +6167,34 @@
         if (!db || cache.mode !== 'idb' || !thumbIdbOk) return null;
         if (!db.objectStoreNames.contains('thumbs') || !db.objectStoreNames.contains('thumbsMeta')) return null;
         return db;
+      }
+      function thumbUsageBytes() { return thumbIdbTotal; }
+      // reset the memory layer and (unless clearDb === false, when the caller
+      // clears the stores inside its own transaction) the persisted thumb stores
+      function thumbClearAll(clearDb) {
+        for (const map of [thumbMem, thumbGifMem]) {
+          for (const v of map.values()) { try { if (v && v.url) URL.revokeObjectURL(v.url); } catch (e) {} }
+          map.clear();
+        }
+        thumbMemTotal = 0;
+        thumbGifTotal = 0;
+        thumbIdbMeta.clear();
+        thumbIdbTotal = 0;
+        thumbIdbOk = true;
+        thumbScanP = null;
+        thumbScanned = true;
+        thumbPruneQueued = false;
+        if (clearDb === false) return Promise.resolve();
+        const db = thumbIdbStores();
+        if (!db) return Promise.resolve();
+        return new Promise((resolve) => {
+          let tx;
+          try { tx = db.transaction(['thumbs', 'thumbsMeta'], 'readwrite'); } catch (e) { resolve(); return; }
+          try { tx.objectStore('thumbs').clear(); tx.objectStore('thumbsMeta').clear(); } catch (e) {}
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => resolve();
+          tx.onabort = () => resolve();
+        });
       }
       // one-time meta scan (totals + LRU table). Gets never wait on it — a
       // direct key get is correct regardless of scan state; a put landing
@@ -8881,6 +9024,41 @@
         }
         noteEl.ui({ hidden: !notes.length, children: notes.join(' ') });
       }
+      let cacheUsageEl = null;
+      let cacheClearEl = null;
+      let cacheClearConfirmAt = 0;
+      let cacheClearTimer = 0;
+
+      function refreshSettingsUsage(msg) {
+        if (!cacheUsageEl) return;
+        const base = (typeof cache !== 'undefined' && typeof cache.usageText === 'function') ? cache.usageText() : 'Cache: unavailable';
+        cacheUsageEl.ui({ value: msg ? base + ' — ' + msg : base });
+      }
+      function resetCacheClearBtn() {
+        clearTimeout(cacheClearTimer);
+        cacheClearConfirmAt = 0;
+        if (cacheClearEl) cacheClearEl.ui({ label: 'Clear cache', title: 'Remove cached threads and thumbnails' });
+      }
+      function onCacheClearClick() {
+        if (hub.fetchRunning || (typeof dlRun !== 'undefined' && dlRun && dlRun.running)) {
+          resetCacheClearBtn();
+          refreshSettingsUsage('Stop the active download/fetch first.');
+          return;
+        }
+        if (cacheClearConfirmAt && Date.now() - cacheClearConfirmAt < 3000) {
+          resetCacheClearBtn();
+          Promise.resolve(cache.clearAll()).then(() => {
+            refreshSettingsUsage('Cache cleared.');
+            if (panelIsOpen()) { lastPanelSignature = ''; renderPanelBody(); }
+          }, () => refreshSettingsUsage('Could not clear cache.'));
+          return;
+        }
+        cacheClearConfirmAt = Date.now();
+        cacheClearEl.ui({ label: 'Confirm clear', title: 'Click again within 3s to clear cached data' });
+        refreshSettingsUsage('Click again to confirm.');
+        cacheClearTimer = setTimeout(() => { resetCacheClearBtn(); refreshSettingsUsage(); }, 3000);
+      }
+
       function buildSettingsView() {
         // the drawer is a uiSurface (0.38.0): xft-vwin / xft-vclose and the
         // 160ms close timer live in the component; Save hides it at once
@@ -8916,6 +9094,9 @@
         const inBase = mkField(advRows, 'Base path override (auto-detected when blank)', settings.basePath).inp;
         const inAlbumHosts = mkField(advRows, 'Album hosts (/d/ links, comma-separated; blank = defaults, none = off)', (settings.albumHosts || []).join(', ')).inp;
         const inGfileSalt = mkField(advRows, 'Gofile salt (website-token override)', settings.gofileSalt).inp;
+        cacheUsageEl = uiText({ value: cache.usageText(), className: 'xft-set-cache' });
+        cacheClearEl = uiButton({ label: 'Clear cache', title: 'Remove cached threads and thumbnails', variant: 'ghost', size: 'sm', onClick: onCacheClearClick });
+        mkRow(advRows, 'Cache', [cacheUsageEl, cacheClearEl]);
         const advanced = uiCollapsible({ label: 'Advanced', children: advRows });
 
         const save = uiButton({ label: 'Save', onClick: () => {
@@ -8935,6 +9116,7 @@
           applyAnimOverride();
           saveSettings();
           applySukebeiSetting();
+          refreshSettingsUsage();
           wrap.ui({ open: 'instant' });
           setTab(panelTab);
         } });
@@ -9517,6 +9699,7 @@
       // owns the classes and the 160ms timer
       function toggleSettings() {
         if (!settingsView) return;
+        refreshSettingsUsage();
         settingsView.ui({ open: settingsView.hidden });
       }
 
@@ -10015,7 +10198,12 @@
         injectStyles();
         await cache.init();
         thumbScan(); // warm the thumb-cache LRU table once the DB handle exists
-        const savedMeta = await cache.getThreadMeta(threadKey);
+        let savedMeta = await cache.getThreadMeta(threadKey);
+        if (savedMeta && cacheMetaStale(savedMeta, EXTRACT_VERSION)) {
+          console.warn('[xf-thread-tools] stale cache (' + (savedMeta.extractVersion || 'pre-version') + ' -> ' + EXTRACT_VERSION + ') — refetching thread.');
+          await cache.clearThread(threadKey);
+          savedMeta = null;
+        }
         // hide-bbcode sites: panel content is the OP on page 1 only — never
         // fetch or walk pages 2..N (only page 1 can ever contribute)
         const opOnlySite = hideSiteOpOnly(document);
@@ -10027,6 +10215,7 @@
           recordsVersion += 1;
           hub.meta = Object.assign({ threadKey: threadKey, pageCount: pageCount, postIds: [], pagesDone: [], fetchedAt: 0, complete: false }, savedMeta);
           hub.meta.pageCount = pageCount;
+          hub.meta.extractVersion = EXTRACT_VERSION;
           hub.pagesDone = new Set(savedMeta.pagesDone || []);
           // always re-seed the live page: current-page records refresh with the
           // latest extractor (new media forms appear without a full Refresh)
@@ -10038,6 +10227,7 @@
             hub.meta.fetchedAt = Date.now();
             hub.meta.postIds = orderedRecords().map((r) => r.postId);
             hub.meta.pagesDone = Array.from(hub.pagesDone);
+            hub.meta.extractVersion = EXTRACT_VERSION;
             cache.putThreadMeta(hub.meta).catch(() => {});
           }
         } else {
@@ -10049,6 +10239,7 @@
             hub.meta.fetchedAt = Date.now();
             hub.meta.pagesDone = Array.from(hub.pagesDone);
             hub.meta.postIds = orderedRecords().map((r) => r.postId);
+            hub.meta.extractVersion = EXTRACT_VERSION;
             cache.putThreadMeta(hub.meta).catch(() => {});
           }
         }

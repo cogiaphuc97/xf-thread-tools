@@ -1,5 +1,40 @@
 // rt-settingsview: Settings form (General + Advanced groups, checkboxes for 1/0 flags, Save / Reset to defaults).
 // Order-preserving slice of main()'s scope — shares main() scope; no imports.
+    let cacheUsageEl = null;
+    let cacheClearEl = null;
+    let cacheClearConfirmAt = 0;
+    let cacheClearTimer = 0;
+
+    function refreshSettingsUsage(msg) {
+      if (!cacheUsageEl) return;
+      const base = (typeof cache !== 'undefined' && typeof cache.usageText === 'function') ? cache.usageText() : 'Cache: unavailable';
+      cacheUsageEl.ui({ value: msg ? base + ' — ' + msg : base });
+    }
+    function resetCacheClearBtn() {
+      clearTimeout(cacheClearTimer);
+      cacheClearConfirmAt = 0;
+      if (cacheClearEl) cacheClearEl.ui({ label: 'Clear cache', title: 'Remove cached threads and thumbnails' });
+    }
+    function onCacheClearClick() {
+      if (hub.fetchRunning || (typeof dlRun !== 'undefined' && dlRun && dlRun.running)) {
+        resetCacheClearBtn();
+        refreshSettingsUsage('Stop the active download/fetch first.');
+        return;
+      }
+      if (cacheClearConfirmAt && Date.now() - cacheClearConfirmAt < 3000) {
+        resetCacheClearBtn();
+        Promise.resolve(cache.clearAll()).then(() => {
+          refreshSettingsUsage('Cache cleared.');
+          if (panelIsOpen()) { lastPanelSignature = ''; renderPanelBody(); }
+        }, () => refreshSettingsUsage('Could not clear cache.'));
+        return;
+      }
+      cacheClearConfirmAt = Date.now();
+      cacheClearEl.ui({ label: 'Confirm clear', title: 'Click again within 3s to clear cached data' });
+      refreshSettingsUsage('Click again to confirm.');
+      cacheClearTimer = setTimeout(() => { resetCacheClearBtn(); refreshSettingsUsage(); }, 3000);
+    }
+
     function buildSettingsView() {
       // the drawer is a uiSurface (0.38.0): xft-vwin / xft-vclose and the
       // 160ms close timer live in the component; Save hides it at once
@@ -35,6 +70,9 @@
       const inBase = mkField(advRows, 'Base path override (auto-detected when blank)', settings.basePath).inp;
       const inAlbumHosts = mkField(advRows, 'Album hosts (/d/ links, comma-separated; blank = defaults, none = off)', (settings.albumHosts || []).join(', ')).inp;
       const inGfileSalt = mkField(advRows, 'Gofile salt (website-token override)', settings.gofileSalt).inp;
+      cacheUsageEl = uiText({ value: cache.usageText(), className: 'xft-set-cache' });
+      cacheClearEl = uiButton({ label: 'Clear cache', title: 'Remove cached threads and thumbnails', variant: 'ghost', size: 'sm', onClick: onCacheClearClick });
+      mkRow(advRows, 'Cache', [cacheUsageEl, cacheClearEl]);
       const advanced = uiCollapsible({ label: 'Advanced', children: advRows });
 
       const save = uiButton({ label: 'Save', onClick: () => {
@@ -54,6 +92,7 @@
         applyAnimOverride();
         saveSettings();
         applySukebeiSetting();
+        refreshSettingsUsage();
         wrap.ui({ open: 'instant' });
         setTab(panelTab);
       } });

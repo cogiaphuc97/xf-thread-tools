@@ -1,7 +1,7 @@
 // Unit tests for the parse module (src/parse.mjs). Regrouped to mirror the src/ split.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyLinkFilters, estimateSize, extractDomain, filterLinks, groupLinkItems, hostKey, orderItems, parseReactionCount, partitionLinks, sortPosts } from '../src/parse.mjs';
+import { applyLinkFilters, estimateSize, extractDomain, filterLinks, groupLinkItems, hostKey, orderItems, parseReactionCount, partitionLinks, sortPosts, usagePut, usageRemove } from '../src/parse.mjs';
 
 
 // ---- parseReactionCount (AC6, live-observed forms) ----
@@ -276,4 +276,22 @@ test('orderItems: react mode sorts reactionCount DESC (missing = 0), ties by pos
   const urls = orderItems(items, 'react').map((it) => it.url);
   // 12 first; the two 7s tie-break by pos (3 < 5); zero/missing react last by pos
   assert.deepEqual(urls, ['u4_4', 'u3_3', 'u5_1', 'u1_0', 'u2_2']);
+});
+
+
+// ---- post usage accounting (0.47.0) ----
+test('usagePut: first write adds, overwrite replaces (never doubles), zero/negative safe', () => {
+  const m = new Map();
+  assert.equal(usagePut(m, 0, 'p1', 100), 100);
+  assert.equal(usagePut(m, 100, 'p2', 50), 150);
+  assert.equal(usagePut(m, 150, 'p1', 30), 80); // replaces 100 with 30
+  assert.equal(usagePut(m, 80, 'p3', -5), 80);
+  assert.equal(m.get('p1'), 30);
+});
+test('usageRemove: subtracts recorded size only once; missing/negative never underflows', () => {
+  const m = new Map([['p1', 100], ['p2', 50]]);
+  assert.equal(usageRemove(m, 150, 'p1'), 50);
+  assert.equal(usageRemove(m, 50, 'p1'), 50); // second remove is a no-op
+  assert.equal(m.has('p1'), false);
+  assert.equal(usageRemove(m, 10, 'p2'), 0);
 });

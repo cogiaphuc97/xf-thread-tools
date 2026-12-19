@@ -3,7 +3,7 @@
     // ---------- shared state ----------
     const hub = {
       records: new Map(),            // postId -> record
-      meta: { threadKey: threadKey, pageCount: getPageCount(), postIds: [], fetchedAt: 0, complete: false },
+      meta: { threadKey: threadKey, pageCount: getPageCount(), extractVersion: EXTRACT_VERSION, postIds: [], fetchedAt: 0, complete: false },
       progress: { done: 0, total: 0 },
       fetchRunning: false,
       abortRef: null,                // { aborted: boolean }

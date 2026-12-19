@@ -19,6 +19,34 @@
       if (!db.objectStoreNames.contains('thumbs') || !db.objectStoreNames.contains('thumbsMeta')) return null;
       return db;
     }
+    function thumbUsageBytes() { return thumbIdbTotal; }
+    // reset the memory layer and (unless clearDb === false, when the caller
+    // clears the stores inside its own transaction) the persisted thumb stores
+    function thumbClearAll(clearDb) {
+      for (const map of [thumbMem, thumbGifMem]) {
+        for (const v of map.values()) { try { if (v && v.url) URL.revokeObjectURL(v.url); } catch (e) {} }
+        map.clear();
+      }
+      thumbMemTotal = 0;
+      thumbGifTotal = 0;
+      thumbIdbMeta.clear();
+      thumbIdbTotal = 0;
+      thumbIdbOk = true;
+      thumbScanP = null;
+      thumbScanned = true;
+      thumbPruneQueued = false;
+      if (clearDb === false) return Promise.resolve();
+      const db = thumbIdbStores();
+      if (!db) return Promise.resolve();
+      return new Promise((resolve) => {
+        let tx;
+        try { tx = db.transaction(['thumbs', 'thumbsMeta'], 'readwrite'); } catch (e) { resolve(); return; }
+        try { tx.objectStore('thumbs').clear(); tx.objectStore('thumbsMeta').clear(); } catch (e) {}
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      });
+    }
     // one-time meta scan (totals + LRU table). Gets never wait on it — a
     // direct key get is correct regardless of scan state; a put landing
     // mid-scan double-counts its bytes in the total until the next prune

@@ -132,6 +132,7 @@
     // owns the classes and the 160ms timer
     function toggleSettings() {
       if (!settingsView) return;
+      refreshSettingsUsage();
       settingsView.ui({ open: settingsView.hidden });
     }
 

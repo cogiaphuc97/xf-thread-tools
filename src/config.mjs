@@ -1,5 +1,13 @@
 // config: Storage keys, default settings (delays, caps, AI opts), BASE_SEL selector defaults. No functions, no DOM. (split from the single-file userscript; see scripts/modules.json)
 export const SETTINGS_KEY = 'xfThreadTools:settings';
+// Bump when extractPost output fields/semantics change (e.g. imgPages, albums,
+// posters, hide-merged records): cached thread pages carrying an older version
+// are discarded at boot so stale records never hide new extraction shapes.
+export const EXTRACT_VERSION = 1;
+export function cacheMetaStale(meta, currentVersion) {
+  if (!meta || typeof meta !== 'object') return true;
+  return meta.extractVersion !== currentVersion;
+}
 export const AI_KEY = 'xfThreadTools:aiKey'; // API key: GM storage ONLY, never the localStorage fallback (page-readable)
 export const DEFAULT_CAP_BYTES = 100 * 1024 * 1024; // 100 MB persistence cap
 export const DEFAULT_SETTINGS = {

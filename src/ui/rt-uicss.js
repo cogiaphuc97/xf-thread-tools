@@ -259,6 +259,7 @@ input.xft-set-check:focus-visible{outline:none;box-shadow:var(--xft-focus-soft)}
 .xft-set-row>.xft-input{flex:1 1 auto;min-width:0;width:auto}
 .xft-set-row>.xft-menu{flex:1 1 auto;min-width:0}
 .xft-set-row>.xft-btn{flex:none}
+.xft-set-row>.xft-set-cache{flex:1 1 auto;min-width:0;white-space:normal;overflow-wrap:anywhere}
 .xft-set-row input[type=checkbox].xft-set-check{margin-left:auto}
 .xft-set-adv{margin-top:var(--xft-sp-2)}
 .xft-set-adv>summary{cursor:pointer;font-size:var(--xft-fs-xs);font-weight:var(--xft-fw-semibold);color:hsl(var(--xft-c-text-2));padding:var(--xft-sp-3) var(--xft-sp-1);user-select:none;list-style:none;display:flex;align-items:center;justify-content:space-between}

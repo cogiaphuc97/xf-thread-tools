@@ -82,6 +82,7 @@
         hub.meta.fetchedAt = Date.now();
         hub.meta.postIds = orderedRecords().map((r) => r.postId);
         hub.meta.pagesDone = Array.from(hub.pagesDone);
+        hub.meta.extractVersion = EXTRACT_VERSION;
         cache.putThreadMeta(hub.meta).catch(() => {});
       } finally {
         hub.fetchRunning = false;
