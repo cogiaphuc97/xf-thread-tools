@@ -52,3 +52,36 @@ export function mergePostRecord(base, extra) {
   if (posters && Object.keys(posters).length) out.posters = posters;
   return out;
 }
+
+
+// TTL for a post's cached unlock coverage: past this a revisit re-runs the
+// reaction cycle (the site may have changed hidden blocks under the same ids).
+export const HIDE_UNLOCK_TTL_MS = 6 * 3600 * 1000;
+
+// True when every locked block's required-id list contains at least one id in
+// unlockedIds. An empty block list is NOT covered (caller must have real
+// blocks). Malformed/zero ids never count as coverage.
+export function hiddenBlocksCovered(reqLists, unlockedIds) {
+  const lists = Array.isArray(reqLists) ? reqLists : [];
+  if (!lists.length) return false;
+  const have = new Set((Array.isArray(unlockedIds) ? unlockedIds : []).map((x) => String(x == null ? '' : x)));
+  for (const raw of lists) {
+    const ids = Array.isArray(raw) ? raw : [raw];
+    let ok = false;
+    for (const rid of ids) {
+      const s = rid == null ? '' : String(rid);
+      if (s && s !== '0' && have.has(s)) { ok = true; break; }
+    }
+    if (!ok) return false;
+  }
+  return true;
+}
+
+// Unlock metadata freshness: {rids:[...], at:ms}. Invalid/inverted times are stale.
+export function hideUnlockedFresh(unlocked, now, ttlMs) {
+  if (!unlocked || typeof unlocked !== 'object' || !Array.isArray(unlocked.rids) || !unlocked.rids.length) return false;
+  const at = Number(unlocked.at) || 0;
+  const t = Number(now) || 0;
+  const ttl = ttlMs == null ? HIDE_UNLOCK_TTL_MS : ttlMs;
+  return at > 0 && t >= at && (t - at) < ttl;
+}

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.48.0
+// @version      0.48.1
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -2098,6 +2098,38 @@
     if (posters && Object.keys(posters).length) out.posters = posters;
     return out;
   }
+  
+  // TTL for a post's cached unlock coverage: past this a revisit re-runs the
+  // reaction cycle (the site may have changed hidden blocks under the same ids).
+  const HIDE_UNLOCK_TTL_MS = 6 * 3600 * 1000;
+  
+  // True when every locked block's required-id list contains at least one id in
+  // unlockedIds. An empty block list is NOT covered (caller must have real
+  // blocks). Malformed/zero ids never count as coverage.
+  function hiddenBlocksCovered(reqLists, unlockedIds) {
+    const lists = Array.isArray(reqLists) ? reqLists : [];
+    if (!lists.length) return false;
+    const have = new Set((Array.isArray(unlockedIds) ? unlockedIds : []).map((x) => String(x == null ? '' : x)));
+    for (const raw of lists) {
+      const ids = Array.isArray(raw) ? raw : [raw];
+      let ok = false;
+      for (const rid of ids) {
+        const s = rid == null ? '' : String(rid);
+        if (s && s !== '0' && have.has(s)) { ok = true; break; }
+      }
+      if (!ok) return false;
+    }
+    return true;
+  }
+  
+  // Unlock metadata freshness: {rids:[...], at:ms}. Invalid/inverted times are stale.
+  function hideUnlockedFresh(unlocked, now, ttlMs) {
+    if (!unlocked || typeof unlocked !== 'object' || !Array.isArray(unlocked.rids) || !unlocked.rids.length) return false;
+    const at = Number(unlocked.at) || 0;
+    const t = Number(now) || 0;
+    const ttl = ttlMs == null ? HIDE_UNLOCK_TTL_MS : ttlMs;
+    return at > 0 && t >= at && (t - at) < ttl;
+  }
   /* ==== runtime guard ==== */
 // Runtime guard: silent exit on non-XF / non-thread pages; under Node
 // (tests) document is undefined and nothing below ever runs. Stock threads
@@ -4149,7 +4181,8 @@
         pagesDone: new Set(),          // fetched page numbers (resume support)
         capNotice: false,
         partialNotice: false,
-        partialWhy: ''
+        partialWhy: '',
+        hideReactionNote: false
       };
       let recordsVersion = 0;          // bumped on every records mutation
       let posMap = null;
@@ -4370,10 +4403,22 @@
         const page = getCurrentPage();
         if (seededPage === page) return;
         const recs = extractPostsFromDoc(document, page);
-        for (const r of recs) hub.records.set(r.postId, r);
+        const out = [];
+        for (const r of recs) {
+          const prev = hub.records.get(r.postId);
+          let next = r;
+          // keep previously merged reaction-gated content + its coverage
+          // metadata when the live DOM re-seeds a locked post on revisit
+          if (prev && prev.hideUnlocked) {
+            next = mergePostRecord(r, prev);
+            next.hideUnlocked = prev.hideUnlocked;
+          }
+          hub.records.set(r.postId, next);
+          out.push(next);
+        }
         seededPage = page;
         recordsVersion += 1;
-        cachePutPosts(recs); // step 5b: postId keyPath dedupes at write
+        cachePutPosts(out); // step 5b: postId keyPath dedupes at write
       }
 
       function measure(rec) {
@@ -4412,6 +4457,17 @@
           });
         }
         return ids;
+      }
+
+      function hideBlockReqLists(root) {
+        return hideLockedBlocks(root).map((b) => {
+          const ids = [];
+          b.querySelectorAll('[data-reaction-id]').forEach((r) => {
+            const rid = r.getAttribute('data-reaction-id');
+            if (rid && rid !== '0') ids.push(rid);
+          });
+          return ids;
+        });
       }
 
       function hidePostIdOf(art) {
@@ -4505,7 +4561,7 @@
         qs.set('_xfRequestUri', location.pathname + location.search);
         if (tok) qs.set('_xfToken', tok);
         const url = baseUrl + '&' + qs.toString();
-        for (let attempt = 0; attempt < 2; attempt++) {
+        for (let attempt = 0; attempt < 3; attempt++) {
           try {
             const res = await fetch(url, {
               credentials: 'include',
@@ -4534,7 +4590,7 @@
               }
             }
           } catch (e) { /* retry once */ }
-          if (attempt === 0) await sleep(400);
+          if (attempt < 2) await sleep(attempt === 0 ? 400 : 1200);
         }
         return null;
       }
@@ -4568,13 +4624,17 @@
         const postId = hidePostIdOf(art);
         if (!postId) return null;
         const original = hideOriginalReaction(art);
+        const prior = base && base.hideUnlocked;
+        if (prior && hideUnlockedFresh(prior, Date.now()) && hiddenBlocksCovered(hideBlockReqLists(art), prior.rids)) return null;
         const tried = [];
+        const doneRids = [];
         let cur = original;
         let artNow = art;
         let finalArt = null;
         let out = base;
         let changed = false;
         let restoreOk = false;
+        let mergedAny = false;
         try {
           for (;;) {
             if (shouldStop && shouldStop()) break;
@@ -4586,6 +4646,7 @@
             const res = await hideReactPost(ctl, rid);
             if (!res || !res.ok) break;
             cur = rid;
+            doneRids.push(rid);
             changed = true;
             if (settings.delayMs > 0) await sleep(settings.delayMs);
             const next = await hideFetchUnlocked(ctl, postId);
@@ -4593,6 +4654,18 @@
             artNow = next.art;
             finalArt = next.art;
             out = mergePostRecord(out, extractPost(next.art, pageN, seq));
+            mergedAny = true;
+          }
+          // a reaction switch without any unlocked fragment yet: one recovery
+          // read while the required reaction is still active (before restore)
+          if (changed && !finalArt && !(shouldStop && shouldStop())) {
+            const rec2 = await hideFetchUnlocked(ctl, postId);
+            if (rec2) {
+              finalArt = rec2.art;
+              artNow = rec2.art;
+              out = mergePostRecord(out, extractPost(rec2.art, pageN, seq));
+              mergedAny = true;
+            }
           }
         } finally {
           if (changed && original != null && cur !== original) {
@@ -4604,8 +4677,12 @@
             restoreOk = true;
           }
         }
-        const rec = out !== base ? out : null;
-        return { rec: rec, art: finalArt, cur: cur, original: original, changed: changed, restored: original == null ? false : restoreOk };
+        let rec = out !== base ? out : null;
+        if (rec && mergedAny) {
+          const prevRids = base && base.hideUnlocked && Array.isArray(base.hideUnlocked.rids) ? base.hideUnlocked.rids : [];
+          rec = Object.assign({}, rec, { hideUnlocked: { rids: Array.from(new Set(prevRids.concat(doneRids))), at: Date.now() } });
+        }
+        return { rec: rec, art: finalArt, cur: cur, original: original, changed: changed, restored: original == null ? false : restoreOk, unlockedRids: doneRids };
       }
 
       // Fetched page path: merge unlocked extras into the page's extracted recs.
@@ -4660,10 +4737,34 @@
                 cachePutPosts([res.rec]);
                 changed = true;
               }
+              if (res && res.changed && res.original == null) hub.hideReactionNote = true;
               // server keeps an unlocked reaction when none existed before (or
               // the restore failed): mirror that real state onto the live post
               if (res && res.changed && !res.restored && res.art) {
                 hideApplyLivePost(art, res.art);
+              } else if (res && res.changed && !res.art && (res.original == null || !res.restored)) {
+                // no unlocked fragment arrived for the final server state:
+                // refetch this thread page and adopt its server-rendered post,
+                // merging its extracted media into the cached record too
+                try {
+                  const r = await fetch(location.href, { credentials: 'include' });
+                  if (r.ok) {
+                    const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+                    let found = null;
+                    for (const a of doc.querySelectorAll(SEL.post)) {
+                      if (hidePostIdOf(a) === pid) { found = a; break; }
+                    }
+                    if (found) {
+                      const merged = mergePostRecord(base, extractPost(found, page, base.seq || 0));
+                      const prevRids = base.hideUnlocked && Array.isArray(base.hideUnlocked.rids) ? base.hideUnlocked.rids : [];
+                      merged.hideUnlocked = { rids: Array.from(new Set(prevRids.concat(res.unlockedRids || []))), at: Date.now() };
+                      hub.records.set(pid, merged);
+                      cachePutPosts([merged]);
+                      changed = true;
+                      hideApplyLivePost(art, found);
+                    }
+                  }
+                } catch (e) { /* single-post failure is non-fatal */ }
               }
             } catch (e) { /* single-post failure is non-fatal */ }
           }
@@ -4958,6 +5059,7 @@
             await cache.clearThread(threadKey);
             hub.records.clear();
             hub.pagesDone.clear();
+            hub.hideReactionNote = false;
             recordsVersion += 1;
             seededPage = -1;
             clearVRows(); // rebuilt records -> cached rows are stale
@@ -9081,6 +9183,7 @@
           linksObserver.observe(linksSentinel);
         }
         const notes = [];
+        if (hub.hideReactionNote) notes.push('A required reaction was left active on a post (the site does not allow removing reactions).');
         if (hub.capNotice || cache.stopPersist) notes.push('Cache cap reached — new data kept in memory only (not persisted).');
         if (hub.partialNotice) notes.push('Fetch stopped early — list is partial' + (hub.partialWhy ? ' (' + hub.partialWhy + ')' : '') + '. Press Resume to continue from where it stopped.');
         // partialNotice is runtime-only; a REVISITED thread (cached partial from

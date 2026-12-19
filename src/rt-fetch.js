@@ -22,6 +22,7 @@
           await cache.clearThread(threadKey);
           hub.records.clear();
           hub.pagesDone.clear();
+          hub.hideReactionNote = false;
           recordsVersion += 1;
           seededPage = -1;
           clearVRows(); // rebuilt records -> cached rows are stale

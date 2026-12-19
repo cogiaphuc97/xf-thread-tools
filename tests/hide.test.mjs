@@ -1,7 +1,7 @@
 // Unit tests for reaction-gated hidden-section helpers (src/hide.mjs, 0.45.0).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { hiddenReactionPick, mergePostRecord } from '../src/hide.mjs';
+import { hiddenReactionPick, mergePostRecord, hiddenBlocksCovered, hideUnlockedFresh, HIDE_UNLOCK_TTL_MS } from '../src/hide.mjs';
 
 test('hiddenReactionPick picks the first required id not original and not tried', () => {
   assert.equal(hiddenReactionPick(['2'], '6', []), '2');
@@ -41,4 +41,24 @@ test('mergePostRecord merges content from unlocked states, keeps base scalars an
   assert.deepEqual(base.images, ['https://example.net/i1.png']);
   assert.deepEqual(extra.images, ['https://example.net/i2.png']);
   assert.equal(mergePostRecord(base, null), base);
+});
+
+
+// ---- unlock coverage/freshness (0.48.1) ----
+test('hiddenBlocksCovered: every block needs at least one unlocked required id', () => {
+  assert.equal(hiddenBlocksCovered([['2'], ['1']], ['2', '1']), true);
+  assert.equal(hiddenBlocksCovered([['2', '6'], ['1']], ['2']), false); // block 2 uncovered
+  assert.equal(hiddenBlocksCovered([['2', '6'], ['1']], ['6', '1']), true);
+  assert.equal(hiddenBlocksCovered([], ['1']), false); // no blocks is not covered
+  assert.equal(hiddenBlocksCovered([['0', '']], ['0', '']), false);
+  assert.deepEqual(hiddenBlocksCovered([['2']], [2]), true); // numeric ids coerce
+});
+test('hideUnlockedFresh: TTL bounds and malformed metadata', () => {
+  const now = 1000000;
+  assert.equal(hideUnlockedFresh({ rids: ['1'], at: now - 10 }, now, 1000), true);
+  assert.equal(hideUnlockedFresh({ rids: ['1'], at: now - 1000 }, now, 1000), false);
+  assert.equal(hideUnlockedFresh({ rids: ['1'], at: now + 5 }, now, 1000), false);
+  assert.equal(hideUnlockedFresh({ rids: [], at: now }, now, 1000), false);
+  assert.equal(hideUnlockedFresh(null, now, 1000), false);
+  assert.equal(hideUnlockedFresh({ rids: ['1'], at: 1 }, 1 + HIDE_UNLOCK_TTL_MS + 1), false);
 });

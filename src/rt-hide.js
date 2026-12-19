@@ -35,6 +35,17 @@
       return ids;
     }
 
+    function hideBlockReqLists(root) {
+      return hideLockedBlocks(root).map((b) => {
+        const ids = [];
+        b.querySelectorAll('[data-reaction-id]').forEach((r) => {
+          const rid = r.getAttribute('data-reaction-id');
+          if (rid && rid !== '0') ids.push(rid);
+        });
+        return ids;
+      });
+    }
+
     function hidePostIdOf(art) {
       const dc = art.getAttribute('data-content') || '';
       return dc.indexOf('post-') === 0 ? dc.slice(5) : dc;
@@ -126,7 +137,7 @@
       qs.set('_xfRequestUri', location.pathname + location.search);
       if (tok) qs.set('_xfToken', tok);
       const url = baseUrl + '&' + qs.toString();
-      for (let attempt = 0; attempt < 2; attempt++) {
+      for (let attempt = 0; attempt < 3; attempt++) {
         try {
           const res = await fetch(url, {
             credentials: 'include',
@@ -155,7 +166,7 @@
             }
           }
         } catch (e) { /* retry once */ }
-        if (attempt === 0) await sleep(400);
+        if (attempt < 2) await sleep(attempt === 0 ? 400 : 1200);
       }
       return null;
     }
@@ -189,13 +200,17 @@
       const postId = hidePostIdOf(art);
       if (!postId) return null;
       const original = hideOriginalReaction(art);
+      const prior = base && base.hideUnlocked;
+      if (prior && hideUnlockedFresh(prior, Date.now()) && hiddenBlocksCovered(hideBlockReqLists(art), prior.rids)) return null;
       const tried = [];
+      const doneRids = [];
       let cur = original;
       let artNow = art;
       let finalArt = null;
       let out = base;
       let changed = false;
       let restoreOk = false;
+      let mergedAny = false;
       try {
         for (;;) {
           if (shouldStop && shouldStop()) break;
@@ -207,6 +222,7 @@
           const res = await hideReactPost(ctl, rid);
           if (!res || !res.ok) break;
           cur = rid;
+          doneRids.push(rid);
           changed = true;
           if (settings.delayMs > 0) await sleep(settings.delayMs);
           const next = await hideFetchUnlocked(ctl, postId);
@@ -214,6 +230,18 @@
           artNow = next.art;
           finalArt = next.art;
           out = mergePostRecord(out, extractPost(next.art, pageN, seq));
+          mergedAny = true;
+        }
+        // a reaction switch without any unlocked fragment yet: one recovery
+        // read while the required reaction is still active (before restore)
+        if (changed && !finalArt && !(shouldStop && shouldStop())) {
+          const rec2 = await hideFetchUnlocked(ctl, postId);
+          if (rec2) {
+            finalArt = rec2.art;
+            artNow = rec2.art;
+            out = mergePostRecord(out, extractPost(rec2.art, pageN, seq));
+            mergedAny = true;
+          }
         }
       } finally {
         if (changed && original != null && cur !== original) {
@@ -225,8 +253,12 @@
           restoreOk = true;
         }
       }
-      const rec = out !== base ? out : null;
-      return { rec: rec, art: finalArt, cur: cur, original: original, changed: changed, restored: original == null ? false : restoreOk };
+      let rec = out !== base ? out : null;
+      if (rec && mergedAny) {
+        const prevRids = base && base.hideUnlocked && Array.isArray(base.hideUnlocked.rids) ? base.hideUnlocked.rids : [];
+        rec = Object.assign({}, rec, { hideUnlocked: { rids: Array.from(new Set(prevRids.concat(doneRids))), at: Date.now() } });
+      }
+      return { rec: rec, art: finalArt, cur: cur, original: original, changed: changed, restored: original == null ? false : restoreOk, unlockedRids: doneRids };
     }
 
     // Fetched page path: merge unlocked extras into the page's extracted recs.
@@ -281,10 +313,34 @@
               cachePutPosts([res.rec]);
               changed = true;
             }
+            if (res && res.changed && res.original == null) hub.hideReactionNote = true;
             // server keeps an unlocked reaction when none existed before (or
             // the restore failed): mirror that real state onto the live post
             if (res && res.changed && !res.restored && res.art) {
               hideApplyLivePost(art, res.art);
+            } else if (res && res.changed && !res.art && (res.original == null || !res.restored)) {
+              // no unlocked fragment arrived for the final server state:
+              // refetch this thread page and adopt its server-rendered post,
+              // merging its extracted media into the cached record too
+              try {
+                const r = await fetch(location.href, { credentials: 'include' });
+                if (r.ok) {
+                  const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+                  let found = null;
+                  for (const a of doc.querySelectorAll(SEL.post)) {
+                    if (hidePostIdOf(a) === pid) { found = a; break; }
+                  }
+                  if (found) {
+                    const merged = mergePostRecord(base, extractPost(found, page, base.seq || 0));
+                    const prevRids = base.hideUnlocked && Array.isArray(base.hideUnlocked.rids) ? base.hideUnlocked.rids : [];
+                    merged.hideUnlocked = { rids: Array.from(new Set(prevRids.concat(res.unlockedRids || []))), at: Date.now() };
+                    hub.records.set(pid, merged);
+                    cachePutPosts([merged]);
+                    changed = true;
+                    hideApplyLivePost(art, found);
+                  }
+                }
+              } catch (e) { /* single-post failure is non-fatal */ }
             }
           } catch (e) { /* single-post failure is non-fatal */ }
         }

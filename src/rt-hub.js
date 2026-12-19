@@ -10,7 +10,8 @@
       pagesDone: new Set(),          // fetched page numbers (resume support)
       capNotice: false,
       partialNotice: false,
-      partialWhy: ''
+      partialWhy: '',
+      hideReactionNote: false
     };
     let recordsVersion = 0;          // bumped on every records mutation
     let posMap = null;

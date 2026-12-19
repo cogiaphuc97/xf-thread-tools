@@ -352,6 +352,7 @@
         linksObserver.observe(linksSentinel);
       }
       const notes = [];
+      if (hub.hideReactionNote) notes.push('A required reaction was left active on a post (the site does not allow removing reactions).');
       if (hub.capNotice || cache.stopPersist) notes.push('Cache cap reached — new data kept in memory only (not persisted).');
       if (hub.partialNotice) notes.push('Fetch stopped early — list is partial' + (hub.partialWhy ? ' (' + hub.partialWhy + ')' : '') + '. Press Resume to continue from where it stopped.');
       // partialNotice is runtime-only; a REVISITED thread (cached partial from

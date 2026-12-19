@@ -124,6 +124,8 @@ ${threadNo === '8801' && n === 1 ? nav : ''}
 
 function startServer() {
   const pagesHit = [];
+  let failCheckOnce = 0;
+  let failCheckAll = false;
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
     const pm = u.pathname.match(/^\/threads\/(8801|8802)\/(?:page-(\d+))?\/?$/);
@@ -163,6 +165,8 @@ function startServer() {
       if (cm) {
         const id = cm[1];
         log.push({ m: 'GET', kind: 'check', id });
+        if (failCheckAll) { res.statusCode = 500; res.end('check failed'); return; }
+        if (failCheckOnce > 0) { failCheckOnce--; res.statusCode = 500; res.end('check failed'); return; }
         const content = ALL_POSTS[id] ? postHtml(id) : '';
         if (u.searchParams.get('_xfResponseType') === 'json' || /application\/json/.test(req.headers.accept || '')) {
           res.setHeader('content-type', 'application/json; charset=utf-8');
@@ -187,7 +191,8 @@ function startServer() {
     res.statusCode = 404;
     res.end('nope');
   });
-  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port, pagesHit })));
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port, pagesHit,
+    setFailCheckOnce(n) { failCheckOnce = n | 0; }, setFailCheckAll(v) { failCheckAll = !!v; } })));
 }
 
 function connect(wsUrl) {
@@ -238,7 +243,8 @@ const READ_RECS = `(async () => {
   return recs.map((r) => ({
     postId: r.postId, author: r.author, reactionCount: r.reactionCount,
     images: (r.images || []).map((u) => u.replace(/^http:\\/\\/127\\.0\\.0\\.1:\\d+\\/img\\//, '')),
-    videos: r.videos || [], embeds: r.embeds || []
+    videos: r.videos || [], embeds: r.embeds || [],
+    hideUnlocked: r.hideUnlocked || null
   }));
 })()`;
 
@@ -250,7 +256,7 @@ const EXPECT = {
 async function main() {
   rmSync(TMP, { recursive: true, force: true });
   mkdirSync(TMP + '/profile', { recursive: true });
-  const { server, port, pagesHit } = await startServer();
+  const { server, port, pagesHit, setFailCheckOnce, setFailCheckAll } = await startServer();
 
   const chrome = spawn(CHROME, [
     '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
@@ -307,6 +313,8 @@ async function main() {
     check('reaction prompt emoji images are not extracted as media', (recs || []).every((r) => !(r.images || []).some((u) => /emoji-/.test(u))), JSON.stringify(recs));
     check('hide-bbcode site never fetches pages after page 1 (no page-2 request, no page-2 records)', !byId.get('103') && !byId.get('104') && !pagesHit.some((x) => x === '8801:2' || x === '8802:2'), JSON.stringify({ pagesHit, recs: (recs || []).map((r) => r.postId) }));
     check('merged post keeps the original reaction count (scalar not overwritten by unlocked state)', (byId.get('101') || {}).reactionCount === 7, 'rc=' + (byId.get('101') || {}).reactionCount);
+    const hu1 = (byId.get('101') || {}).hideUnlocked || null;
+    check('unlock coverage metadata persisted on the merged record (rids 2 + 1, fresh timestamp)', !!hu1 && Array.isArray(hu1.rids) && hu1.rids.includes('2') && hu1.rids.includes('1') && hu1.at > 0, JSON.stringify(hu1));
 
     // network shape: POST react (csrf + XRW), check-hide GET, restore last
     const reactLog = log.filter((l) => l.kind === 'react');
@@ -333,6 +341,7 @@ async function main() {
     // The script must not try to remove it; the reaction stays active and the
     // live thread post is replaced with the unlocked server-rendered HTML.
     log.length = 0;
+    setFailCheckAll(true); // every check-hide 500s: exercise the page-refetch fallback
     await cdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/threads/8802/` });
     await sleep(1200);
     await ev(cdp, `localStorage.setItem('xft_xfThreadTools:settings', JSON.stringify({ autoFetch: 1, delayMs: 0, rowCap: 500, chunkSize: 50 })); true`);
@@ -356,6 +365,38 @@ async function main() {
       await sleep(250);
     }
     check('panel shows the newly unlocked OP media (1 cell, like-201.png)', cells2.length === 1 && /like-201\.png$/.test(cells2[0]), JSON.stringify(cells2.map((u) => (u.match(/[^/]+$/) || [''])[0])));
+    const ch2 = log.filter((l) => l.kind === 'check' && l.id === '201').length;
+    check('check-hide failures retried, then page-refetch fallback still unlocked the live DOM', ch2 >= 4 && !!dom2 && dom2.visible === 1 && dom2.img === true, 'check-hide GETs=' + ch2);
+    const note2 = await ev(cdp, `(() => { const n = document.querySelector('#xft-panel .xft-note'); return n ? { vis: getComputedStyle(n).display !== 'none', text: n.textContent } : null; })()`);
+    check('panel shows the reaction-left-active note when the OP had no prior reaction', !!note2 && note2.vis && /required reaction was left active/.test(note2.text), JSON.stringify(note2));
+    let hu201 = null;
+    for (let i = 0; i < 20; i++) {
+      const recsAfter = await ev(cdp, READ_RECS);
+      hu201 = (recsAfter.find((r) => String(r.postId) === '201') || {}).hideUnlocked || null;
+      if (hu201 && Array.isArray(hu201.rids) && hu201.rids.includes('1')) break;
+      await sleep(150);
+    }
+    check('page-refetch fallback persists unlock coverage metadata for post 201', !!hu201 && Array.isArray(hu201.rids) && hu201.rids.includes('1'), JSON.stringify(hu201));
+
+    // ---- revisit 8801: cached unlock coverage must skip reaction churn ----
+    setFailCheckAll(false);
+    log.length = 0;
+    await cdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/threads/8801/` });
+    await sleep(1200);
+    const inj3 = await cdp.send('Runtime.evaluate', { expression: inject });
+    if (inj3.exceptionDetails) console.log('INJECT3 EXCEPTION:', JSON.stringify((inj3.exceptionDetails.exception || {}).description || '').slice(0, 600));
+    await sleep(1200);
+    const revisitReact = log.filter((l) => l.kind === 'react' && l.id === '101');
+    const revisitCheck = log.filter((l) => l.kind === 'check' && l.id === '101');
+    check('revisit with fresh cached unlock coverage emits no reaction/check-hide churn', revisitReact.length === 0 && revisitCheck.length === 0, JSON.stringify({ react: revisitReact, check: revisitCheck }));
+    await ev(cdp, `(() => { const b = document.getElementById('xft-edge-btn'); if (b) b.click(); return true; })()`);
+    let cells3 = [];
+    for (let i = 0; i < 40; i++) {
+      cells3 = await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-cell')].map((c) => c.dataset.xftUrl || (c.querySelector('img') ? c.querySelector('img').getAttribute('data-xft-url') || '' : '')).filter(Boolean)`);
+      if (cells3.length >= 3) break;
+      await sleep(250);
+    }
+    check('revisit still shows all 3 merged OP media from cache', cells3.length === 3 && cells3.every((u) => /(hot|love|like)-101\.png$/.test(u)), 'cells=' + cells3.length);
 
     const fails = results.filter((r) => !r.ok).length;
     console.log(fails ? '\n' + fails + ' FAIL' : '\nALL PASS');

@@ -213,10 +213,22 @@
       const page = getCurrentPage();
       if (seededPage === page) return;
       const recs = extractPostsFromDoc(document, page);
-      for (const r of recs) hub.records.set(r.postId, r);
+      const out = [];
+      for (const r of recs) {
+        const prev = hub.records.get(r.postId);
+        let next = r;
+        // keep previously merged reaction-gated content + its coverage
+        // metadata when the live DOM re-seeds a locked post on revisit
+        if (prev && prev.hideUnlocked) {
+          next = mergePostRecord(r, prev);
+          next.hideUnlocked = prev.hideUnlocked;
+        }
+        hub.records.set(r.postId, next);
+        out.push(next);
+      }
       seededPage = page;
       recordsVersion += 1;
-      cachePutPosts(recs); // step 5b: postId keyPath dedupes at write
+      cachePutPosts(out); // step 5b: postId keyPath dedupes at write
     }
 
     function measure(rec) {
