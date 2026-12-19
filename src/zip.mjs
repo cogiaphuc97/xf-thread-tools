@@ -129,3 +129,10 @@ export function zipStoreU8(files) {
   return concatU8(parts.concat([cd, zipEocd(files.length, cd.length, off)]));
 }
 
+
+
+// Visible-links export filename: thread title + ' links.txt'.
+export function linksExportName(title) {
+  const base = cleanThreadTitle(title || '') || 'thread';
+  return safeOuterName(base + ' links') + '.txt';
+}

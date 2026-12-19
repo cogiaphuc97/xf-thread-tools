@@ -168,6 +168,22 @@
       });
     }
 
+    function currentLinksList() {
+      const pd = panelData();
+      const items = [];
+      let lord = 0;
+      for (const r of pd.orderedShown) {
+        for (const url of r.links) {
+          if (pd.boiler.has(url)) continue;
+          items.push({ r: r, url: url, pos: pd.posMap.get(r.postId) || 0, kind: 'link', ord: lord++ });
+        }
+      }
+      return applyLinkFilters(orderItems(items, settings.mediaOrder), {
+        query: linkSearchEl ? linkSearchEl.value : '',
+        users: linkUserSel,
+        domains: linkDomainSel
+      });
+    }
     function currentMediaFilter() {
       return { query: mediaSearchEl ? mediaSearchEl.value : '', users: mediaUserSel, hosts: mediaHostSel };
     }

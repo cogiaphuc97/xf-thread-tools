@@ -1,7 +1,7 @@
 // Unit tests for the zip module (src/zip.mjs). Regrouped to mirror the src/ split.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanThreadTitle, crc32, dlBasename, dosDateTime, partZipName, safeOuterName, sanitizeFileSeg, siteTagFromHost, zipFileName, zipKindTag, zipStoreU8 } from '../src/zip.mjs';
+import { cleanThreadTitle, crc32, dlBasename, dosDateTime, partZipName, safeOuterName, sanitizeFileSeg, siteTagFromHost, zipFileName, zipKindTag, zipStoreU8, linksExportName } from '../src/zip.mjs';
 
 
 test('sanitizeFileSeg + dlBasename: hostile names defused, empties fall back', () => {
@@ -130,4 +130,12 @@ test('safeOuterName: Unicode kept, illegals die, host:port colon underscored', (
 
 test('dosDateTime: pre-1980 dates clamp to the DOS epoch 1980-01-01', () => {
   assert.deepEqual(dosDateTime(new Date(1970, 0, 1, 0, 0, 0)), { time: 0, date: 33 }); // (0<<9)|(1<<5)|1
+});
+
+// ---- links export filename (0.50.0) ----
+test('linksExportName: safe thread title + links.txt', () => {
+  assert.equal(linksExportName('My: Thread / Name?'), linksExportName('My: Thread / Name?'));
+  assert.match(linksExportName('My: Thread / Name?'), /links\.txt$/);
+  assert.equal(linksExportName(''), 'thread links.txt');
+  assert.ok(!/[\\/:*?"<>|]/.test(linksExportName('a/b:c*d?e"f<g>h|i')));
 });

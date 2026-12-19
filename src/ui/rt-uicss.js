@@ -234,6 +234,7 @@ input.xft-set-check:focus-visible{outline:none;box-shadow:var(--xft-focus-soft)}
 .xft-body::-webkit-scrollbar-track{background:transparent}
 .xft-linksbar{display:flex;align-items:center;gap:var(--xft-sp-4);padding:var(--xft-sp-4) var(--xft-sp-5);border-bottom:1px solid hsl(var(--xft-c-line));background:hsl(var(--xft-c-surface-1));flex:none}
 .xft-linksbar[hidden]{display:none}
+.xft-linksbar>.xft-btn{flex:none}
 .xft-filter{position:relative}
 .xft-lrow{display:grid;grid-template-columns:150px minmax(0,1fr);gap:var(--xft-sp-4);align-items:center;padding:var(--xft-sp-3) var(--xft-sp-1);border-bottom:1px solid hsl(var(--xft-c-line)/.7);min-height:34px}
 .xft-lrow-first{padding-top:var(--xft-sp-4)}

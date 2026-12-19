@@ -117,6 +117,19 @@
         }
         return vals;
       }, () => linkDomainSel, (s) => { linkDomainSel = s; renderPanelBody(); }));
+      let copyAllEl = null;
+      copyAllEl = uiButton({ label: 'Copy all', icon: 'copy', size: 'sm', className: 'xft-btn xft-lcopyall', title: 'Copy visible links', onClick: () => {
+        const lines = currentLinksList().map((it) => it.url);
+        copyToClipboard(lines.join('\n'), copyAllEl)();
+      } });
+      bar.appendChild(copyAllEl);
+      const exportEl = uiButton({ label: 'Export', icon: 'download', size: 'sm', className: 'xft-btn xft-lexport', title: 'Export visible links as .txt', onClick: () => {
+        const lines = currentLinksList().map((it) => it.url);
+        if (!lines.length) return;
+        const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/plain' });
+        dlSaveBlobAs(blob, linksExportName(threadTitleRaw()));
+      } });
+      bar.appendChild(exportEl);
       return bar;
     }
 

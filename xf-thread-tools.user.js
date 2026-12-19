@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.49.0
+// @version      0.50.0
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -1184,6 +1184,12 @@
     }
     const cd = concatU8(cds);
     return concatU8(parts.concat([cd, zipEocd(files.length, cd.length, off)]));
+  }
+  
+  // Visible-links export filename: thread title + ' links.txt'.
+  function linksExportName(title) {
+    const base = cleanThreadTitle(title || '') || 'thread';
+    return safeOuterName(base + ' links') + '.txt';
   }
   /* ==== pure module: dlplan ==== */
   // dlplan: Pure download planning: job list from media items (dedup, seq-prefixed names, kind routing), chunk plans for Range parts, failure classification, per-origin burst verdict from rolling history. (split from the single-file userscript; see scripts/modules.json)
@@ -3854,6 +3860,7 @@
   .xft-body::-webkit-scrollbar-track{background:transparent}
   .xft-linksbar{display:flex;align-items:center;gap:var(--xft-sp-4);padding:var(--xft-sp-4) var(--xft-sp-5);border-bottom:1px solid hsl(var(--xft-c-line));background:hsl(var(--xft-c-surface-1));flex:none}
   .xft-linksbar[hidden]{display:none}
+  .xft-linksbar>.xft-btn{flex:none}
   .xft-filter{position:relative}
   .xft-lrow{display:grid;grid-template-columns:150px minmax(0,1fr);gap:var(--xft-sp-4);align-items:center;padding:var(--xft-sp-3) var(--xft-sp-1);border-bottom:1px solid hsl(var(--xft-c-line)/.7);min-height:34px}
   .xft-lrow-first{padding-top:var(--xft-sp-4)}
@@ -9036,6 +9043,22 @@
         });
       }
 
+      function currentLinksList() {
+        const pd = panelData();
+        const items = [];
+        let lord = 0;
+        for (const r of pd.orderedShown) {
+          for (const url of r.links) {
+            if (pd.boiler.has(url)) continue;
+            items.push({ r: r, url: url, pos: pd.posMap.get(r.postId) || 0, kind: 'link', ord: lord++ });
+          }
+        }
+        return applyLinkFilters(orderItems(items, settings.mediaOrder), {
+          query: linkSearchEl ? linkSearchEl.value : '',
+          users: linkUserSel,
+          domains: linkDomainSel
+        });
+      }
       function currentMediaFilter() {
         return { query: mediaSearchEl ? mediaSearchEl.value : '', users: mediaUserSel, hosts: mediaHostSel };
       }
@@ -9910,6 +9933,19 @@
           }
           return vals;
         }, () => linkDomainSel, (s) => { linkDomainSel = s; renderPanelBody(); }));
+        let copyAllEl = null;
+        copyAllEl = uiButton({ label: 'Copy all', icon: 'copy', size: 'sm', className: 'xft-btn xft-lcopyall', title: 'Copy visible links', onClick: () => {
+          const lines = currentLinksList().map((it) => it.url);
+          copyToClipboard(lines.join('\n'), copyAllEl)();
+        } });
+        bar.appendChild(copyAllEl);
+        const exportEl = uiButton({ label: 'Export', icon: 'download', size: 'sm', className: 'xft-btn xft-lexport', title: 'Export visible links as .txt', onClick: () => {
+          const lines = currentLinksList().map((it) => it.url);
+          if (!lines.length) return;
+          const blob = new Blob([lines.join('\n') + '\n'], { type: 'text/plain' });
+          dlSaveBlobAs(blob, linksExportName(threadTitleRaw()));
+        } });
+        bar.appendChild(exportEl);
         return bar;
       }
 
