@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.47.0
+// @version      0.47.1
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -6659,10 +6659,12 @@
       // zero resolved is a fetch failure (cooldown, tile stays); a partial
       // set stays session-only — same truncation rule as the API walk.
       function expandCyberdropAlbum(url, ids, title) {
-        const api = gofileApiOrigin(url);
+        // the per-file info API lives on the album page's own origin (the same
+        // host the /a/<id> page came from); no separate api.<domain> assumption
         let origin = '';
         try { origin = new URL(url).origin; } catch (e) {}
-        if (!api || !origin || !ids.length) { albumDone(url, null, true, ''); return; }
+        if (!origin || !ids.length) { albumDone(url, null, true, ''); return; }
+        const api = origin;
         const kids = [];
         const seen = new Set();
         let i = 0;

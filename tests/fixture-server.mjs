@@ -178,7 +178,7 @@ export function startFixtureServer({ pages = 30, perPage = 50, port = 0, portAlb
     if (req.method === 'OPTIONS') {
       ACAO(res);
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'content-type,authorization,x-website-token,x-bl,referer');
+      res.setHeader('Access-Control-Allow-Headers', 'content-type,authorization,x-website-token,x-bl,referer,x-xft-referer');
       res.statusCode = 204;
       res.end();
       return;
@@ -277,7 +277,10 @@ export function startFixtureServer({ pages = 30, perPage = 50, port = 0, portAlb
     }
     if (/^\/api\/file\/info\/c[123]$/.test(u.pathname)) {
       const id = u.pathname.split('/').pop();
-      const ref = req.headers.referer || '';
+      // GM_xmlhttpRequest can set Referer cross-origin; the probe's fetch
+      // stub cannot (the fetch spec drops a cross-origin referrer init), so
+      // the stub mirrors the privileged header into x-xft-referer
+      const ref = req.headers['x-xft-referer'] || req.headers.referer || '';
       // cross-origin fetch DOWNGRADES an explicit referrer to origin-only
       // (strict-origin-when-cross-origin) — accept both forms
       const albumOk = ref === 'http://127.0.0.1:' + albumPort || ref.indexOf('http://127.0.0.1:' + albumPort + '/') === 0;

@@ -35,6 +35,7 @@ window.GM_xmlhttpRequest = function (o) {
   const t = o.timeout ? setTimeout(() => { try { ctl.abort(); } catch (e) {} if (o.ontimeout) o.ontimeout(); }, o.timeout) : 0;
   const hs = Object.assign({}, o.headers || {});
   const ref = hs.Referer; delete hs.Referer;
+  if (ref) hs['X-Xft-Referer'] = ref; // simulate GM's privileged Referer header
   fetch(o.url, { method: o.method || 'GET', signal: ctl.signal, headers: hs, referrer: ref, credentials: 'omit' })
     .then(async (r) => {
       clearTimeout(t);
