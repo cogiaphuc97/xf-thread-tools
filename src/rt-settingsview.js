@@ -62,6 +62,7 @@
       const advRows = [];
 
       const inAuto = mkCheck(general, 'Auto fetch on load', settings.autoFetch).inp;
+      const inAutoMax = mkField(general, 'Auto-fetch page limit (0 = all)', settings.autoFetchMaxPages).inp;
       const inAnim = mkCheck(general, 'Force animations', settings.forceAnimations).inp;
       const inSuk = mkCheck(general, 'Torrent search on posts', settings.sukebeiSearch).inp;
       const inDelay = mkField(general, 'Fetch delay (ms)', settings.delayMs).inp;
@@ -81,6 +82,8 @@
           return isFinite(n) && n > 0 ? n : def;
         };
         settings.autoFetch = inAuto.checked ? 1 : 0;
+        const autoMax = parseInt(inAutoMax.value, 10);
+        settings.autoFetchMaxPages = isFinite(autoMax) && autoMax > 0 ? autoMax : 0;
         settings.forceAnimations = inAnim.checked ? 1 : 0;
         settings.sukebeiSearch = inSuk.checked ? 1 : 0;
         settings.delayMs = num(inDelay.value, DEFAULT_SETTINGS.delayMs);
@@ -100,6 +103,7 @@
       // until Save, so it needs no confirmation dialog
       const reset = uiButton({ label: 'Reset to defaults', onClick: () => {
         inAuto.ui({ checked: !!DEFAULT_SETTINGS.autoFetch });
+        inAutoMax.ui({ value: String(DEFAULT_SETTINGS.autoFetchMaxPages) });
         inAnim.ui({ checked: !!DEFAULT_SETTINGS.forceAnimations });
         inSuk.ui({ checked: !!DEFAULT_SETTINGS.sukebeiSearch });
         inDelay.ui({ value: String(DEFAULT_SETTINGS.delayMs) });

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.50.1
+// @version      0.50.2
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -39,7 +39,8 @@
     chunkSize: 50,               // sorted-view render chunk
     rowCap: 500,                 // panel rows rendered before "show more" (Links tab)
     capBytes: DEFAULT_CAP_BYTES, // IndexedDB persistence cap
-    autoFetch: 1,                // 1 = fetch the whole thread in background on page load
+    autoFetch: 1,                // 1 = fetch the thread in background on page load
+    autoFetchMaxPages: 0,        // 0 = auto-fetch all pages; >0 caps background auto-fetch at this page count (Resume/Sort fetch the rest)
     sukebeiSearch: 1,            // 1 = a per-post torrent-search bar on posts whose text carries media codes
     basePath: '',                // '' = auto-detect the subpath the thread route sits under; '/forum' style override for exotic mounts
     forceAnimations: 0,          // 1 = run UI animations even under prefers-reduced-motion
@@ -879,6 +880,15 @@
     const byLatest = (a, b) => ((val(b).pageN || 1) - (val(a).pageN || 1)) || ((b.pos - a.pos) || (b.ord - a.ord));
     const byReact = (a, b) => ((val(b).reactionCount || 0) - (val(a).reactionCount || 0)) || tie(a, b);
     return items.slice().sort(mode === 'react' ? byReact : byLatest);
+  }
+  
+  // Auto-fetch page limit (pure): pageCount when maxPages <= 0 or pageCount <= 0,
+  // else the smaller of the two. 0/absent maxPages preserves full auto-fetch.
+  function autoFetchPageLimit(pageCount, maxPages) {
+    const pc = typeof pageCount === 'number' && isFinite(pageCount) ? pageCount : 0;
+    const max = typeof maxPages === 'number' && isFinite(maxPages) ? maxPages : 0;
+    if (max <= 0 || pc <= 0) return pc;
+    return Math.min(pc, max);
   }
   /* ==== pure module: embed ==== */
   // embed: Pure video-host carriers: embed poster parse, sign-endpoint URL/response shapes, view-API parse, video file-page carrier parse, /v/ /f/ /d/ URL shapes, gif-host media-API parse. (split from the single-file userscript; see scripts/modules.json)
@@ -4207,6 +4217,9 @@
 
       const settings = Object.assign({}, DEFAULT_SETTINGS, readStore(SETTINGS_KEY, {}));
       settings.aiKey = readAiKey();
+      // auto-fetch page limit: non-negative integer; invalid/negative/absent -> 0 (unlimited)
+      const afm = Number(settings.autoFetchMaxPages);
+      settings.autoFetchMaxPages = isFinite(afm) && afm > 0 ? Math.floor(afm) : 0;
       // albumHosts (0.26): tolerate garbage — keep trimmed lowercase non-empty
       // substrings only, so a mistyped settings blob can never break routing
       if (!Array.isArray(settings.albumHosts)) settings.albumHosts = [];
@@ -5146,7 +5159,7 @@
       function threadUrl(suffix) {
         return location.origin + settings.basePath + '/' + route.prefix + '/' + route.seg + suffix;
       }
-      async function runFetch(force) {
+      async function runFetch(force, maxPages) {
         hub.fetchRunning = true;
         hub.abortRef = { aborted: false };
         // paint the busy state AT START (spinner + Stop enabled): waiting for
@@ -5179,10 +5192,35 @@
           await hideLiveUnlockStart(!!force);
           // hide-bbcode sites: only page 1 holds the original post — stop after it
           const total = hideSiteOpOnly(document) ? 1 : hub.meta.pageCount;
+          const fetchEnd = autoFetchPageLimit(total, maxPages);
           hub.meta.pageCount = total;
           hub.progress = { done: 0, total: total };
+          // all pages in this run's range already cached: skip the loop/net
+          // (a limited auto-fetch kick on a paused thread must not re-notify)
+          if (!force) {
+            let allCached = true;
+            for (let n = 1; n <= fetchEnd; n++) if (!hub.pagesDone.has(n)) { allCached = false; break; }
+            if (allCached) {
+              hub.progress.done = fetchEnd;
+              if (fetchEnd < total) {
+                hub.meta.complete = false;
+                hub.partialNotice = true;
+                hub.partialWhy = 'auto-fetch limit reached (' + fetchEnd + '/' + total + ' pages)';
+              } else {
+                hub.meta.complete = !cache.stopPersist;
+                if (hub.meta.complete) { hub.partialNotice = false; hub.partialWhy = ''; }
+              }
+              hub.meta.fetchedAt = Date.now();
+              hub.meta.postIds = orderedRecords().map((r) => r.postId);
+              hub.meta.pagesDone = Array.from(hub.pagesDone);
+              hub.meta.extractVersion = EXTRACT_VERSION;
+              cache.putThreadMeta(hub.meta).catch(() => {});
+              notify();
+              return;
+            }
+          }
           notify();
-          for (let n = 1; n <= total; n++) {
+          for (let n = 1; n <= fetchEnd; n++) {
             if (hub.abortRef.aborted) break;
             if (n === seededPage) { hub.progress.done = n; notify(); continue; }
             if (!force && hub.pagesDone.has(n)) { hub.progress.done = n; notify(); continue; } // resume: page already cached
@@ -5219,13 +5257,18 @@
             hub.pagesDone.add(n);
             hub.progress.done = n;
             notify();
-            if (n < total && !hub.abortRef.aborted && settings.delayMs > 0) await sleep(settings.delayMs);
+            if (n < fetchEnd && !hub.abortRef.aborted && settings.delayMs > 0) await sleep(settings.delayMs);
           }
+          const reachedEnd = fetchEnd >= total;
           const complete =
-            (!hub.abortRef.aborted && !warned && !cache.stopPersist) ||
+            (!hub.abortRef.aborted && !warned && !cache.stopPersist && reachedEnd) ||
             (total === 1 && (seededPage === 1 || hub.pagesDone.has(1)));
           hub.meta.complete = complete;
-          if (complete) { hub.partialNotice = false; hub.partialWhy = ''; } // a finished run clears the stale stop notice
+          if (fetchEnd < total && !hub.abortRef.aborted && !warned) {
+            hub.meta.complete = false;
+            hub.partialNotice = true;
+            hub.partialWhy = 'auto-fetch limit reached (' + fetchEnd + '/' + total + ' pages)';
+          } else if (complete) { hub.partialNotice = false; hub.partialWhy = ''; } // a finished run clears the stale stop notice
           hub.meta.fetchedAt = Date.now();
           hub.meta.postIds = orderedRecords().map((r) => r.postId);
           hub.meta.pagesDone = Array.from(hub.pagesDone);
@@ -9412,6 +9455,7 @@
         const advRows = [];
 
         const inAuto = mkCheck(general, 'Auto fetch on load', settings.autoFetch).inp;
+        const inAutoMax = mkField(general, 'Auto-fetch page limit (0 = all)', settings.autoFetchMaxPages).inp;
         const inAnim = mkCheck(general, 'Force animations', settings.forceAnimations).inp;
         const inSuk = mkCheck(general, 'Torrent search on posts', settings.sukebeiSearch).inp;
         const inDelay = mkField(general, 'Fetch delay (ms)', settings.delayMs).inp;
@@ -9431,6 +9475,8 @@
             return isFinite(n) && n > 0 ? n : def;
           };
           settings.autoFetch = inAuto.checked ? 1 : 0;
+          const autoMax = parseInt(inAutoMax.value, 10);
+          settings.autoFetchMaxPages = isFinite(autoMax) && autoMax > 0 ? autoMax : 0;
           settings.forceAnimations = inAnim.checked ? 1 : 0;
           settings.sukebeiSearch = inSuk.checked ? 1 : 0;
           settings.delayMs = num(inDelay.value, DEFAULT_SETTINGS.delayMs);
@@ -9450,6 +9496,7 @@
         // until Save, so it needs no confirmation dialog
         const reset = uiButton({ label: 'Reset to defaults', onClick: () => {
           inAuto.ui({ checked: !!DEFAULT_SETTINGS.autoFetch });
+          inAutoMax.ui({ value: String(DEFAULT_SETTINGS.autoFetchMaxPages) });
           inAnim.ui({ checked: !!DEFAULT_SETTINGS.forceAnimations });
           inSuk.ui({ checked: !!DEFAULT_SETTINGS.sukebeiSearch });
           inDelay.ui({ value: String(DEFAULT_SETTINGS.delayMs) });
@@ -10654,9 +10701,17 @@
         applySukebeiSetting();
         hideLiveUnlockStart(); // reaction-gated hidden sections on the current page
         // background full-thread fetch: starts on page load, resumes partials,
-        // never waits for the user to open the panel (setting: autoFetch)
+        // never waits for the user to open the panel (setting: autoFetch).
+        // A page limit caps the auto run; an already-paused limited thread
+        // (every page 1..limit cached) starts nothing — Resume/Sort fetch the rest.
         if (settings.autoFetch && !hub.meta.complete && !currentRun) {
-          currentRun = runFetch(false).catch(() => {}).then(() => { currentRun = null; });
+          const autoLimit = settings.autoFetchMaxPages || 0;
+          let needsAuto = autoLimit === 0;
+          if (autoLimit > 0) {
+            const autoEnd = autoFetchPageLimit(hub.meta.pageCount, autoLimit);
+            for (let n = 1; n <= autoEnd; n++) if (!hub.pagesDone.has(n)) { needsAuto = true; break; }
+          }
+          if (needsAuto) currentRun = runFetch(false, settings.autoFetchMaxPages).catch(() => {}).then(() => { currentRun = null; });
         }
       })();
   }

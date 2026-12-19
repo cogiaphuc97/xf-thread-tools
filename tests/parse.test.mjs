@@ -1,7 +1,7 @@
 // Unit tests for the parse module (src/parse.mjs). Regrouped to mirror the src/ split.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyLinkFilters, applyMediaFilters, estimateSize, extractDomain, filterLinks, groupLinkItems, hostKey, orderItems, parseReactionCount, partitionLinks, sortPosts, usagePut, usageRemove } from '../src/parse.mjs';
+import { applyLinkFilters, applyMediaFilters, autoFetchPageLimit, estimateSize, extractDomain, filterLinks, groupLinkItems, hostKey, orderItems, parseReactionCount, partitionLinks, sortPosts, usagePut, usageRemove } from '../src/parse.mjs';
 
 
 // ---- parseReactionCount (AC6, live-observed forms) ----
@@ -311,4 +311,18 @@ test('applyMediaFilters: query matches url/author/album/thumb; user+host filters
   assert.deepEqual(applyMediaFilters(items, { users: new Set(['bob']), hosts: new Set(['cdn.a.test']) }).map((x) => x.url), [items[2].url]);
   assert.deepEqual(applyMediaFilters(items, { users: new Set(['nobody']) }).length, 0);
   assert.deepEqual(applyMediaFilters(null, {}), []);
+});
+
+// ---- 0.50.2: auto-fetch page limit ----
+test('autoFetchPageLimit: 0/negative means full thread; positive caps at min(pageCount, max); pageCount 0 stays 0', () => {
+  assert.equal(autoFetchPageLimit(5, 0), 5);
+  assert.equal(autoFetchPageLimit(5, -3), 5);
+  assert.equal(autoFetchPageLimit(5, undefined), 5);
+  assert.equal(autoFetchPageLimit(0, 2), 0);
+  assert.equal(autoFetchPageLimit(-1, 2), -1);
+  assert.equal(autoFetchPageLimit(5, 2), 2);
+  assert.equal(autoFetchPageLimit(5, 5), 5);
+  assert.equal(autoFetchPageLimit(2, 5), 2);
+  assert.equal(autoFetchPageLimit(1, 1), 1);
+  assert.equal(autoFetchPageLimit(1, 0), 1);
 });

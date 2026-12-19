@@ -32,7 +32,8 @@
         "applyLinkFilters",
         "sortPosts",
         "estimateSize",
-        "orderItems"
+        "orderItems",
+        "autoFetchPageLimit"
       ]
     },
     {

@@ -400,8 +400,16 @@
       applySukebeiSetting();
       hideLiveUnlockStart(); // reaction-gated hidden sections on the current page
       // background full-thread fetch: starts on page load, resumes partials,
-      // never waits for the user to open the panel (setting: autoFetch)
+      // never waits for the user to open the panel (setting: autoFetch).
+      // A page limit caps the auto run; an already-paused limited thread
+      // (every page 1..limit cached) starts nothing — Resume/Sort fetch the rest.
       if (settings.autoFetch && !hub.meta.complete && !currentRun) {
-        currentRun = runFetch(false).catch(() => {}).then(() => { currentRun = null; });
+        const autoLimit = settings.autoFetchMaxPages || 0;
+        let needsAuto = autoLimit === 0;
+        if (autoLimit > 0) {
+          const autoEnd = autoFetchPageLimit(hub.meta.pageCount, autoLimit);
+          for (let n = 1; n <= autoEnd; n++) if (!hub.pagesDone.has(n)) { needsAuto = true; break; }
+        }
+        if (needsAuto) currentRun = runFetch(false, settings.autoFetchMaxPages).catch(() => {}).then(() => { currentRun = null; });
       }
     })();

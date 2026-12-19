@@ -15,7 +15,8 @@ export const DEFAULT_SETTINGS = {
   chunkSize: 50,               // sorted-view render chunk
   rowCap: 500,                 // panel rows rendered before "show more" (Links tab)
   capBytes: DEFAULT_CAP_BYTES, // IndexedDB persistence cap
-  autoFetch: 1,                // 1 = fetch the whole thread in background on page load
+  autoFetch: 1,                // 1 = fetch the thread in background on page load
+  autoFetchMaxPages: 0,        // 0 = auto-fetch all pages; >0 caps background auto-fetch at this page count (Resume/Sort fetch the rest)
   sukebeiSearch: 1,            // 1 = a per-post torrent-search bar on posts whose text carries media codes
   basePath: '',                // '' = auto-detect the subpath the thread route sits under; '/forum' style override for exotic mounts
   forceAnimations: 0,          // 1 = run UI animations even under prefers-reduced-motion

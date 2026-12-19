@@ -1,6 +1,6 @@
 // rt-fetch: Sequential page fetch engine with retries/leash, partial resume set, ensure/ensureForSort paths.
 // Order-preserving slice of main()'s body — shares main() scope; no imports.
-    async function runFetch(force) {
+    async function runFetch(force, maxPages) {
       hub.fetchRunning = true;
       hub.abortRef = { aborted: false };
       // paint the busy state AT START (spinner + Stop enabled): waiting for
@@ -33,10 +33,35 @@
         await hideLiveUnlockStart(!!force);
         // hide-bbcode sites: only page 1 holds the original post — stop after it
         const total = hideSiteOpOnly(document) ? 1 : hub.meta.pageCount;
+        const fetchEnd = autoFetchPageLimit(total, maxPages);
         hub.meta.pageCount = total;
         hub.progress = { done: 0, total: total };
+        // all pages in this run's range already cached: skip the loop/net
+        // (a limited auto-fetch kick on a paused thread must not re-notify)
+        if (!force) {
+          let allCached = true;
+          for (let n = 1; n <= fetchEnd; n++) if (!hub.pagesDone.has(n)) { allCached = false; break; }
+          if (allCached) {
+            hub.progress.done = fetchEnd;
+            if (fetchEnd < total) {
+              hub.meta.complete = false;
+              hub.partialNotice = true;
+              hub.partialWhy = 'auto-fetch limit reached (' + fetchEnd + '/' + total + ' pages)';
+            } else {
+              hub.meta.complete = !cache.stopPersist;
+              if (hub.meta.complete) { hub.partialNotice = false; hub.partialWhy = ''; }
+            }
+            hub.meta.fetchedAt = Date.now();
+            hub.meta.postIds = orderedRecords().map((r) => r.postId);
+            hub.meta.pagesDone = Array.from(hub.pagesDone);
+            hub.meta.extractVersion = EXTRACT_VERSION;
+            cache.putThreadMeta(hub.meta).catch(() => {});
+            notify();
+            return;
+          }
+        }
         notify();
-        for (let n = 1; n <= total; n++) {
+        for (let n = 1; n <= fetchEnd; n++) {
           if (hub.abortRef.aborted) break;
           if (n === seededPage) { hub.progress.done = n; notify(); continue; }
           if (!force && hub.pagesDone.has(n)) { hub.progress.done = n; notify(); continue; } // resume: page already cached
@@ -73,13 +98,18 @@
           hub.pagesDone.add(n);
           hub.progress.done = n;
           notify();
-          if (n < total && !hub.abortRef.aborted && settings.delayMs > 0) await sleep(settings.delayMs);
+          if (n < fetchEnd && !hub.abortRef.aborted && settings.delayMs > 0) await sleep(settings.delayMs);
         }
+        const reachedEnd = fetchEnd >= total;
         const complete =
-          (!hub.abortRef.aborted && !warned && !cache.stopPersist) ||
+          (!hub.abortRef.aborted && !warned && !cache.stopPersist && reachedEnd) ||
           (total === 1 && (seededPage === 1 || hub.pagesDone.has(1)));
         hub.meta.complete = complete;
-        if (complete) { hub.partialNotice = false; hub.partialWhy = ''; } // a finished run clears the stale stop notice
+        if (fetchEnd < total && !hub.abortRef.aborted && !warned) {
+          hub.meta.complete = false;
+          hub.partialNotice = true;
+          hub.partialWhy = 'auto-fetch limit reached (' + fetchEnd + '/' + total + ' pages)';
+        } else if (complete) { hub.partialNotice = false; hub.partialWhy = ''; } // a finished run clears the stale stop notice
         hub.meta.fetchedAt = Date.now();
         hub.meta.postIds = orderedRecords().map((r) => r.postId);
         hub.meta.pagesDone = Array.from(hub.pagesDone);

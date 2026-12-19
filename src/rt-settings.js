@@ -43,6 +43,9 @@
 
     const settings = Object.assign({}, DEFAULT_SETTINGS, readStore(SETTINGS_KEY, {}));
     settings.aiKey = readAiKey();
+    // auto-fetch page limit: non-negative integer; invalid/negative/absent -> 0 (unlimited)
+    const afm = Number(settings.autoFetchMaxPages);
+    settings.autoFetchMaxPages = isFinite(afm) && afm > 0 ? Math.floor(afm) : 0;
     // albumHosts (0.26): tolerate garbage — keep trimmed lowercase non-empty
     // substrings only, so a mistyped settings blob can never break routing
     if (!Array.isArray(settings.albumHosts)) settings.albumHosts = [];

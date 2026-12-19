@@ -238,3 +238,12 @@ export function orderItems(items, mode) {
   const byReact = (a, b) => ((val(b).reactionCount || 0) - (val(a).reactionCount || 0)) || tie(a, b);
   return items.slice().sort(mode === 'react' ? byReact : byLatest);
 }
+
+// Auto-fetch page limit (pure): pageCount when maxPages <= 0 or pageCount <= 0,
+// else the smaller of the two. 0/absent maxPages preserves full auto-fetch.
+export function autoFetchPageLimit(pageCount, maxPages) {
+  const pc = typeof pageCount === 'number' && isFinite(pageCount) ? pageCount : 0;
+  const max = typeof maxPages === 'number' && isFinite(maxPages) ? maxPages : 0;
+  if (max <= 0 || pc <= 0) return pc;
+  return Math.min(pc, max);
+}
