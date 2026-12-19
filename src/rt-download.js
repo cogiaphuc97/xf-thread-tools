@@ -907,17 +907,20 @@
       }
       const pd = panelData();
       const col = collectMediaItems(pd);
+      // media-tab filters narrow grid, viewer and download identically
+      const filteredAll = applyCurrentMediaFilters(col.all);
+      const filteredItems = applyCurrentMediaFilters(col.items);
       // a non-empty selection narrows the job list (list order kept, stale
       // URLs drop out by construction); an empty selection downloads the
-      // whole active list exactly as before
+      // whole active (filtered) list
       const pick = (list) => selectedUrls.size
-        ? col.all.filter((it) => selectedUrls.has(it.url) && it.kind !== 'album')
+        ? filteredAll.filter((it) => selectedUrls.has(it.url) && it.kind !== 'album')
         : list;
       if (panelSubTab === 'album') {
         // Album-tab main download (user spec 0.21): ONE archive with a
         // folder per album, Pics/ + Videos/ inside each — never the flat
         // thread plan the All/Image/Video tabs use
-        const items = pick(col.all.filter((it) => it.album && it.kind !== 'album'));
+        const items = pick(filteredAll.filter((it) => it.album && it.kind !== 'album'));
         if (!items.length) return; // a selection made elsewhere can leave nothing on this tab
         dlBegin(buildDlJobs(items).jobs, {
           entryPlan: 'albums',
@@ -925,7 +928,7 @@
         });
         return;
       }
-      const jobs = buildDlJobs(pick(col.items)).jobs;
+      const jobs = buildDlJobs(pick(filteredItems)).jobs;
       if (jobs.length) dlBegin(jobs, null); // a selection can retire down to nothing
     }
     // per-album header button: zips exactly that album (Pics/ + Videos/

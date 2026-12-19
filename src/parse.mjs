@@ -149,6 +149,31 @@ export function applyLinkFilters(items, opts) {
 }
 
 /**
+ * Media grid filters (0.49.0, pure): search query matches URL, author, album
+ * URL or poster URL (case-insensitive); users/hosts are Sets (null = no
+ * filter). Preserves input order; input untouched.
+ */
+export function applyMediaFilters(items, opts) {
+  const o = opts || {};
+  const q = typeof o.query === 'string' ? o.query.trim().toLowerCase() : '';
+  const users = o.users instanceof Set ? o.users : null;
+  const hosts = o.hosts instanceof Set ? o.hosts : null;
+  const out = [];
+  for (const it of Array.isArray(items) ? items : []) {
+    if (!it) continue;
+    const r = it.r || {};
+    if (q) {
+      const hay = [it.url, r.author, it.album, it.thumb].map((x) => String(x || '').toLowerCase()).join('\n');
+      if (hay.indexOf(q) === -1) continue;
+    }
+    if (users && !users.has(r.author || '')) continue;
+    if (hosts && !hosts.has(extractDomain(it.url))) continue;
+    out.push(it);
+  }
+  return out;
+}
+
+/**
  * Sort post records: reactionCount desc, zero-reaction posts last,
  * ties keep thread (input) order. Returns a new array; input untouched.
  */

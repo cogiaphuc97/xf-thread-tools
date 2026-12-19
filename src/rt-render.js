@@ -168,6 +168,16 @@
       });
     }
 
+    function currentMediaFilter() {
+      return { query: mediaSearchEl ? mediaSearchEl.value : '', users: mediaUserSel, hosts: mediaHostSel };
+    }
+    function applyCurrentMediaFilters(items) {
+      return applyMediaFilters(items, currentMediaFilter());
+    }
+    function mediaFilterNarrowed() {
+      return !!((mediaSearchEl && mediaSearchEl.value.trim()) || mediaUserSel || mediaHostSel);
+    }
+
     function renderPanelBody() {
       if (!panelIsOpen() || !panelBodyEl) return;
       if (panelTab === 'ai') { renderAiTab(); return; }
@@ -185,7 +195,9 @@
           const live = new Set(m.all.map((it) => it.url));
           for (const u of Array.from(selectedUrls)) if (!live.has(u)) selectedUrls.delete(u);
         }
-        items = m.items;
+        const narrowed = mediaFilterNarrowed();
+        items = narrowed ? applyCurrentMediaFilters(m.items) : m.items;
+        mediaCounts._raw = m.items.length;
         // the Album tab lists CHILDREN — no album tile renders here to
         // trigger expansion, so ask directly (ensureAlbum's inflight and
         // cooldown guards make repeat renders free)
@@ -194,7 +206,7 @@
         }
         // album tiles open the host page in a tab, not the viewer — the
         // viewer walks media only; children are ordinary viewer items
-        updateSubTabCounts(mediaCounts, items.length); // count text needs the final item list
+        updateSubTabCounts(mediaCounts, m.items.length, items.length); // count text needs the final item list
         viewerItems = items.filter((it) => it.kind !== 'album').map((it) => ({ kind: it.kind, url: it.url, postId: it.r.postId, pos: it.pos, author: it.r.author, page: (it.r.imgPages || {})[it.url] || '', album: it.album || '', thumb: it.thumb || '', poster: it.poster || '' }));
       } else {
         let lord = 0; // explicit raw-stream position: orderItems' tie-break stays total here too (no NaN→+0 reliance on sort stability)
@@ -220,10 +232,13 @@
         linkSearchEl ? linkSearchEl.value : '',
         linkUserSel ? Array.from(linkUserSel).sort() : null,
         linkDomainSel ? Array.from(linkDomainSel).sort() : null,
+        mediaSearchEl ? mediaSearchEl.value : '',
+        mediaUserSel ? Array.from(mediaUserSel).sort() : null,
+        mediaHostSel ? Array.from(mediaHostSel).sort() : null,
         items.length,
         panelTab === 'media' ? 0 : items.length ? items[items.length - 1].r.postId : 0
       ]);
-      if (sig === lastPanelSignature) { if (mediaCounts) updateSubTabCounts(mediaCounts, items.length); return; }
+      if (sig === lastPanelSignature) { if (mediaCounts) updateSubTabCounts(mediaCounts, mediaCounts._raw !== undefined ? mediaCounts._raw : items.length, items.length); return; }
       lastPanelSignature = sig;
       // clearVRows stashed the pre-collapse position — prefer it over the
       // now-clamped live scrollTop. A VIEW switch (tab/sub-tab/group) instead
@@ -317,9 +332,11 @@
         if (!filtered.length && items.length) frag.appendChild(uiEmpty({ message: 'No links match your search or filters.' }));
       }
       if (!items.length) {
+        const mediaNarrowedEmpty = panelTab === 'media' && mediaFilterNarrowed();
         frag.appendChild(uiEmpty({ busy: hub.fetchRunning, message: hub.fetchRunning
           ? 'Fetching…'
-          : (mediaCounts && mediaCounts.all > 0 ? emptyMediaText(panelSubTab) : 'Nothing found yet.') }));
+          : (mediaNarrowedEmpty ? 'No media match your search or filters.'
+            : (mediaCounts && mediaCounts.all > 0 ? emptyMediaText(panelSubTab) : 'Nothing found yet.')) }));
       }
       panelBodyEl.replaceChildren(frag);
       if (pendingMount) {

@@ -48,6 +48,10 @@
     let linkSearchEl = null;
     let linkUserSel = null;         // Set of allowed authors; null = no filter
     let linkDomainSel = null;       // Set of allowed domains; null = no filter
+    let mediaBarEl = null;
+    let mediaSearchEl = null;
+    let mediaUserSel = null;        // Set of allowed authors; null = no filter
+    let mediaHostSel = null;        // Set of allowed hosts; null = no filter
     let viewerItems = [];           // media items the fullscreen viewer navigates
     let viewerIndex = -1;
     let viewerKeyHandler = null;

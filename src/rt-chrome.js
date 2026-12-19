@@ -47,6 +47,7 @@
       panelJumpsHidden = t === 'ai'; // AI chat keeps its own scroll
       paintJumpBtns();
       if (linksBarEl) linksBarEl.ui({ attrs: { hidden: t !== 'links' } });
+      if (mediaBarEl) mediaBarEl.ui({ attrs: { hidden: t !== 'media' } });
       renderPanelBody();
     }
 
@@ -75,12 +76,14 @@
       return (SUB_TAB_WORDS[t] || {}).label || String(t || '');
     }
 
-    function updateSubTabCounts(c, itemCount) {
+    function updateSubTabCounts(c, itemCount, displayedCount) {
       // the ACTIVE sub-tab badge and the row count come from ONE number
       // (0.31): 'All 33' next to '30 items' read as a bug. itemCount =
       // tiles the active sub-tab renders; c.* = per-kind tallies for the
-      // other badges and the download gate.
+      // other badges and the download gate. displayedCount (0.49.0, optional)
+      // narrows ONLY the row count when media filters hide items.
       const exact = itemCount !== undefined ? itemCount : null;
+      const shown = displayedCount !== undefined && displayedCount !== null ? displayedCount : exact;
       // the labels (with their live counts) go through ONE uiTabs patch:
       // each tab button is updated in place, never replaced
       const labels = {
@@ -91,9 +94,11 @@
       };
       if (subtabsEl) subtabsEl.ui({ items: ['all', 'image', 'video', 'album'].map((k) => ({ value: k, label: labels[k] })) });
       if (panelCountEl && exact !== null) {
+        const raw = panelSubTab === 'album' ? c.album : exact;
+        const nTxt = shown + (shown !== raw ? '/' + raw : '') + ' items';
         panelCountEl.ui({ value: panelSubTab === 'album'
-          ? c.album + ' items in ' + (c.albums || 0) + ((c.albums || 0) === 1 ? ' album' : ' albums')
-          : exact + ' items' });
+          ? nTxt + ' in ' + (c.albums || 0) + ((c.albums || 0) === 1 ? ' album' : ' albums')
+          : nTxt });
       }
       // Download affordance re-evaluates with the counts (0.21): an empty
       // active list means nothing to zip. Mid-run the button IS the stop

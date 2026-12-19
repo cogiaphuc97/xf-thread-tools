@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.48.1
+// @version      0.49.0
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -785,6 +785,31 @@
         && String(it.r.author || '').toLowerCase().indexOf(q) === -1) continue;
       if (users && !users.has(it.r.author || '')) continue;
       if (domains && !domains.has(extractDomain(it.url))) continue;
+      out.push(it);
+    }
+    return out;
+  }
+  
+  /**
+   * Media grid filters (0.49.0, pure): search query matches URL, author, album
+   * URL or poster URL (case-insensitive); users/hosts are Sets (null = no
+   * filter). Preserves input order; input untouched.
+   */
+  function applyMediaFilters(items, opts) {
+    const o = opts || {};
+    const q = typeof o.query === 'string' ? o.query.trim().toLowerCase() : '';
+    const users = o.users instanceof Set ? o.users : null;
+    const hosts = o.hosts instanceof Set ? o.hosts : null;
+    const out = [];
+    for (const it of Array.isArray(items) ? items : []) {
+      if (!it) continue;
+      const r = it.r || {};
+      if (q) {
+        const hay = [it.url, r.author, it.album, it.thumb].map((x) => String(x || '').toLowerCase()).join('\n');
+        if (hay.indexOf(q) === -1) continue;
+      }
+      if (users && !users.has(r.author || '')) continue;
+      if (hosts && !hosts.has(extractDomain(it.url))) continue;
       out.push(it);
     }
     return out;
@@ -7349,6 +7374,10 @@
       let linkSearchEl = null;
       let linkUserSel = null;         // Set of allowed authors; null = no filter
       let linkDomainSel = null;       // Set of allowed domains; null = no filter
+      let mediaBarEl = null;
+      let mediaSearchEl = null;
+      let mediaUserSel = null;        // Set of allowed authors; null = no filter
+      let mediaHostSel = null;        // Set of allowed hosts; null = no filter
       let viewerItems = [];           // media items the fullscreen viewer navigates
       let viewerIndex = -1;
       let viewerKeyHandler = null;
@@ -8419,17 +8448,20 @@
         }
         const pd = panelData();
         const col = collectMediaItems(pd);
+        // media-tab filters narrow grid, viewer and download identically
+        const filteredAll = applyCurrentMediaFilters(col.all);
+        const filteredItems = applyCurrentMediaFilters(col.items);
         // a non-empty selection narrows the job list (list order kept, stale
         // URLs drop out by construction); an empty selection downloads the
-        // whole active list exactly as before
+        // whole active (filtered) list
         const pick = (list) => selectedUrls.size
-          ? col.all.filter((it) => selectedUrls.has(it.url) && it.kind !== 'album')
+          ? filteredAll.filter((it) => selectedUrls.has(it.url) && it.kind !== 'album')
           : list;
         if (panelSubTab === 'album') {
           // Album-tab main download (user spec 0.21): ONE archive with a
           // folder per album, Pics/ + Videos/ inside each — never the flat
           // thread plan the All/Image/Video tabs use
-          const items = pick(col.all.filter((it) => it.album && it.kind !== 'album'));
+          const items = pick(filteredAll.filter((it) => it.album && it.kind !== 'album'));
           if (!items.length) return; // a selection made elsewhere can leave nothing on this tab
           dlBegin(buildDlJobs(items).jobs, {
             entryPlan: 'albums',
@@ -8437,7 +8469,7 @@
           });
           return;
         }
-        const jobs = buildDlJobs(pick(col.items)).jobs;
+        const jobs = buildDlJobs(pick(filteredItems)).jobs;
         if (jobs.length) dlBegin(jobs, null); // a selection can retire down to nothing
       }
       // per-album header button: zips exactly that album (Pics/ + Videos/
@@ -8663,6 +8695,7 @@
         panelJumpsHidden = t === 'ai'; // AI chat keeps its own scroll
         paintJumpBtns();
         if (linksBarEl) linksBarEl.ui({ attrs: { hidden: t !== 'links' } });
+        if (mediaBarEl) mediaBarEl.ui({ attrs: { hidden: t !== 'media' } });
         renderPanelBody();
       }
 
@@ -8691,12 +8724,14 @@
         return (SUB_TAB_WORDS[t] || {}).label || String(t || '');
       }
 
-      function updateSubTabCounts(c, itemCount) {
+      function updateSubTabCounts(c, itemCount, displayedCount) {
         // the ACTIVE sub-tab badge and the row count come from ONE number
         // (0.31): 'All 33' next to '30 items' read as a bug. itemCount =
         // tiles the active sub-tab renders; c.* = per-kind tallies for the
-        // other badges and the download gate.
+        // other badges and the download gate. displayedCount (0.49.0, optional)
+        // narrows ONLY the row count when media filters hide items.
         const exact = itemCount !== undefined ? itemCount : null;
+        const shown = displayedCount !== undefined && displayedCount !== null ? displayedCount : exact;
         // the labels (with their live counts) go through ONE uiTabs patch:
         // each tab button is updated in place, never replaced
         const labels = {
@@ -8707,9 +8742,11 @@
         };
         if (subtabsEl) subtabsEl.ui({ items: ['all', 'image', 'video', 'album'].map((k) => ({ value: k, label: labels[k] })) });
         if (panelCountEl && exact !== null) {
+          const raw = panelSubTab === 'album' ? c.album : exact;
+          const nTxt = shown + (shown !== raw ? '/' + raw : '') + ' items';
           panelCountEl.ui({ value: panelSubTab === 'album'
-            ? c.album + ' items in ' + (c.albums || 0) + ((c.albums || 0) === 1 ? ' album' : ' albums')
-            : exact + ' items' });
+            ? nTxt + ' in ' + (c.albums || 0) + ((c.albums || 0) === 1 ? ' album' : ' albums')
+            : nTxt });
         }
         // Download affordance re-evaluates with the counts (0.21): an empty
         // active list means nothing to zip. Mid-run the button IS the stop
@@ -8999,6 +9036,16 @@
         });
       }
 
+      function currentMediaFilter() {
+        return { query: mediaSearchEl ? mediaSearchEl.value : '', users: mediaUserSel, hosts: mediaHostSel };
+      }
+      function applyCurrentMediaFilters(items) {
+        return applyMediaFilters(items, currentMediaFilter());
+      }
+      function mediaFilterNarrowed() {
+        return !!((mediaSearchEl && mediaSearchEl.value.trim()) || mediaUserSel || mediaHostSel);
+      }
+
       function renderPanelBody() {
         if (!panelIsOpen() || !panelBodyEl) return;
         if (panelTab === 'ai') { renderAiTab(); return; }
@@ -9016,7 +9063,9 @@
             const live = new Set(m.all.map((it) => it.url));
             for (const u of Array.from(selectedUrls)) if (!live.has(u)) selectedUrls.delete(u);
           }
-          items = m.items;
+          const narrowed = mediaFilterNarrowed();
+          items = narrowed ? applyCurrentMediaFilters(m.items) : m.items;
+          mediaCounts._raw = m.items.length;
           // the Album tab lists CHILDREN — no album tile renders here to
           // trigger expansion, so ask directly (ensureAlbum's inflight and
           // cooldown guards make repeat renders free)
@@ -9025,7 +9074,7 @@
           }
           // album tiles open the host page in a tab, not the viewer — the
           // viewer walks media only; children are ordinary viewer items
-          updateSubTabCounts(mediaCounts, items.length); // count text needs the final item list
+          updateSubTabCounts(mediaCounts, m.items.length, items.length); // count text needs the final item list
           viewerItems = items.filter((it) => it.kind !== 'album').map((it) => ({ kind: it.kind, url: it.url, postId: it.r.postId, pos: it.pos, author: it.r.author, page: (it.r.imgPages || {})[it.url] || '', album: it.album || '', thumb: it.thumb || '', poster: it.poster || '' }));
         } else {
           let lord = 0; // explicit raw-stream position: orderItems' tie-break stays total here too (no NaN→+0 reliance on sort stability)
@@ -9051,10 +9100,13 @@
           linkSearchEl ? linkSearchEl.value : '',
           linkUserSel ? Array.from(linkUserSel).sort() : null,
           linkDomainSel ? Array.from(linkDomainSel).sort() : null,
+          mediaSearchEl ? mediaSearchEl.value : '',
+          mediaUserSel ? Array.from(mediaUserSel).sort() : null,
+          mediaHostSel ? Array.from(mediaHostSel).sort() : null,
           items.length,
           panelTab === 'media' ? 0 : items.length ? items[items.length - 1].r.postId : 0
         ]);
-        if (sig === lastPanelSignature) { if (mediaCounts) updateSubTabCounts(mediaCounts, items.length); return; }
+        if (sig === lastPanelSignature) { if (mediaCounts) updateSubTabCounts(mediaCounts, mediaCounts._raw !== undefined ? mediaCounts._raw : items.length, items.length); return; }
         lastPanelSignature = sig;
         // clearVRows stashed the pre-collapse position — prefer it over the
         // now-clamped live scrollTop. A VIEW switch (tab/sub-tab/group) instead
@@ -9148,9 +9200,11 @@
           if (!filtered.length && items.length) frag.appendChild(uiEmpty({ message: 'No links match your search or filters.' }));
         }
         if (!items.length) {
+          const mediaNarrowedEmpty = panelTab === 'media' && mediaFilterNarrowed();
           frag.appendChild(uiEmpty({ busy: hub.fetchRunning, message: hub.fetchRunning
             ? 'Fetching…'
-            : (mediaCounts && mediaCounts.all > 0 ? emptyMediaText(panelSubTab) : 'Nothing found yet.') }));
+            : (mediaNarrowedEmpty ? 'No media match your search or filters.'
+              : (mediaCounts && mediaCounts.all > 0 ? emptyMediaText(panelSubTab) : 'Nothing found yet.')) }));
         }
         panelBodyEl.replaceChildren(frag);
         if (pendingMount) {
@@ -9859,6 +9913,39 @@
         return bar;
       }
 
+      // Media-tab toolbar: search box (URL / author / album) + User and Host
+      // column filters — the Links bar pattern, one shared applyMediaFilters
+      // source for the grid, viewer, selection and download.
+      function buildMediaBar() {
+        const bar = uiEl({ tag: 'div', className: 'xft-linksbar xft-mediabar', attrs: { hidden: true } });
+        let debounce = 0;
+        mediaSearchEl = uiTextInput({ type: 'search', placeholder: 'Search media or user…', onInput: () => {
+          clearTimeout(debounce);
+          debounce = setTimeout(() => { clearVRows(); renderPanelBody(); }, 150);
+        } });
+        bar.appendChild(mediaSearchEl);
+        bar.appendChild(buildFilterControl('User', () => {
+          const seen = new Set();
+          const vals = [];
+          for (const r of panelData().orderedShown) {
+            const a = r.author || '';
+            const has = (r.images || []).length || (r.videos || []).length || (r.embeds || []).length || (r.albums || []).length;
+            if (has && !seen.has(a)) { seen.add(a); vals.push(a); }
+          }
+          return vals;
+        }, () => mediaUserSel, (s2) => { mediaUserSel = s2; clearVRows(); renderPanelBody(); }));
+        bar.appendChild(buildFilterControl('Host', () => {
+          const seen = new Set();
+          const vals = [];
+          for (const it of collectMediaItems(panelData()).all) {
+            const d = extractDomain(it.url);
+            if (d && !seen.has(d)) { seen.add(d); vals.push(d); }
+          }
+          return vals;
+        }, () => mediaHostSel, (s2) => { mediaHostSel = s2; clearVRows(); renderPanelBody(); }));
+        return bar;
+      }
+
       function buildEdgeButton() {
         // icon only: the label is screen-reader text + the tooltip. No
         // xft-btn class: the edge tab keeps its own chrome (#xft-edge-btn)
@@ -9998,6 +10085,7 @@
         dlBarEl = uiEl({ tag: 'div', className: 'xft-dlbar', attrs: { hidden: true }, children: [dlTop, dlProgRow, dlStatsEl, dlListEl] });
 
         linksBarEl = buildLinksBar();
+        mediaBarEl = buildMediaBar();
 
         settingsView = buildSettingsView();
         panelBodyEl = uiEl({ tag: 'div', className: 'xft-body' });
@@ -10017,7 +10105,7 @@
         // patches its text and visibility (0.36.0)
         noteEl = uiNote({ tone: 'warning', hidden: true });
 
-        panel.ui({ children: [head, tabs, subtabsEl, dlBarEl, linksBarEl, settingsView, panelBodyEl, jumpTop, jumpBottom, noteEl] });
+        panel.ui({ children: [head, tabs, subtabsEl, mediaBarEl, dlBarEl, linksBarEl, settingsView, panelBodyEl, jumpTop, jumpBottom, noteEl] });
         document.body.appendChild(panel);
         setTab('media');
         buildEdgeButton();

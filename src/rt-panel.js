@@ -120,6 +120,39 @@
       return bar;
     }
 
+    // Media-tab toolbar: search box (URL / author / album) + User and Host
+    // column filters — the Links bar pattern, one shared applyMediaFilters
+    // source for the grid, viewer, selection and download.
+    function buildMediaBar() {
+      const bar = uiEl({ tag: 'div', className: 'xft-linksbar xft-mediabar', attrs: { hidden: true } });
+      let debounce = 0;
+      mediaSearchEl = uiTextInput({ type: 'search', placeholder: 'Search media or user…', onInput: () => {
+        clearTimeout(debounce);
+        debounce = setTimeout(() => { clearVRows(); renderPanelBody(); }, 150);
+      } });
+      bar.appendChild(mediaSearchEl);
+      bar.appendChild(buildFilterControl('User', () => {
+        const seen = new Set();
+        const vals = [];
+        for (const r of panelData().orderedShown) {
+          const a = r.author || '';
+          const has = (r.images || []).length || (r.videos || []).length || (r.embeds || []).length || (r.albums || []).length;
+          if (has && !seen.has(a)) { seen.add(a); vals.push(a); }
+        }
+        return vals;
+      }, () => mediaUserSel, (s2) => { mediaUserSel = s2; clearVRows(); renderPanelBody(); }));
+      bar.appendChild(buildFilterControl('Host', () => {
+        const seen = new Set();
+        const vals = [];
+        for (const it of collectMediaItems(panelData()).all) {
+          const d = extractDomain(it.url);
+          if (d && !seen.has(d)) { seen.add(d); vals.push(d); }
+        }
+        return vals;
+      }, () => mediaHostSel, (s2) => { mediaHostSel = s2; clearVRows(); renderPanelBody(); }));
+      return bar;
+    }
+
     function buildEdgeButton() {
       // icon only: the label is screen-reader text + the tooltip. No
       // xft-btn class: the edge tab keeps its own chrome (#xft-edge-btn)
@@ -259,6 +292,7 @@
       dlBarEl = uiEl({ tag: 'div', className: 'xft-dlbar', attrs: { hidden: true }, children: [dlTop, dlProgRow, dlStatsEl, dlListEl] });
 
       linksBarEl = buildLinksBar();
+      mediaBarEl = buildMediaBar();
 
       settingsView = buildSettingsView();
       panelBodyEl = uiEl({ tag: 'div', className: 'xft-body' });
@@ -278,7 +312,7 @@
       // patches its text and visibility (0.36.0)
       noteEl = uiNote({ tone: 'warning', hidden: true });
 
-      panel.ui({ children: [head, tabs, subtabsEl, dlBarEl, linksBarEl, settingsView, panelBodyEl, jumpTop, jumpBottom, noteEl] });
+      panel.ui({ children: [head, tabs, subtabsEl, mediaBarEl, dlBarEl, linksBarEl, settingsView, panelBodyEl, jumpTop, jumpBottom, noteEl] });
       document.body.appendChild(panel);
       setTab('media');
       buildEdgeButton();

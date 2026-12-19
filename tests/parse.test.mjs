@@ -1,7 +1,7 @@
 // Unit tests for the parse module (src/parse.mjs). Regrouped to mirror the src/ split.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyLinkFilters, estimateSize, extractDomain, filterLinks, groupLinkItems, hostKey, orderItems, parseReactionCount, partitionLinks, sortPosts, usagePut, usageRemove } from '../src/parse.mjs';
+import { applyLinkFilters, applyMediaFilters, estimateSize, extractDomain, filterLinks, groupLinkItems, hostKey, orderItems, parseReactionCount, partitionLinks, sortPosts, usagePut, usageRemove } from '../src/parse.mjs';
 
 
 // ---- parseReactionCount (AC6, live-observed forms) ----
@@ -294,4 +294,21 @@ test('usageRemove: subtracts recorded size only once; missing/negative never und
   assert.equal(usageRemove(m, 50, 'p1'), 50); // second remove is a no-op
   assert.equal(m.has('p1'), false);
   assert.equal(usageRemove(m, 10, 'p2'), 0);
+});
+
+
+// ---- media grid filters (0.49.0) ----
+test('applyMediaFilters: query matches url/author/album/thumb; user+host filters combine; empty/no-filter', () => {
+  const items = [
+    { url: 'https://cdn.a.test/pic-1.jpg', r: { author: 'alice' }, album: '', thumb: '' },
+    { url: 'https://cdn.b.test/clip.mp4', r: { author: 'bob' }, album: 'https://h.test/a/alb', thumb: '' },
+    { url: 'https://cdn.a.test/pic-2.jpg', r: { author: 'bob' }, album: '', thumb: 'https://cdn.c.test/t.png' }
+  ];
+  assert.deepEqual(applyMediaFilters(items, {}).length, 3);
+  assert.deepEqual(applyMediaFilters(items, { query: 'ALICE' }).map((x) => x.url), [items[0].url]);
+  assert.deepEqual(applyMediaFilters(items, { query: 'tbody' }).length, 0); // cross-field hay line boundary
+  assert.deepEqual(applyMediaFilters(items, { query: 'c.test' }).map((x) => x.url), [items[2].url]);
+  assert.deepEqual(applyMediaFilters(items, { users: new Set(['bob']), hosts: new Set(['cdn.a.test']) }).map((x) => x.url), [items[2].url]);
+  assert.deepEqual(applyMediaFilters(items, { users: new Set(['nobody']) }).length, 0);
+  assert.deepEqual(applyMediaFilters(null, {}), []);
 });
