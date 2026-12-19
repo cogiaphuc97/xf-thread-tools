@@ -159,7 +159,10 @@
         "parseAiReply",
         "mdInlineTokens",
         "mdParse",
-        "aiSseParser"
+        "aiSseParser",
+        "AI_HISTORY_LIMITS",
+        "trimAiHistory",
+        "trimAiChatStore"
       ]
     },
     {

@@ -15,6 +15,31 @@
     let aiPendEl = null; // the pending bubble, patched in place on every throttled stream paint
     let aiSeq = 0; // bump = rebuild the AI view (fetch ticks must not wipe drafts)
     const aiChat = { msgs: [], pending: false, abort: null, models: [], modelsLoading: false, cfgOpen: false, streamText: '', ctxLens: {} };
+    // Chat history persistence (0.50.1): GM storage ONLY — never the
+    // localStorage fallback (that store is page-readable). Session memory
+    // still works when GM is unavailable. Shape: { [threadKey]: { msgs, at } }.
+    const AI_CHAT_KEY = 'xfThreadTools:aiChat';
+    function aiLoadStore() {
+      try {
+        if (typeof GM_getValue !== 'function') return {};
+        return trimAiChatStore(GM_getValue(AI_CHAT_KEY));
+      } catch (e) { return {}; }
+    }
+    function aiPersistChat() {
+      try {
+        if (typeof GM_getValue !== 'function' || typeof GM_setValue !== 'function') return;
+        const store = aiLoadStore();
+        if (aiChat.msgs.length) store[threadKey] = { msgs: trimAiHistory(aiChat.msgs), at: Date.now() };
+        else delete store[threadKey];
+        GM_setValue(AI_CHAT_KEY, trimAiChatStore(store));
+      } catch (e) { /* GM storage unavailable: keep session memory */ }
+    }
+    (function aiRestoreChat() {
+      const store = aiLoadStore();
+      if (Object.prototype.hasOwnProperty.call(store, threadKey) && store[threadKey] && Array.isArray(store[threadKey].msgs)) {
+        aiChat.msgs = store[threadKey].msgs;
+      }
+    })();
 
     function aiCfgReady() {
       return !!settings.aiModel && !(settings.aiProvider === 'openai' && !settings.aiKey);
@@ -122,6 +147,7 @@
       aiChat.msgs.push({ role: 'user', content: question });
       aiChat.pending = true;
       aiChat.streamText = '';
+      aiPersistChat();
       aiPaintChat(); // the log + the composer patch in place: the user bubble keeps its node
       dispatchAi(question, null);
     }
@@ -193,6 +219,7 @@
             ? '⟳ searching the full thread for "' + kw + '" — ' + found.length + ' posts found, asking again…'
             : '⟳ searched the full thread for "' + kw + '" — no cached posts match; the answer may be on uncrawled pages' });
           aiChat.streamText = '';
+          aiPersistChat();
           if (found.length) {
             aiChat.pending = true; // one user action, two requests — the pend bubble stays
             aiPaintChat();
@@ -206,6 +233,7 @@
         else if (acc && res && res.error === 'stopped') aiChat.msgs.push({ role: 'assistant', content: acc }); // keep the partial on Stop
         else aiChat.msgs.push({ role: 'error', content: 'AI: ' + ((res && res.error) || 'failed') });
         aiChat.streamText = '';
+        aiPersistChat();
         aiPaintChat();
       }, onChunk);
     }
@@ -363,6 +391,7 @@
           if (aiChat.pending) return; // Stop first — never drop a live stream
           aiChat.msgs = [];
           aiChat.streamText = '';
+          aiPersistChat();
           aiSeq++;
           renderAiTab(true);
         } }),

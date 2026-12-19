@@ -392,3 +392,80 @@ export function aiSseParser(mode) {
     isDone() { return done; }
   };
 }
+
+// ---------- persisted chat history (pure — unit-tested) ----------
+// Bounded, sanitized copy of a chat message array: only user/assistant/error/
+// note entries with string content survive; caps drop the oldest messages
+// first. Never copies unknown fields (an API key or other secret in a
+// malformed stored entry must not ride along).
+export const AI_HISTORY_LIMITS = { maxThreads: 8, maxMsgs: 50, maxChars: 200000 };
+const AI_HISTORY_ROLES = { user: 1, assistant: 1, error: 1, note: 1 };
+export function trimAiHistory(msgs, opts) {
+  const o = opts || {};
+  const maxMsgs = o.maxMsgs > 0 ? o.maxMsgs | 0 : AI_HISTORY_LIMITS.maxMsgs;
+  const maxChars = o.maxChars > 0 ? o.maxChars | 0 : AI_HISTORY_LIMITS.maxChars;
+  if (!Array.isArray(msgs)) return [];
+  const picked = [];
+  let chars = 0;
+  for (let i = msgs.length - 1; i >= 0 && picked.length < maxMsgs; i--) {
+    const m = msgs[i];
+    if (!m || typeof m !== 'object') continue;
+    const role = typeof m.role === 'string' ? m.role : '';
+    if (!AI_HISTORY_ROLES[role]) continue;
+    const content = typeof m.content === 'string' ? m.content : '';
+    if (!content) continue;
+    const room = maxChars - chars;
+    if (content.length > room) {
+      if (!picked.length && room > 0) picked.push({ role: role, content: content.slice(0, room) });
+      break;
+    }
+    picked.push({ role: role, content: content });
+    chars += content.length;
+  }
+  return picked.reverse();
+}
+// Per-thread store shape: { [threadKey]: { msgs: [...], at: number } }.
+// Sanitizes every thread, keeps the latest maxThreads by timestamp and caps
+// total characters across the whole store (newest threads/messages win).
+export function trimAiChatStore(store, opts) {
+  const o = opts || {};
+  const maxThreads = o.maxThreads > 0 ? o.maxThreads | 0 : AI_HISTORY_LIMITS.maxThreads;
+  const maxMsgs = o.maxMsgs > 0 ? o.maxMsgs | 0 : AI_HISTORY_LIMITS.maxMsgs;
+  const maxChars = o.maxChars > 0 ? o.maxChars | 0 : AI_HISTORY_LIMITS.maxChars;
+  if (!store || typeof store !== 'object' || Array.isArray(store)) return {};
+  const threads = [];
+  for (const key of Object.keys(store)) {
+    if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    const ent = store[key];
+    if (!ent || typeof ent !== 'object') continue;
+    const msgs = trimAiHistory(ent.msgs, { maxMsgs: maxMsgs, maxChars: maxChars });
+    if (!msgs.length) continue;
+    const at = typeof ent.at === 'number' && isFinite(ent.at) ? ent.at : 0;
+    threads.push({ key: key, msgs: msgs, at: at });
+  }
+  threads.sort((a, b) => b.at - a.at);
+  const out = {};
+  let chars = 0;
+  let full = false;
+  for (let ti = 0; ti < threads.length && ti < maxThreads && !full; ti++) {
+    const t = threads[ti];
+    const msgs = [];
+    for (let i = t.msgs.length - 1; i >= 0; i--) {
+      const m = t.msgs[i];
+      const room = maxChars - chars;
+      if (m.content.length > room) {
+        if (!msgs.length && chars === 0 && room > 0) {
+          const c = m.content.slice(0, room);
+          msgs.unshift({ role: m.role, content: c });
+          chars += c.length;
+        }
+        full = true;
+        break;
+      }
+      msgs.unshift({ role: m.role, content: m.content });
+      chars += m.content.length;
+    }
+    if (msgs.length) out[t.key] = { msgs: msgs, at: t.at };
+  }
+  return out;
+}

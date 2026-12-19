@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.50.0
+// @version      0.50.1
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -1904,6 +1904,83 @@
       },
       isDone() { return done; }
     };
+  }
+  
+  // ---------- persisted chat history (pure — unit-tested) ----------
+  // Bounded, sanitized copy of a chat message array: only user/assistant/error/
+  // note entries with string content survive; caps drop the oldest messages
+  // first. Never copies unknown fields (an API key or other secret in a
+  // malformed stored entry must not ride along).
+  const AI_HISTORY_LIMITS = { maxThreads: 8, maxMsgs: 50, maxChars: 200000 };
+  const AI_HISTORY_ROLES = { user: 1, assistant: 1, error: 1, note: 1 };
+  function trimAiHistory(msgs, opts) {
+    const o = opts || {};
+    const maxMsgs = o.maxMsgs > 0 ? o.maxMsgs | 0 : AI_HISTORY_LIMITS.maxMsgs;
+    const maxChars = o.maxChars > 0 ? o.maxChars | 0 : AI_HISTORY_LIMITS.maxChars;
+    if (!Array.isArray(msgs)) return [];
+    const picked = [];
+    let chars = 0;
+    for (let i = msgs.length - 1; i >= 0 && picked.length < maxMsgs; i--) {
+      const m = msgs[i];
+      if (!m || typeof m !== 'object') continue;
+      const role = typeof m.role === 'string' ? m.role : '';
+      if (!AI_HISTORY_ROLES[role]) continue;
+      const content = typeof m.content === 'string' ? m.content : '';
+      if (!content) continue;
+      const room = maxChars - chars;
+      if (content.length > room) {
+        if (!picked.length && room > 0) picked.push({ role: role, content: content.slice(0, room) });
+        break;
+      }
+      picked.push({ role: role, content: content });
+      chars += content.length;
+    }
+    return picked.reverse();
+  }
+  // Per-thread store shape: { [threadKey]: { msgs: [...], at: number } }.
+  // Sanitizes every thread, keeps the latest maxThreads by timestamp and caps
+  // total characters across the whole store (newest threads/messages win).
+  function trimAiChatStore(store, opts) {
+    const o = opts || {};
+    const maxThreads = o.maxThreads > 0 ? o.maxThreads | 0 : AI_HISTORY_LIMITS.maxThreads;
+    const maxMsgs = o.maxMsgs > 0 ? o.maxMsgs | 0 : AI_HISTORY_LIMITS.maxMsgs;
+    const maxChars = o.maxChars > 0 ? o.maxChars | 0 : AI_HISTORY_LIMITS.maxChars;
+    if (!store || typeof store !== 'object' || Array.isArray(store)) return {};
+    const threads = [];
+    for (const key of Object.keys(store)) {
+      if (!key || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+      const ent = store[key];
+      if (!ent || typeof ent !== 'object') continue;
+      const msgs = trimAiHistory(ent.msgs, { maxMsgs: maxMsgs, maxChars: maxChars });
+      if (!msgs.length) continue;
+      const at = typeof ent.at === 'number' && isFinite(ent.at) ? ent.at : 0;
+      threads.push({ key: key, msgs: msgs, at: at });
+    }
+    threads.sort((a, b) => b.at - a.at);
+    const out = {};
+    let chars = 0;
+    let full = false;
+    for (let ti = 0; ti < threads.length && ti < maxThreads && !full; ti++) {
+      const t = threads[ti];
+      const msgs = [];
+      for (let i = t.msgs.length - 1; i >= 0; i--) {
+        const m = t.msgs[i];
+        const room = maxChars - chars;
+        if (m.content.length > room) {
+          if (!msgs.length && chars === 0 && room > 0) {
+            const c = m.content.slice(0, room);
+            msgs.unshift({ role: m.role, content: c });
+            chars += c.length;
+          }
+          full = true;
+          break;
+        }
+        msgs.unshift({ role: m.role, content: m.content });
+        chars += m.content.length;
+      }
+      if (msgs.length) out[t.key] = { msgs: msgs, at: t.at };
+    }
+    return out;
   }
   /* ==== pure module: imgnet ==== */
   // imgnet: pure scheduling math for the shared preview-net queue (imgPageNet).
@@ -9401,6 +9478,31 @@
       let aiPendEl = null; // the pending bubble, patched in place on every throttled stream paint
       let aiSeq = 0; // bump = rebuild the AI view (fetch ticks must not wipe drafts)
       const aiChat = { msgs: [], pending: false, abort: null, models: [], modelsLoading: false, cfgOpen: false, streamText: '', ctxLens: {} };
+      // Chat history persistence (0.50.1): GM storage ONLY — never the
+      // localStorage fallback (that store is page-readable). Session memory
+      // still works when GM is unavailable. Shape: { [threadKey]: { msgs, at } }.
+      const AI_CHAT_KEY = 'xfThreadTools:aiChat';
+      function aiLoadStore() {
+        try {
+          if (typeof GM_getValue !== 'function') return {};
+          return trimAiChatStore(GM_getValue(AI_CHAT_KEY));
+        } catch (e) { return {}; }
+      }
+      function aiPersistChat() {
+        try {
+          if (typeof GM_getValue !== 'function' || typeof GM_setValue !== 'function') return;
+          const store = aiLoadStore();
+          if (aiChat.msgs.length) store[threadKey] = { msgs: trimAiHistory(aiChat.msgs), at: Date.now() };
+          else delete store[threadKey];
+          GM_setValue(AI_CHAT_KEY, trimAiChatStore(store));
+        } catch (e) { /* GM storage unavailable: keep session memory */ }
+      }
+      (function aiRestoreChat() {
+        const store = aiLoadStore();
+        if (Object.prototype.hasOwnProperty.call(store, threadKey) && store[threadKey] && Array.isArray(store[threadKey].msgs)) {
+          aiChat.msgs = store[threadKey].msgs;
+        }
+      })();
 
       function aiCfgReady() {
         return !!settings.aiModel && !(settings.aiProvider === 'openai' && !settings.aiKey);
@@ -9508,6 +9610,7 @@
         aiChat.msgs.push({ role: 'user', content: question });
         aiChat.pending = true;
         aiChat.streamText = '';
+        aiPersistChat();
         aiPaintChat(); // the log + the composer patch in place: the user bubble keeps its node
         dispatchAi(question, null);
       }
@@ -9579,6 +9682,7 @@
               ? '⟳ searching the full thread for "' + kw + '" — ' + found.length + ' posts found, asking again…'
               : '⟳ searched the full thread for "' + kw + '" — no cached posts match; the answer may be on uncrawled pages' });
             aiChat.streamText = '';
+            aiPersistChat();
             if (found.length) {
               aiChat.pending = true; // one user action, two requests — the pend bubble stays
               aiPaintChat();
@@ -9592,6 +9696,7 @@
           else if (acc && res && res.error === 'stopped') aiChat.msgs.push({ role: 'assistant', content: acc }); // keep the partial on Stop
           else aiChat.msgs.push({ role: 'error', content: 'AI: ' + ((res && res.error) || 'failed') });
           aiChat.streamText = '';
+          aiPersistChat();
           aiPaintChat();
         }, onChunk);
       }
@@ -9749,6 +9854,7 @@
             if (aiChat.pending) return; // Stop first — never drop a live stream
             aiChat.msgs = [];
             aiChat.streamText = '';
+            aiPersistChat();
             aiSeq++;
             renderAiTab(true);
           } }),

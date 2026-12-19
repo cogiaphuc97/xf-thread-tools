@@ -1,7 +1,7 @@
 // Unit tests for the ai module (src/ai.mjs). Regrouped to mirror the src/ split.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { aiContextStats, aiEndpoint, aiMessages, aiNativeChatUrl, aiNumCtx, aiOllamaOrigin, aiQueryTerms, aiScorePost, aiSearchPosts, aiSseParser, aiTranscriptBudget, buildAiTranscript, htmlToText, mdInlineTokens, mdParse, parseAiModels, parseAiReply } from '../src/ai.mjs';
+import { aiContextStats, aiEndpoint, aiMessages, aiNativeChatUrl, aiNumCtx, aiOllamaOrigin, aiQueryTerms, aiScorePost, aiSearchPosts, aiSseParser, aiTranscriptBudget, buildAiTranscript, htmlToText, mdInlineTokens, mdParse, parseAiModels, parseAiReply, trimAiChatStore, trimAiHistory } from '../src/ai.mjs';
 
 test('htmlToText: tags stripped, block tags become newlines, whitespace collapsed', () => {
   assert.equal(htmlToText('<p>hello <b>world</b></p><p>second</p>'), 'hello world\nsecond');
@@ -400,4 +400,82 @@ test('buildAiTranscript: query-matching middle posts survive a budget that would
 test('aiMessages: SEARCH protocol in both language prompts', () => {
   assert.match(aiMessages('', 'q', [], 'en')[0].content, /SEARCH: <keywords>/);
   assert.match(aiMessages('', 'q', [], 'vi')[0].content, /SEARCH: <từ khóa>/);
+});
+
+// ---- 0.50.1: persisted chat history trimming ----
+test('trimAiHistory: keeps latest maxMsgs, sanitizes malformed entries, strips unknown fields, no input mutation', () => {
+  const input = [
+    { role: 'user', content: 'old' },
+    null,
+    { role: 'pending', content: 'stream' },
+    { role: 'assistant', content: 42 },
+    { role: 'assistant', content: '', secret: 'x' },
+    { role: 'assistant', content: 'good', apiKey: 'leak' },
+    { role: 'error', content: 'bad' },
+    { role: 'note', content: 'note' },
+    { role: 'user', content: 'last' }
+  ];
+  const snap = JSON.stringify(input);
+  const out = trimAiHistory(input, { maxMsgs: 4, maxChars: 1000 });
+  assert.deepEqual(out, [
+    { role: 'assistant', content: 'good' },
+    { role: 'error', content: 'bad' },
+    { role: 'note', content: 'note' },
+    { role: 'user', content: 'last' }
+  ]);
+  assert.equal(JSON.stringify(input), snap, 'input untouched');
+  assert.equal(JSON.stringify(out).includes('leak'), false);
+  assert.deepEqual(trimAiHistory(null), []);
+  assert.deepEqual(trimAiHistory('nope'), []);
+});
+
+test('trimAiHistory: maxChars keeps newest complete messages and truncates an oversized newest one', () => {
+  const msgs = [
+    { role: 'user', content: 'aaaaa' },
+    { role: 'assistant', content: 'bbbbb' },
+    { role: 'user', content: 'ccccc' }
+  ];
+  assert.deepEqual(trimAiHistory(msgs, { maxChars: 11 }), [
+    { role: 'assistant', content: 'bbbbb' },
+    { role: 'user', content: 'ccccc' }
+  ]);
+  // a single newest message larger than the whole cap is truncated, never dropped
+  const huge = [{ role: 'user', content: 'x'.repeat(50) }];
+  assert.deepEqual(trimAiHistory(huge, { maxChars: 12 }), [{ role: 'user', content: 'x'.repeat(12) }]);
+  const total = trimAiHistory(Array.from({ length: 20 }, (_, i) => ({ role: 'user', content: 'm' + i + ' ' + 'y'.repeat(30) })), { maxChars: 100 });
+  assert.ok(total.reduce((n, m) => n + m.content.length, 0) <= 100);
+  assert.equal(total[total.length - 1].content.startsWith('m19 '), true);
+});
+
+test('trimAiChatStore: separate threads, latest maxThreads by timestamp, total char cap, safe keys', () => {
+  const store = {
+    a: { msgs: [{ role: 'user', content: 'A1' }, { role: 'assistant', content: 'A2' }], at: 10 },
+    b: { msgs: [{ role: 'user', content: 'B1' }], at: 30 },
+    c: { msgs: [{ role: 'user', content: 'C1' }], at: 20 },
+    d: { msgs: [{ role: 'pending', content: 'no' }], at: 99 },
+    e: { msgs: [{ role: 'user', content: 'E1', secret: 'z' }], at: 40 },
+    constructor: { msgs: [{ role: 'user', content: 'bad' }], at: 999 }
+  };
+  // JSON parse would drop __proto__ key; explicit non-JSON object keeps it dangerous
+  Object.defineProperty(store, '__proto__', { value: { msgs: [{ role: 'user', content: 'proto' }], at: 1000 }, enumerable: true });
+  const snap = JSON.stringify(store);
+  const out = trimAiChatStore(store, { maxThreads: 3, maxMsgs: 50, maxChars: 10000 });
+  assert.deepEqual(Object.keys(out), ['e', 'b', 'c']); // d has no valid msgs; constructor/__proto__ skipped
+  assert.deepEqual(out.a, undefined);
+  assert.deepEqual(out.b, { msgs: [{ role: 'user', content: 'B1' }], at: 30 });
+  assert.equal(JSON.stringify(out).includes('secret'), false);
+  assert.equal(JSON.stringify(out).includes('"z"'), false);
+  assert.equal(JSON.stringify(store), snap, 'store untouched');
+  // total char budget: newest thread/messages survive, older ones drop
+  const capped = trimAiChatStore({
+    old: { msgs: [{ role: 'user', content: 'o'.repeat(30) }], at: 1 },
+    newer: { msgs: [{ role: 'user', content: 'n'.repeat(20) }, { role: 'assistant', content: 'r'.repeat(20) }], at: 2 }
+  }, { maxThreads: 8, maxMsgs: 50, maxChars: 45 });
+  assert.deepEqual(Object.keys(capped), ['newer']);
+  assert.deepEqual(capped.newer.msgs, [
+    { role: 'user', content: 'n'.repeat(20) },
+    { role: 'assistant', content: 'r'.repeat(20) }
+  ]);
+  assert.deepEqual(trimAiChatStore(null), {});
+  assert.deepEqual(trimAiChatStore([]), {});
 });
