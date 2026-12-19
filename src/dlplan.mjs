@@ -34,6 +34,40 @@ export function buildDlJobs(items) {
   }
   return { jobs: jobs, skip: 0 };
 }
+// Retry selection for download dashboard actions. mode 'failed' returns
+// jobs whose last state was fail (Retry failed); mode 'remaining' returns
+// every job not yet done (Retry remaining after Stop: queue/run/fail).
+export function retryableJobIndexes(jobs, mode) {
+  const list = Array.isArray(jobs) ? jobs : [];
+  const remaining = mode === 'remaining';
+  const out = [];
+  for (let i = 0; i < list.length; i++) {
+    const j = list[i];
+    if (!j) continue;
+    if (remaining ? j.state !== 'done' : j.state === 'fail') out.push(i);
+  }
+  return out;
+}
+
+// Reset a job for a fresh download run without mutating the input: strip
+// runtime/DOM fields and clear per-attempt progress; keep URL candidates,
+// kind, album folder naming, and the planned entry name.
+export function resetJobForRetry(job) {
+  const out = Object.assign({}, job || {});
+  for (const k of Object.keys(out)) {
+    if (k.charAt(0) === '_' || k === 'blob') delete out[k];
+  }
+  out.state = 'queue';
+  out.loaded = 0;
+  out.total = 0;
+  out.spd = 0;
+  out.badge = null;
+  out.errWhy = '';
+  out.noChunk = false;
+  out.movedPage = false;
+  return out;
+}
+
 // Chunk plan for ranged (split) downloads: cut total bytes into at most
 // maxParts evenly sized [start, end] INCLUSIVE ranges that concatenate to
 // exactly the original bytes. A small total (≤ 2×minPart) or maxParts ≤ 1

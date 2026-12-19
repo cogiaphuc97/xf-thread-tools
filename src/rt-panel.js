@@ -249,7 +249,8 @@
       dlSpdEl = uiText({ className: 'xft-dlspd' });
       dlStopEl = uiButton({ label: 'Stop', className: 'xft-btn xft-dlstop', onClick: () => { if (dlRun.running) startBulkDownload(); } });
       dlCloseEl = uiButton({ label: 'Close', icon: 'x', iconOnly: true, className: 'xft-btn xft-dlclose', hidden: true, onClick: () => { if (dlBarEl) dlBarEl.ui({ attrs: { hidden: true } }); } });
-      const dlTop = uiLayout({ className: 'xft-dltop', children: [dlNameEl, dlSpdEl, dlStopEl, dlCloseEl] });
+      dlRetryEl = uiButton({ label: 'Retry failed', className: 'xft-btn xft-dlretry', hidden: true, onClick: () => retryDlDownloads(dlRetryMode) });
+      const dlTop = uiLayout({ className: 'xft-dltop', children: [dlNameEl, dlSpdEl, dlRetryEl, dlStopEl, dlCloseEl] });
       dlFillEl = uiProgress({ className: 'xft-dlprog' });
       dlPctEl = uiText({ className: 'xft-dlpct' });
       const dlProgRow = uiLayout({ className: 'xft-dlprogrow', children: [dlFillEl, dlPctEl] });

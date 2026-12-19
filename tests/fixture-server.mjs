@@ -458,6 +458,20 @@ export function startFixtureServer({ pages = 30, perPage = 50, port = 0, portAlb
       res.end(want > png.length ? Buffer.concat([png, Buffer.alloc(want - png.length)]) : png);
       return;
     }
+    // one-shot failing download route for the retry probe: Range/download
+    // requests 404 on the first hit, then serve bytes (thumb fetches without
+    // Range pass straight through)
+    if (u.pathname.startsWith('/dlflip/')) {
+      const isDl = !!req.headers.range;
+      const key = (isDl ? 'dl|' : '') + u.pathname;
+      const n2 = (hits.get(key) || 0) + 1;
+      hits.set(key, n2);
+      ACAO(res); res.setHeader('content-type', 'image/png');
+      if (isDl && n2 === 1) { res.statusCode = 404; res.end('dead once'); return; }
+      const want = parseInt(u.searchParams.get('b') || '0', 10) || png.length;
+      res.end(want > png.length ? Buffer.concat([png, Buffer.alloc(want - png.length)]) : png);
+      return;
+    }
     // 0.26.4 referer-wall: 403 ANY request carrying a Referer, serve the
     // bytes no-referer — the scdn-family shape. Downloads must retry
     // without the forum referer after the first 403.

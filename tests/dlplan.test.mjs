@@ -1,7 +1,7 @@
 // Unit tests for the dlplan module (src/dlplan.mjs). Regrouped to mirror the src/ split.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildDlJobs, dlChunkPlan, dlFailClass, originBurstingFromHist } from '../src/dlplan.mjs';
+import { buildDlJobs, dlChunkPlan, dlFailClass, originBurstingFromHist, retryableJobIndexes, resetJobForRetry } from '../src/dlplan.mjs';
 
 
 test('buildDlJobs: landing page attached for chain-less images only', () => {
@@ -112,4 +112,34 @@ test('buildDlJobs skips album tiles', () => {
   const jobs = buildDlJobs(items).jobs;
   assert.equal(jobs.length, 1);
   assert.ok(jobs[0].cands[0].includes('x.jpg'));
+});
+
+
+// ---- retry selection / reset (0.48.0) ----
+test('retryableJobIndexes: failed mode picks fail only; remaining picks every non-done job', () => {
+  const jobs = [{ state: 'done' }, { state: 'fail' }, { state: 'queue' }, { state: 'run' }, null, { state: 'fail' }];
+  assert.deepEqual(retryableJobIndexes(jobs, 'failed'), [1, 5]);
+  assert.deepEqual(retryableJobIndexes(jobs, 'remaining'), [1, 2, 3, 5]);
+  assert.deepEqual(retryableJobIndexes([], 'failed'), []);
+  assert.deepEqual(retryableJobIndexes(null, 'remaining'), []);
+});
+test('resetJobForRetry: strips runtime fields, resets state, preserves identity; input untouched', () => {
+  const job = { cands: ['https://c.test/a.jpg'], kind: 'image', page: '', album: 'https://a.test/a/x', name: '001_a.jpg', dir: 'Pics', state: 'fail', loaded: 99, total: 100, spd: 10, badge: 'retry 1/2', errWhy: 'HTTP 500', blob: new Uint8Array(3), _ctx: {}, _rowEl: {}, _lastP: 2, noChunk: true, movedPage: true };
+  const out = resetJobForRetry(job);
+  assert.equal(out.state, 'queue');
+  assert.equal(out.loaded, 0);
+  assert.equal(out.total, 0);
+  assert.equal(out.spd, 0);
+  assert.equal(out.badge, null);
+  assert.equal(out.errWhy, '');
+  assert.equal(out.noChunk, false);
+  assert.equal(out.movedPage, false);
+  assert.equal(out.blob, undefined);
+  assert.equal(out._ctx, undefined);
+  assert.equal(out._rowEl, undefined);
+  assert.equal(out._lastP, undefined);
+  assert.deepEqual(out.cands, job.cands);
+  assert.equal(out.dir, 'Pics');
+  assert.equal(out.name, '001_a.jpg');
+  assert.equal(job.state, 'fail'); // input not mutated
 });

@@ -177,7 +177,23 @@ export function estimateSize(totalBytes, capBytes) {
   return { totalBytes: total, capBytes: cap, stopPersist: total > cap };
 }
 
-// Panel item ordering (0.23.0, modes 0.24.0): order the collected panel
+// Post-byte accounting (pure): bytesByPost is a Map(postId -> bytes). Putting
+// a record subtracts the previous size when overwriting; removing subtracts
+// the recorded size. Totals never go negative.
+export function usagePut(bytesByPost, total, postId, bytes) {
+  const b = Math.max(0, Number(bytes) || 0);
+  const prev = bytesByPost.has(postId) ? (bytesByPost.get(postId) || 0) : 0;
+  bytesByPost.set(postId, b);
+  return Math.max(0, (Number(total) || 0) - prev + b);
+}
+export function usageRemove(bytesByPost, total, postId) {
+  if (!bytesByPost.has(postId)) return Math.max(0, Number(total) || 0);
+  const prev = bytesByPost.get(postId) || 0;
+  bytesByPost.delete(postId);
+  return Math.max(0, (Number(total) || 0) - prev);
+}
+
+// Panel item ordering (0.23.0, modes 0.24.0): order the collected panel items
 // items — media tiles and links rows share one item shape
 // { r, url, pos, kind, ord } — by source-post page number or reaction
 // count. Modes: 'default' (stream order — returns the SAME reference,

@@ -44,6 +44,9 @@
     let dlBtnEl = null;
     let dlLastCounts = { all: 0, image: 0, video: 0, album: 0 }; // last per-subtab counts (Download disabled-state input)
     let dlBarEl = null, dlNameEl = null, dlFillEl = null, dlStatsEl = null, dlStopEl = null, dlCloseEl = null;
+    let dlRetryEl = null;
+    let dlRetryMode = 'failed';
+    let dlLastOpts = null;
     let dlSpdEl = null, dlPctEl = null, dlListEl = null;
     let dlFailPins = [];              // last ≤4 failed jobs, pinned as rows
     let dlPartJobs = [];              // jobs assigned to the part being filled
@@ -134,6 +137,8 @@
       dlBarEl.ui({ className: ph === 'zip' ? 'xft-dlbar xft-dlzip' : 'xft-dlbar' });
       const c = dlStatsEl.children;
       const finished = dlRun.total ? dlRun.done + dlRun.fail : 0;
+      let retryN = 0;
+      let retryLabel = 'Retry failed';
       if (ph === 'fetch') {
         const pct = dlRun.total ? Math.floor((finished / dlRun.total) * 100) : 0;
         dlFillEl.ui({ value: pct, max: 100 });
@@ -160,8 +165,16 @@
             + (dlRun.fail ? ' · ' + dlRun.fail + ' failed' : '')
             + ' · ' + (dlRun.bytes / 1048576).toFixed(1) + ' MB');
         dlSpdEl.ui({ value: '' });
-        dlListEl.ui({ attrs: { hidden: true } });
+        // failed rows stay pinned after the run ends so their reasons remain
+        // visible; a stopped run exposes remaining jobs via the retry button
+        const nonDone = dlJobs.filter((j) => j && j.state !== 'done').length;
+        if (dlRun.cancel && nonDone > 0) { retryN = nonDone; retryLabel = 'Retry remaining (' + nonDone + ')'; dlRetryMode = 'remaining'; }
+        else if (!dlRun.cancel && dlRun.fail > 0) { retryN = dlRun.fail; retryLabel = 'Retry failed (' + dlRun.fail + ')'; dlRetryMode = 'failed'; }
+        dlListEl.ui({ attrs: { hidden: !(dlRun.fail > 0) } });
+        if (dlRun.fail > 0) renderDlRows();
       }
+      if (dlRetryEl) dlRetryEl.ui({ hidden: !retryN, label: retryN ? retryLabel : 'Retry failed',
+        title: retryN ? (dlRetryMode === 'remaining' ? 'Download the remaining files in a new zip' : 'Download the failed files again in a new zip') : null });
       if (dlStopEl) dlStopEl.ui({ hidden: ph !== 'fetch' });
       if (dlCloseEl) dlCloseEl.ui({ hidden: ph === 'fetch' || ph === 'zip' });
     }
@@ -229,6 +242,8 @@
       try { return new URL(url).origin; } catch (e) { return '*'; }
     }
     function dlSlotRelease(job) {
+      // a release from a stopped run must not touch the new run's counters
+      if (job && job._slotRun != null && job._slotRun !== dlRunSeq) return;
       dlNet.active = Math.max(0, dlNet.active - 1);
       const o = dlJobOrigin(job);
       dlOriginFiles.set(o, Math.max(0, (dlOriginFiles.get(o) || 0) - 1));
@@ -298,14 +313,19 @@
         }
         if (idx < 0) return; // every queued job's origin is saturated — releases re-pump
         const job = dlNet.queue.splice(idx, 1)[0];
+        job._slotRun = dlRunSeq;
         dlNet.active++;
         const origin = dlJobOrigin(job);
         dlOriginFiles.set(origin, (dlOriginFiles.get(origin) || 0) + 1);
         const now = Date.now();
         const wait = Math.max(0, dlNet.last + DL_NET_GAP - now);
         dlNet.last = now + wait;
+        const seq = dlRunSeq; // a stop/restart before this timer fires must not start an old job inside the new run
         setTimeout(() => {
-          if (!dlRun.running || job.state !== 'queue') { dlSlotRelease(job); return; }
+          if (!dlRun.running || seq !== dlRunSeq || job.state !== 'queue') {
+            if (seq === dlRunSeq) dlSlotRelease(job);
+            return;
+          }
           dlRunJob(job, origin);
         }, wait);
       }
@@ -852,6 +872,17 @@
           });
       }, 30);
     }
+    // Resume action from the dashboard: rerun the failed jobs (normal end) or
+    // every not-done job (after Stop). A fresh zip holds only the retried
+    // files; parts already saved stay on disk untouched.
+    function retryDlDownloads(mode) {
+      if (dlRun.running) return;
+      const m = mode === 'remaining' ? 'remaining' : 'failed';
+      const idx = retryableJobIndexes(dlJobs, m);
+      if (!idx.length) return;
+      const retried = idx.map((i) => resetJobForRetry(dlJobs[i]));
+      dlBegin(retried, dlLastOpts || null);
+    }
     function startBulkDownload() {
       if (dlRun.running) { // second click = stop affordance
         dlRun.cancel = true;
@@ -927,6 +958,7 @@
       dlRun.lastErr = '';
       dlRun.entryPlan = o.entryPlan || null;
       dlRun.zipBase = o.zipBase || '';
+      dlLastOpts = { entryPlan: dlRun.entryPlan, zipBase: dlRun.zipBase, dirOf: o.dirOf || null };
       dlSpeedWin = [];
       dlFailPins = [];
       dlPartJobs = [];
@@ -951,6 +983,7 @@
           dlPctEl.ui({ value: '' });
           dlListEl.ui({ attrs: { hidden: true } });
           if (dlStopEl) dlStopEl.ui({ hidden: true });
+          if (dlRetryEl) dlRetryEl.ui({ hidden: true });
           if (dlCloseEl) dlCloseEl.ui({ hidden: false });
           dlSpdEl.ui({ value: '' });
           dlStatsSummary('Nothing to download on this tab.');
