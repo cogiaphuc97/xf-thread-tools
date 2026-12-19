@@ -1,62 +1,174 @@
 # xf-thread-tools
 
-Tampermonkey userscript for XenForo 2 forums. Two tools on thread pages:
+Tampermonkey userscript for XenForo 2 forums. It adds two tools to thread pages:
 
-- **⚡ Sort by reactions** — fetches every thread page (sequential, cached), reorders posts by reaction count. Click again to restore original order. Partial downloads stay sortable; re-click while fetching cancels.
-- **📁 Media panel** — right-docked drawer with three tabs:
-  - **Media**: grid of embedded images + videos (All / Image / Video), fullscreen viewer with keyboard nav + filmstrip, batch download as zip.
-  - **Links**: external links grouped per post, search + user/domain filters.
-  - **AI**: chat about the thread via local Ollama.
-- Album links (`/a/…` on image hosts) expand into their child media inline, deduped against thread embeds. Embedded thumbnails auto-upgrade to full resolution where the host allows it.
+- **Sort by Reactions** — fetches every page of the thread (sequential, cached), then reorders posts by reaction count. Click again to restore the original order. While a fetch is running the button stays clickable as a cancel affordance; partial threads remain sortable.
+- **Media panel** — a floating edge button opens a right-docked drawer with **Media**, **Links**, and **AI** tabs, plus an optional download dashboard and a settings drawer.
 
-No admin access, no server. Everything runs client-side.
+Everything runs client-side. No admin access and no server are required.
+
+## Features
+
+### Reaction sorter
+
+- Collects posts across all thread pages with a polite delay between page requests, retrying transient failures and resuming already-cached pages.
+- Sort uses parsed reaction counts across the cached thread; sorting an incomplete thread resumes the missing pages first rather than sorting a subset silently.
+- Re-clicking restores the original post order. Per-thread cache lives in IndexedDB so revisits do not refetch pages until **Refresh**.
+- On reaction-gated sites (the hide-bbcode add-on shape), hidden sections are unlocked for the current user's reaction, merged into the cached record, and the original reaction is restored. On those sites the panel is OP-only and page 1 is the only page fetched. Coverage metadata prevents repeat reaction churn on revisit and reports when a required reaction could not be removed.
+
+### Media tab
+
+- Four-column virtualized grid of images, videos, and embeds, with **All**, **Image**, **Video**, and **Album** sub-tabs and live counts.
+- **Group** menu: `flat`, `post`, `page`, or `user`.
+- **Search media or user…** box plus **User** and **Host** filter menus; filters also apply to bulk downloads.
+- Selection checkboxes, Shift-click ranges, and a fullscreen viewer with filmstrip.
+- Preview thumbnails are fetched once, downscaled, and cached (memory LRU + IndexedDB LRU) with a loading gate and broken/stalled item handling.
+- Album links expand lazily:
+  - Cross-host `/a/<id>` album pages become album tiles and child media, deduped against direct thread media.
+  - `/d/<id>` links on configured `albumHosts` expand through their content API; other `/d/` links stay video-file-page routed.
+- Landing-page images auto-upgrade to full resolution when the host exposes an original on the image page.
+- Bulk **Download** builds a zip: images, videos, embeds, and album children use the same item list as the grid (current search/filters included). The download dashboard shows progress and failed rows, supports **Retry failed** and **Retry remaining** after a stop/partial run, and seals split zip parts at the per-part size cap.
+
+### Links tab
+
+- External links listed with per-post context, search, and **User** / **Domain** filter menus.
+- **Copy all** copies the visible filtered link URLs, one per line; **Export** saves the same visible list as a `.txt` named after the thread. Single-row **Copy** remains available.
+
+### AI tab
+
+- Chat about the cached thread through a local Ollama endpoint (native `/api/chat` with `think: false`) using the OpenAI-compatible wire shape for model listing.
+- Quick prompts (**Summarize**, **Top posts**), streaming replies with a Stop button that keeps the partial answer, markdown rendering via DOM builders (no `innerHTML`), and a `SEARCH:` follow-up path that searches the full cached thread once when the excerpt omits an answer.
+- The transcript is rebuilt from the post cache on each send and fenced as untrusted data; post texts are sent to the configured AI endpoint.
+- Configuration: Base URL, **Test** to load models, model select, prompt language (`English` / `Tiếng Việt`), and context window (`Auto` or fixed).
+- Per-thread chat history persists in GM storage only (`xfThreadTools:aiChat`), capped at 8 threads / 50 messages / 200k characters, sanitized to `role` + `content`, with completed messages saved on send/reply/Stop/SEARCH. Pending and streaming partials are never persisted. **New chat** clears the current thread's stored history. The API key lives in GM storage only, never localStorage or the DOM.
+- Chat history is keyed by thread; restored messages render through the same markdown path on reload, while the live input draft is only stashed across in-session view rebuilds.
+
+### Per-post widgets
+
+- **View replies** bar under each post looks up replies on demand through the forum search route, with a session cache and failure cooldown.
+- Optional torrent-search bar under posts whose own text contains media codes (quotes and signatures skipped; nothing is requested before a click). Results show a compact table and cache in GM storage; a rate-limit response pauses further searches for a minute.
+- Settings toggle **Torrent search on posts** adds or removes the bars live.
+
+### Cache and auto-fetch controls
+
+- IndexedDB cache has a configurable byte cap (100 MB default), accurate post/thumbnail usage accounting, and an Advanced settings row showing `Cache: … (posts … · thumbs …)` with a two-step **Clear cache** / **Confirm clear** action.
+- Stale cache records from an older extraction version are discarded and refetched automatically.
+- Settings has **Auto-fetch page limit (0 = all)**: `0` keeps the full background fetch; a positive value limits automatic background fetching to pages `1..N`, leaves the thread marked partial with a limit notice, and does not loop on reopen. **Resume** and the sort path fetch the remaining pages without the limit.
+- Hide-bbcode sites always stay on page 1 regardless of the auto-fetch limit.
 
 ## Install
 
-Open <https://raw.githubusercontent.com/cogiaphuc97/xf-thread-tools/main/xf-thread-tools.user.js> — Tampermonkey intercepts the URL, click Install. Updates arrive automatically on version bumps.
+Open <https://raw.githubusercontent.com/cogiaphuc97/xf-thread-tools/main/xf-thread-tools.user.js> — Tampermonkey intercepts the URL and offers to install. Updates arrive automatically on version bumps.
 
-Grants: `GM_setValue`/`GM_getValue` (settings), `GM_xmlhttpRequest` (cross-host media, album, and download requests that page `fetch` cannot make — e.g. referer-walled image hosts). Thread pages themselves are fetched same-origin with your session cookies.
+### Grants and network access
+
+- `GM_setValue` / `GM_getValue` — settings, AI configuration/key, album/torrent caches, and AI chat history.
+- `GM_setClipboard` — Copy buttons and Copy all links.
+- `GM_xmlhttpRequest` — cross-host media, album, torrent-search, AI, and download requests that page `fetch` cannot make (for example referer-walled image hosts, API endpoints, and local Ollama).
+- `@connect *` — media hosts, CDNs, album hosts, and the configurable AI endpoint are arbitrary or rotate over time; restricting the connect list would break `GM_xmlhttpRequest` on hosts the script has not seen before. A named `@connect sukebei.nyaa.si` grant is also declared for the public torrent-search host.
+- Thread pages themselves are fetched same-origin with the browser's session cookies. The script only reads pages your logged-in session can already see.
 
 ## Settings
 
-Single JSON object, Tampermonkey key `xfThreadTools:settings` (Dashboard → script → Storage, or the panel **⚙** form).
+Settings are one JSON object stored in Tampermonkey key `xfThreadTools:settings` (Dashboard → script → Storage, or the panel gear form). The table matches `DEFAULT_SETTINGS` in `src/config.mjs`.
 
 | Key | Default | Meaning |
 |-----|---------|---------|
-| `delayMs` | `350` | Delay between page fetches. Don't lower on forums you don't operate. |
+| `delayMs` | `350` | Politeness delay in ms between sequential page fetches. |
 | `chunkSize` | `50` | Sorted posts rendered per chunk. |
-| `rowCap` | `500` | Panel rows per render step. |
-| `capBytes` | `104857600` | IndexedDB persistence cap; past it, stop writing (session keeps working). |
-| `autoFetch` | `1` | Fetch whole thread in background on page load. |
-| `basePath` | `""` | `"/forum"` if the forum lives under a subpath. |
+| `rowCap` | `500` | Panel rows rendered per step before "show more". |
+| `capBytes` | `104857600` | IndexedDB persistence cap in bytes; past it, new data stays in memory only. |
+| `autoFetch` | `1` | `1` = fetch the thread in background on page load; `0` = wait for panel/Sort/Refresh. |
+| `autoFetchMaxPages` | `0` | `0` = background auto-fetch may fetch all pages; `>0` caps auto-fetch at that page count. Resume and Sort always fetch the rest. Non-negative integer; invalid/negative values load as `0`. |
+| `sukebeiSearch` | `1` | `1` = show the per-post torrent-search bar on posts carrying media codes; `0` = off. |
+| `basePath` | `""` | Thread-route subpath override (`"/forum"` style) for exotic mounts; blank auto-detects from the current URL. |
+| `forceAnimations` | `0` | `1` = run UI animations even under `prefers-reduced-motion`. |
 | `mediaGroup` | `"flat"` | Media grid grouping: `flat` \| `post` \| `page` \| `user`. |
-| `forceAnimations` | `0` | Run animations under prefers-reduced-motion. |
-| `selectors` | `{}` | Per-site selector overrides, merged over defaults (below). |
-| `aiProvider` / `aiBase` / `aiModel` / `aiLang` / `aiCtxTokens` | `ollama` / `""` / `""` / `en` / `0` | AI tab: provider preset (Ollama), base URL, model id, prompt language `en`\|`vi`, context tokens (0 = auto). |
+| `mediaOrder` | `"default"` | One ordering control for media and links: `default` (stream) \| `latest` (newest page/position first) \| `react` (reaction count). |
+| `albumHosts` | `["gofile.io"]` | Hosts whose `/d/<id>` links are treated as albums. Blank/absent adopts the shipped default; `none` opts out. |
+| `gofileSalt` | `""` | Optional website-token salt override for the gofile-family album adapter; blank uses the baked, verified constant. |
+| `selectors` | `{}` | Per-site selector overrides merged over `BASE_SEL` (below). |
+| `aiProvider` | `"ollama"` | AI tab provider preset (current build is Ollama-focused; coercing unknown values back to `ollama`). |
+| `aiBase` | `""` | AI endpoint base URL; blank uses the provider preset (`http://localhost:11434/v1` for Ollama). |
+| `aiModel` | `""` | Selected chat model id (loaded from **Test** or persisted from the last choice). |
+| `aiLang` | `"en"` | Default prompt language: `en` \| `vi`. |
+| `aiCtxTokens` | `0` | Context-window token setting: `0` = auto (model window capped at 16k); positive values force the `num_ctx` size. |
+
+Other GM storage keys: `xfThreadTools:aiKey` (API key, GM-only), `xfThreadTools:aiChat` (per-thread chat history, GM-only), `xfThreadTools:albumExpansions` (album cache), and `xfThreadTools:sukebei` (torrent-search cache). Both caches are TTL-limited and pruned.
 
 ### Selector overrides
 
-Stock XF2 markup works out of the box. If your style renames a class, override just that key:
+Stock XenForo 2 markup works out of the box. If a style renames a class, override just that key:
 
 ```json
 { "selectors": { "toolbar": ".myCustomActions", "image": "img.myImageClass" } }
 ```
 
-Defaults: `post` `article.message--post[data-content^="post-"]` · `postBody` `.bbWrapper` · `author` `.message-name` · `date` `time[datetime]` · `reactionsBar` `.reactionsBar.js-reactionsList` · `reactionsLink` `a.reactionsBar-link` · `image` `img.bbImage` · `attachment` `a[href*="attachments"]` · `quote` `blockquote.bbCodeBlock--quote` · `signature` `.message-signature` · `pageNav` `.pageNav` · `pageNavPage` `.pageNav-page` · `toolbar` `.p-title-pageAction, .p-title .buttonGroup, .p-title` · `toolbarFallback` `.pageContent, .p-body`
+Defaults from `BASE_SEL` in `src/config.mjs`:
 
-Media/links inside quote blocks and signatures are skipped (they belong to the quoted post). Attachments are scanned across the whole post; video extensions route to Videos.
+| Key | Default |
+|-----|---------|
+| `post` | `article.message[data-content^="post-"]` |
+| `postBody` | `.bbWrapper` |
+| `author` | `.message-name, .message-articleUserName .username` |
+| `date` | `time[datetime]` |
+| `reactionsBar` | `.reactionsBar.js-reactionsList` |
+| `reactionsLink` | `a.reactionsBar-link` |
+| `repliesHost` | `.message-main` |
+| `image` | `img.bbImage` |
+| `unfurlImage` | `img.bbCodeBlockUnfurl-image` |
+| `unfurlTarget` | `.bbCodeBlock--unfurl[data-url]` |
+| `attachment` | `a[href*="attachments"], a.file-preview` |
+| `quote` | `blockquote.bbCodeBlock--quote` |
+| `signature` | `.message-signature` |
+| `pageNav` | `.pageNav` |
+| `pageNavPage` | `.pageNav-page` |
+| `toolbar` | `.p-title-pageAction, .p-title .buttonGroup, .p-title` |
+| `toolbarFallback` | `.pageContent, .p-body` |
+
+The `post` selector matches both stock posts and article-view starter posts (`article.message` carrying a `data-content="post-…"` id). Media/links inside quote blocks and signatures are skipped; attachment anchors are scanned across the whole post, with video extensions routed to videos.
 
 ## Politeness
 
-Sorting = downloading every page of the thread. Requests are strictly sequential with the `delayMs` delay, cancellable, and cached per thread in IndexedDB — revisits issue zero requests until **↻ Refresh**. The script reads only pages your logged-in session can already see; respect the forum's terms.
+Fetching a full thread means downloading every page. Requests are strictly sequential with `delayMs` between pages, cancellable with **Stop**, bounded by retries with backoff, and cached per thread in IndexedDB. Revisits issue no page requests until **Refresh** (unless cache is stale, incomplete, or auto-fetch was cut short by a limit and you press **Resume**). Use a `delayMs` that respects the forum's terms and do not lower it on forums you do not operate.
 
 ## Development
 
-Source is split by function under `src/` (pure ESM modules + order-preserving runtime fragments, mapped in `scripts/modules.json`); the single-file deliverable is assembled by a zero-dependency build:
+Source lives under `src/`, split by function:
 
-```
-npm run build   # src/ -> xf-thread-tools.user.js (syntax-checked)
-npm test        # node:test, one suite per src module + bundle smoke
+- **Pure ESM modules** (`src/config.mjs`, `parse.mjs`, `media.mjs`, `embed.mjs`, `zip.mjs`, `dlplan.mjs`, `layout.mjs`, `ai.mjs`, `imgnet.mjs`, `replies.mjs`, `sukebei.mjs`, `thumb.mjs`, `hide.mjs`) — unit-tested directly and importable.
+- **Runtime fragments** (`src/rt-*.js`) — order-preserving slices of the single runtime body, concatenated in manifest order.
+- **UI layer** (`src/ui/rt-ui.js`, `src/ui/rt-uicss.js`) — the component library and the whole embedded stylesheet.
+- `scripts/modules.json` is the module manifest. `scripts/build.mjs` assembles the single-file userscript.
+
+Commands:
+
+```bash
+npm run build                          # src/ -> xf-thread-tools.user.js (syntax-checked)
+npm test                               # node:test unit suites + bundle smoke
+node --check xf-thread-tools.user.js   # syntax gate (build already runs it)
+node tests/ui-layout-headless.mjs --check
 ```
 
-Never edit `xf-thread-tools.user.js` directly — edit `src/` and rebuild. The runtime guard (`<html id="XF" data-template="thread_view">`) keeps all DOM/GM code inert under Node and on non-thread pages (no buttons, no console output, no network).
+Never edit `xf-thread-tools.user.js` directly — edit `src/` and run `npm run build`. The bundle is committed and CI verifies it matches `src/`.
+
+### CI
+
+`.github/workflows/ci.yml` runs on pushes and pull requests to `main` with Node 22: build the bundle, verify `git diff --exit-code -- xf-thread-tools.user.js` (committed bundle matches source), then `npm test`.
+
+### Headless probes
+
+`tests/*-headless.mjs` are local fixture probes (Chrome `--headless=new` + fresh profile + CDP; not part of `npm test`). Each needs the built bundle and prints PASS/FAIL lines. Grouped by focus:
+
+- **Thread data, sorting, cache**: `live-headless.mjs`, `order-headless.mjs`, `sorter-headless.mjs`, `subpath-headless.mjs`, `cache-headless.mjs`, `autofetch-headless.mjs`.
+- **Media, thumbs, posters, embeds, albums**: `perf-headless.mjs`, `thumbs-headless.mjs`, `poster-headless.mjs`, `links-headless.mjs`, `media-filter-headless.mjs`, `links-export-headless.mjs`, `albums-headless.mjs`.
+- **Downloads**: `dl-split-headless.mjs`, `dl-retry-headless.mjs`.
+- **Reaction gates, replies, torrent search**: `hideunlock-headless.mjs`, `replies-headless.mjs`, `sukebei-headless.mjs`.
+- **AI and UI system**: `ai-history-headless.mjs`, `soft-studio-headless.mjs`, `ui-headless.mjs` (subsets via `UI_PHASES=main|stop|dash|empty|ai`), `ui-layout-headless.mjs`.
+
+### Layout baseline rule
+
+`tests/ui-layout-headless.mjs` records the box, class list, and text of every visible element in the panel states and compares against the active baseline (`tests/baseline/ui-layout-<version>.json`, newest wins) under a 4px per-element budget.
+
+- Gate changes with `node tests/ui-layout-headless.mjs --check`.
+- Never overwrite an existing baseline. After an accepted intentional layout shift, roll a new file forward with `node tests/ui-layout-headless.mjs --roll <version>`, then re-run `--check` and commit the new baseline with the change.
