@@ -576,10 +576,32 @@ test('splitAiFollowUps: strips trailer, parses label/question lines, sanitizes, 
   assert.equal(dedup.followUps[0].question, 'Same question?');
   assert.equal(dedup.followUps[1].label, 'Plain question…');
   assert.equal(dedup.followUps[1].question, 'Plain question without colon?');
-  const onlyChips = splitAiFollowUps('<<<NEXT>>>\nLabel: Question?');
-  assert.deepEqual(onlyChips, { body: '', followUps: [{ label: 'Label', question: 'Question?' }] });
+  const onlyChips = splitAiFollowUps('<<<NEXT>>>\nNext step: What should I check next?');
+  assert.deepEqual(onlyChips, { body: '', followUps: [{ label: 'Next step', question: 'What should I check next?' }] });
   const longQ = 'x'.repeat(300);
   assert.equal(splitAiFollowUps('B\n<<<NEXT>>>\nL: ' + longQ).followUps[0].question.length, 240);
+});
+
+test('splitAiFollowUps: drops prompt-template placeholders, generic labels/questions, and duplicate labels', () => {
+  const junk = 'Answer.\n<<<NEXT>>>\n'
+    + 'Nhãn ngắn: Câu hỏi tiếp theo đầy đủ?\n'
+    + 'Câu hỏi: Bạn muốn biết thêm gì?\n'
+    + 'Short label: Full follow-up question?\n'
+    + 'Question: What else do you want to know?\n'
+    + 'Nhẫn ngắn: Why?\n';
+  assert.deepEqual(splitAiFollowUps(junk), { body: 'Answer.', followUps: [] });
+  const mixed = 'Answer.\n<<<NEXT>>>\n'
+    + 'Nhãn ngắn: Câu hỏi tiếp theo đầy đủ?\n'
+    + 'Câu hỏi: Tại sao bài #2 bị phản đối?\n'
+    + 'Label: Which links are useful?\n'
+    + 'Main risks: What risks are mentioned?\n';
+  assert.deepEqual(splitAiFollowUps(mixed).followUps, [
+    { label: 'Tại sao bài #2 bị…', question: 'Tại sao bài #2 bị phản đối?' },
+    { label: 'Which links are useful', question: 'Which links are useful?' },
+    { label: 'Main risks', question: 'What risks are mentioned?' }
+  ]);
+  const dupLabels = 'Answer.\n<<<NEXT>>>\nCâu hỏi: Tại sao A xảy ra?\nCâu hỏi: Tại sao B xảy ra?\n';
+  assert.equal(splitAiFollowUps(dupLabels).followUps.length, 2);
 });
 
 test('AI system prompts: language mirroring, grounding, markdown brevity and follow-up protocol in both languages', () => {

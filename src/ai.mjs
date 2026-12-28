@@ -123,8 +123,9 @@ export const AI_SYS_PROMPTS = {
     + 'If the transcript is EXCERPTED (look for "… [N posts omitted] …" markers) and the answer may be in the omitted posts, '
     + 'reply with ONLY this line and nothing else: SEARCH: <keywords> — the tool will search the full cached thread and ask you again. '
     + 'Do not add follow-up chips to a SEARCH reply or when there is no thread transcript. '
-    + 'After a normal answer, add follow-up chips on a new line using exactly this format: <<<NEXT>>> then up to 3 lines of "Short label: full follow-up question?". '
-    + 'Labels are 1-4 words; questions are short, useful, and answerable from this thread. Write them in the same language as your answer. '
+    + 'After a normal answer, if you can suggest 2-3 genuinely useful next questions from this thread, add them on a new line using exactly this format: <<<NEXT>>> then one per line "Label: Question?". '
+    + 'Labels are 1-4 words; questions are short, specific, and answerable from this thread. Write them in the same language as your answer. '
+    + 'Replace the placeholders with real content; never output the words "Short label", "full follow-up question", or a generic label like "Question". If no useful follow-up exists, omit the <<<NEXT>>> block entirely. '
     + 'If no transcript was provided at all, say so instead of guessing.',
   vi: 'Bạn là trợ lý AI bên trong bảng công cụ của một diễn đàn. '
     + 'Người dùng đang xem một chủ đề diễn đàn; khi có sẵn, bản ghi các bài viết đã lưu '
@@ -144,8 +145,9 @@ export const AI_SYS_PROMPTS = {
     + 'Nếu transcript bị cắt (dấu "… [N posts omitted] …") và câu trả lời có thể nằm trong các bài bị bỏ qua, '
     + 'hãy trả lời DUY NHẤT dòng sau, không thêm gì: SEARCH: <từ khóa> — công cụ sẽ tìm toàn bộ chủ đề đã lưu rồi hỏi lại. '
     + 'Không thêm gợi ý câu hỏi tiếp theo vào câu trả lời SEARCH hoặc khi không có bản ghi chủ đề. '
-    + 'Sau câu trả lời bình thường, thêm gợi ý câu hỏi tiếp theo trên dòng mới đúng định dạng: <<<NEXT>>> rồi tối đa 3 dòng "Nhãn ngắn: câu hỏi tiếp theo đầy đủ?". '
-    + 'Nhãn 1-4 từ; câu hỏi ngắn gọn, hữu ích và trả lời được từ chủ đề này. Viết cùng ngôn ngữ với câu trả lời. '
+    + 'Sau câu trả lời bình thường, nếu có 2-3 câu hỏi tiếp theo thật sự hữu ích từ chủ đề này, thêm chúng trên dòng mới đúng định dạng: <<<NEXT>>> rồi mỗi dòng "Nhãn: Câu hỏi?". '
+    + 'Nhãn 1-4 từ; câu hỏi ngắn gọn, cụ thể và trả lời được từ chủ đề này. Viết cùng ngôn ngữ với câu trả lời. '
+    + 'Thay chỗ giữ chỗ bằng nội dung thật; không bao giờ ghi các cụm "Nhãn ngắn", "câu hỏi tiếp theo đầy đủ" hay nhãn chung chung như "Câu hỏi". Nếu không có câu hỏi tiếp theo hữu ích, hãy bỏ hẳn khối <<<NEXT>>>. '
     + 'Nếu hoàn toàn không có transcript, hãy nói vậy thay vì đoán.'
 };
 // Quick prompt suggestions per UI language: [short chip label, full prompt].
@@ -498,6 +500,29 @@ export function aiChipLabel(label, question) {
   }
   return s;
 }
+function aiFollowKey(s) {
+  let t = String(s || '');
+  try { t = t.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); } catch (e) {}
+  return t.toLowerCase().replace(/đ/g, 'd').replace(/[^a-z0-9]+/g, ' ').trim();
+}
+function aiIsPlaceholderLabel(s) {
+  const k = aiFollowKey(s);
+  if (!k) return true;
+  if (/^(?:(?:short|full|next|suggested|follow up|followup) )*(?:label|question|chip|tag|title|suggestion)(?: \d+)?$/.test(k)) return true;
+  if (/^(?:nhan(?: ngan)?|cau hoi(?: tiep theo)?)(?: \d+)?$/.test(k)) return true;
+  return false;
+}
+function aiIsPlaceholderQuestion(q) {
+  const k = aiFollowKey(q);
+  if (!k || k.length < 8) return true;
+  if (/^(?:(?:cau hoi|question)(?: tiep theo)?(?: day du)?|nhan ngan|short label|full follow up question)(?: \d+)?$/.test(k)) return true;
+  if (/cau hoi tiep theo day du/.test(k) && k.length <= 40) return true;
+  if (/full follow up question/.test(k) && k.length <= 40) return true;
+  if (/^(?:ban|quy vi) (?:muon|can) (?:biet|hoi|tim hieu) them (?:gi|dieu gi)?(?: nua)?$/.test(k)) return true;
+  if (/^(?:what else|anything else) (?:do you want to know|would you like to know)/.test(k)) return true;
+  if (/^(?:do you have|any other) (?:any )?(?:other )?questions?$/.test(k)) return true;
+  return false;
+}
 export function splitAiFollowUps(text) {
   const raw = String(text || '');
   const m = /(?:^|\n)[ \t]*<<<[ \t]*NEXT[ \t]*>>>/i.exec(raw);
@@ -505,7 +530,8 @@ export function splitAiFollowUps(text) {
   const body = raw.slice(0, m.index).replace(/\s+$/, '');
   const rest = raw.slice(m.index + m[0].length);
   const chips = [];
-  const seen = {};
+  const seenQ = {};
+  const seenL = {};
   for (const line of rest.split(/\r?\n/)) {
     let s = line.trim();
     if (!s) continue;
@@ -523,12 +549,15 @@ export function splitAiFollowUps(text) {
       }
     }
     q = q.replace(/^["'“”‘’]+|["'“”‘’]+$/g, '').replace(/\s+/g, ' ').trim();
-    if (!q) continue;
-    const key = q.toLowerCase();
-    if (seen[key]) continue;
-    seen[key] = 1;
-    const lab = aiChipLabel(label, q);
-    if (!lab) continue;
+    if (!q || aiIsPlaceholderQuestion(q)) continue;
+    const qKey = aiFollowKey(q);
+    if (seenQ[qKey]) continue;
+    const lab = aiChipLabel(aiIsPlaceholderLabel(label) ? '' : label, q);
+    if (!lab || aiIsPlaceholderLabel(lab)) continue;
+    const lKey = aiFollowKey(lab);
+    if (seenL[lKey]) continue;
+    seenQ[qKey] = 1;
+    seenL[lKey] = 1;
     chips.push({ label: lab, question: q.slice(0, 240) });
     if (chips.length >= 3) break;
   }

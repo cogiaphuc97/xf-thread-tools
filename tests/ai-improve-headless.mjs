@@ -87,6 +87,9 @@ async function startAiServer() {
         } else if (/What risks do posters mention/.test(last)) {
           parts = ['Risks ', 'answer.'];
           interval = 120;
+        } else if (/^junk$/.test(last)) {
+          parts = ['Real answer.\n', '<<<NEXT>>>\n', 'Nhãn ngắn: Câu hỏi tiếp theo đầy đủ?\n', 'Câu hỏi: Bạn muốn biết thêm gì?\n', 'Short label: Full follow-up question?\n'];
+          interval = 10;
         } else {
           parts = ['## Answer\n', '**bold** ', 'body\n', 'line2\n', '<<<NE', 'XT>>>\n', 'Compare posts:', ' How do top posts compare?\n', 'Main risks:', ' What risks do posters mention?\n', 'More links:', ' Which links are useful?\n'];
         }
@@ -283,6 +286,17 @@ async function main() {
       !!scrollMid && scrollMid.pend === true && scrollMid.scrollHeight > scrollMid.clientHeight && scrollMid.scrollTop === 0 && scrollMid.quickDis === true
       && !!stopped2 && stopped2.pend === false && /Slow/.test(stopped2.assts[5] || '') && stopped2.btn === 'Send',
       JSON.stringify({ scrollMid, stopped2: stopped2 && { assts: stopped2.assts, btn: stopped2.btn } }));
+
+    // 6) placeholder/generic follow-ups are dropped entirely; chip row stays hidden
+    await type('junk');
+    await key(false);
+    const doneJunk = await waitIdle(7, 5000);
+    const junkChips = await ev(cdp, `(() => { const row = document.querySelector('#xft-panel .xft-ai-followups'); return { buttons: row ? row.querySelectorAll('button').length : -1, disp: row ? getComputedStyle(row).display : null }; })()`);
+    check('placeholder/generic follow-up trailer produces no chips and hides the row',
+      !!doneJunk && doneJunk.assts.length === 7 && doneJunk.assts[6] === 'Real answer.'
+      && !/<<<NEXT|Nhãn ngắn|Câu hỏi|Short label/.test(doneJunk.assts[6])
+      && junkChips.buttons === 0 && junkChips.disp === 'none',
+      JSON.stringify({ doneJunk: doneJunk && doneJunk.assts.slice(-2), junkChips }));
 
     const errs = await ev(cdp, `window.__uiJSErrors || []`);
     check('no uncaught page errors during probe', Array.isArray(errs) && errs.length === 0, JSON.stringify(errs && errs.slice(0, 3)));
