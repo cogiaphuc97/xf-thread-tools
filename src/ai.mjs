@@ -148,6 +148,23 @@ export const AI_SYS_PROMPTS = {
     + 'Nhãn 1-4 từ; câu hỏi ngắn gọn, hữu ích và trả lời được từ chủ đề này. Viết cùng ngôn ngữ với câu trả lời. '
     + 'Nếu hoàn toàn không có transcript, hãy nói vậy thay vì đoán.'
 };
+// Quick prompt suggestions per UI language: [short chip label, full prompt].
+export const AI_QUICK_PROMPTS = {
+  en: [
+    ['Summarize', 'Summarize this thread so far: main topics, notable posts, overall sentiment.'],
+    ['Top posts', 'Which posts are most important or interesting, and why? Reference them by #number and author.'],
+    ['Debates', 'Where do posters disagree most? Summarize the main camps and cite posts by #number.'],
+    ['Links', 'What useful links, files, or resources do posters share? List each with its post # and what it is.'],
+    ['Warnings', 'What warnings, caveats, or problems do posters mention? Cite them by #number.']
+  ],
+  vi: [
+    ['Tóm tắt', 'Tóm tắt chủ đề này đến giờ: chủ đề chính, các bài đáng chú ý, cảm nhận chung.'],
+    ['Bài nổi bật', 'Những bài viết nào quan trọng hoặc thú vị nhất, vì sao? Trích dẫn theo #số và tên tác giả.'],
+    ['Tranh luận', 'Những người đăng bài bất đồng ở đâu nhiều nhất? Tóm tắt các phe chính và trích dẫn bài theo #số.'],
+    ['Liên kết', 'Có những liên kết, tệp hoặc tài nguyên hữu ích nào được chia sẻ? Liệt kê kèm #bài và nội dung.'],
+    ['Cảnh báo', 'Có cảnh báo, lưu ý hoặc vấn đề nào được nhắc đến? Trích dẫn theo #số.']
+  ]
+};
 // ---------- thread search (pure — unit-tested) ----------
 // Lexical scoring of cached posts against a question/keyword string: good
 // enough for forum Q&A (names, brands, product codes are exact tokens) and
@@ -301,7 +318,7 @@ export function fitAiHistory(history, maxChars) {
     used += cost;
   }
   picked.reverse();
-  while (picked.length > 1 && picked[0].role !== 'user') picked.shift();
+  while (picked.length && picked[0].role !== 'user') picked.shift();
   const chars = picked.reduce((a, m) => a + m.content.length, 0);
   return { history: picked, dropped: all.length - picked.length, chars: chars };
 }

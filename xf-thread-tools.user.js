@@ -1671,6 +1671,23 @@
       + 'Nhãn 1-4 từ; câu hỏi ngắn gọn, hữu ích và trả lời được từ chủ đề này. Viết cùng ngôn ngữ với câu trả lời. '
       + 'Nếu hoàn toàn không có transcript, hãy nói vậy thay vì đoán.'
   };
+  // Quick prompt suggestions per UI language: [short chip label, full prompt].
+  const AI_QUICK_PROMPTS = {
+    en: [
+      ['Summarize', 'Summarize this thread so far: main topics, notable posts, overall sentiment.'],
+      ['Top posts', 'Which posts are most important or interesting, and why? Reference them by #number and author.'],
+      ['Debates', 'Where do posters disagree most? Summarize the main camps and cite posts by #number.'],
+      ['Links', 'What useful links, files, or resources do posters share? List each with its post # and what it is.'],
+      ['Warnings', 'What warnings, caveats, or problems do posters mention? Cite them by #number.']
+    ],
+    vi: [
+      ['Tóm tắt', 'Tóm tắt chủ đề này đến giờ: chủ đề chính, các bài đáng chú ý, cảm nhận chung.'],
+      ['Bài nổi bật', 'Những bài viết nào quan trọng hoặc thú vị nhất, vì sao? Trích dẫn theo #số và tên tác giả.'],
+      ['Tranh luận', 'Những người đăng bài bất đồng ở đâu nhiều nhất? Tóm tắt các phe chính và trích dẫn bài theo #số.'],
+      ['Liên kết', 'Có những liên kết, tệp hoặc tài nguyên hữu ích nào được chia sẻ? Liệt kê kèm #bài và nội dung.'],
+      ['Cảnh báo', 'Có cảnh báo, lưu ý hoặc vấn đề nào được nhắc đến? Trích dẫn theo #số.']
+    ]
+  };
   // ---------- thread search (pure — unit-tested) ----------
   // Lexical scoring of cached posts against a question/keyword string: good
   // enough for forum Q&A (names, brands, product codes are exact tokens) and
@@ -1824,7 +1841,7 @@
       used += cost;
     }
     picked.reverse();
-    while (picked.length > 1 && picked[0].role !== 'user') picked.shift();
+    while (picked.length && picked[0].role !== 'user') picked.shift();
     const chars = picked.reduce((a, m) => a + m.content.length, 0);
     return { history: picked, dropped: all.length - picked.length, chars: chars };
   }
@@ -9661,7 +9678,10 @@
       let aiLogEl = null;
       let aiCtxEl = null;
       let aiCtxMeterEl = null;
+      let aiCtxInfoEl = null;
+      let aiCtxToggleEl = null;
       let aiCtxLineEls = [];
+      let aiQuickBtns = [];
       let aiInputEl = null;
       let aiComposerEl = null;
       let aiClearBtn = null;
@@ -9701,20 +9721,32 @@
       function aiCfgReady() {
         return !!settings.aiModel && !(settings.aiProvider === 'openai' && !settings.aiKey);
       }
+      // history messages before the current question; excludes SEARCH commands
+      function aiHistorySource(msgs, question) {
+        const arr = Array.isArray(msgs) ? msgs : [];
+        let cut = arr.length;
+        if (question !== null && question !== undefined) {
+          for (let i = arr.length - 1; i >= 0; i--) {
+            const m = arr[i];
+            if (m && m.role === 'user' && m.content === question) { cut = i; break; }
+          }
+        } else if (arr.length && arr[arr.length - 1] && arr[arr.length - 1].role === 'user') {
+          cut = arr.length - 1; // pending question has no answer yet
+        }
+        return arr.slice(0, cut).filter((m) => m && (m.role === 'user' || m.role === 'assistant')
+          && typeof m.content === 'string' && m.content
+          && !(m.role === 'assistant' && /^SEARCH:/i.test(m.content.trim())));
+      }
       function aiCtxInfo() {
         const recs = orderedRecords();
+        const numCtx = aiNumCtx(settings.aiCtxTokens, aiChat.ctxLens[settings.aiModel]);
         const lc = aiChat.lastCtx;
-        if (lc && lc.posts === recs.length && lc.model === settings.aiModel && lc.ctxSetting === settings.aiCtxTokens) return lc;
+        if (lc && lc.posts === recs.length && lc.model === settings.aiModel && lc.ctxSetting === settings.aiCtxTokens && lc.numCtx === numCtx) return lc;
         let rawChars = 0;
         for (const r of recs) rawChars += String(r.bodyHtml || '').length;
-        const numCtx = aiNumCtx(settings.aiCtxTokens, aiChat.ctxLens[settings.aiModel]);
         const totalBudget = aiTranscriptBudget(numCtx);
         const histBudget = aiHistoryBudget(numCtx);
-        const histAll = [];
-        for (const m of aiChat.msgs) {
-          if (m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content) histAll.push({ role: m.role, content: m.content });
-        }
-        const fit = fitAiHistory(histAll, histBudget);
+        const fit = fitAiHistory(aiHistorySource(aiChat.msgs, null), histBudget);
         const transcriptBudget = Math.max(3000, totalBudget - fit.chars);
         const transcriptChars = Math.min(rawChars, transcriptBudget);
         const totalChars = transcriptChars + fit.chars;
@@ -9867,14 +9899,7 @@
         const totalBudget = aiTranscriptBudget(numCtx);
         const histBudget = aiHistoryBudget(numCtx);
         // history = messages before the current question, minus SEARCH commands
-        let cut = aiChat.msgs.length;
-        for (let i = aiChat.msgs.length - 1; i >= 0; i--) {
-          const m = aiChat.msgs[i];
-          if (m && m.role === 'user' && m.content === question) { cut = i; break; }
-        }
-        const histRaw = aiChat.msgs.slice(0, cut).filter((m) => m && (m.role === 'user' || m.role === 'assistant')
-          && typeof m.content === 'string' && m.content
-          && !(m.role === 'assistant' && /^SEARCH:/.test(m.content.trim())));
+        const histRaw = aiHistorySource(aiChat.msgs, question);
         const fit = fitAiHistory(histRaw, histBudget);
         const transcriptBudget = Math.max(3000, totalBudget - fit.chars);
         const transcript = buildAiTranscript(posts, { budget: transcriptBudget, query: follow ? follow.kw : question });
@@ -9930,7 +9955,7 @@
           // but only feed the local lexical scorer — nothing is executed.
           const rawText = fin ? fin.text : '';
           const parsed = fin ? splitAiFollowUps(rawText) : { body: '', followUps: [] };
-          const answerBody = fin ? (parsed.body || rawText) : '';
+          const answerBody = fin ? parsed.body : '';
           const sm = (!follow && answerBody && answerBody.trim().length <= 160) ? /^SEARCH:[ \t]*(.+)$/m.exec(answerBody.trim()) : null;
           if (sm) {
             const kw = sm[1].trim().slice(0, 200);
@@ -9953,7 +9978,7 @@
           }
           if (fin) {
             aiChat.msgs.push({ role: 'assistant', content: answerBody });
-            aiChat.followUps = parsed.followUps;
+            aiChat.followUps = parsed.body ? parsed.followUps : [];
           } else if (acc && res && res.error === 'stopped') {
             aiChat.msgs.push({ role: 'assistant', content: aiVisibleAnswer(acc) || acc }); // keep the partial on Stop
             aiChat.followUps = [];
@@ -10027,6 +10052,7 @@
           aiLogEl.appendChild(aiPendEl); // a SEARCH re-ask: the new note + reply sit before it
         } else if (aiPendEl) { aiPendEl.remove(); aiPendEl = null; }
         aiPaintFollowUps();
+        for (const b of aiQuickBtns) b.ui({ disabled: !!aiChat.pending });
         if (aiClearBtn) aiClearBtn.ui({ disabled: aiChat.pending });
         if (aiComposerEl) aiComposerEl.ui({ disabled: !!aiChat.pending, sendLabel: aiChat.pending ? 'Stop' : 'Send', sendIcon: aiChat.pending ? 'square' : 'send', sendTitle: aiChat.pending ? 'Stop' : 'Send' });
         if (aiStick) aiLogEl.scrollTop = aiLogEl.scrollHeight;
@@ -10146,10 +10172,16 @@
         const ctxInfoEl = uiEl({ tag: 'div', className: 'xft-ai-ctxinfo', attrs: { hidden: !aiChat.ctxOpen }, children: aiCtxLineEls.concat([
           uiText({ className: 'xft-ai-ctxhint', value: 'Older chat and low-priority posts trim automatically; query-relevant posts stay.' })
         ]) });
+        aiCtxInfoEl = ctxInfoEl;
+        aiCtxToggleEl = uiButton({ iconOnly: true, icon: aiChat.ctxOpen ? 'chevron-down' : 'chevron-right', label: 'Context', title: 'Context details', className: 'xft-btn xft-ai-ctxtoggle', onClick: () => {
+          aiChat.ctxOpen = !aiChat.ctxOpen;
+          if (aiCtxInfoEl) aiCtxInfoEl.ui({ attrs: { hidden: !aiChat.ctxOpen } });
+          if (aiCtxToggleEl) aiCtxToggleEl.ui({ icon: aiChat.ctxOpen ? 'chevron-down' : 'chevron-right' });
+        } });
         const ctxRow = uiEl({ tag: 'div', className: 'xft-ai-ctxrow', children: [
           aiCtxEl,
           aiCtxMeterEl,
-          uiButton({ iconOnly: true, icon: aiChat.ctxOpen ? 'chevron-down' : 'chevron-right', label: 'Context', title: 'Context details', className: 'xft-btn xft-ai-ctxtoggle', onClick: () => { aiChat.ctxOpen = !aiChat.ctxOpen; aiSeq++; renderAiTab(true); } }),
+          aiCtxToggleEl,
           aiClearBtn = uiButton({ label: 'New chat', icon: 'plus', className: 'xft-btn xft-ai-clear', title: 'New chat', disabled: aiChat.pending, onClick: () => {
             if (aiChat.pending) return; // Stop first — never drop a live stream
             aiChat.msgs = [];
@@ -10202,21 +10234,9 @@
         aiFollowEl = uiEl({ tag: 'div', className: 'xft-ai-followups', children: aiFollowButtons(followList) });
 
         // quick prompts + input bar
-        const vi = settings.aiLang === 'vi';
-        const quickDefs = vi ? [
-          ['Tóm tắt', 'Tóm tắt chủ đề này đến giờ: chủ đề chính, các bài đáng chú ý, cảm nhận chung.'],
-          ['Bài nổi bật', 'Những bài viết nào quan trọng hoặc thú vị nhất, vì sao? Trích dẫn theo #số và tên tác giả.'],
-          ['Tranh luận', 'Những người đăng bài bất đồng ở đâu nhiều nhất? Tóm tắt các phe chính và trích dẫn bài theo #số.'],
-          ['Liên kết', 'Có những liên kết, tệp hoặc tài nguyên hữu ích nào được chia sẻ? Liệt kê kèm #bài và nội dung.'],
-          ['Cảnh báo', 'Có cảnh báo, lưu ý hoặc vấn đề nào được nhắc đến? Trích dẫn theo #số.']
-        ] : [
-          ['Summarize', 'Summarize this thread so far: main topics, notable posts, overall sentiment.'],
-          ['Top posts', 'Which posts are most important or interesting, and why? Reference them by #number and author.'],
-          ['Debates', 'Where do posters disagree most? Summarize the main camps and cite posts by #number.'],
-          ['Links', 'What useful links, files, or resources do posters share? List each with its post # and what it is.'],
-          ['Warnings', 'What warnings, caveats, or problems do posters mention? Cite them by #number.']
-        ];
-        const quick = uiEl({ tag: 'div', className: 'xft-ai-quick', children: quickDefs.map((d) => uiButton({ label: d[0], disabled: aiChat.pending, onClick: () => aiSend(d[1]) })) });
+        const quickDefs = AI_QUICK_PROMPTS[settings.aiLang === 'vi' ? 'vi' : 'en'];
+        aiQuickBtns = quickDefs.map((d) => uiButton({ label: d[0], disabled: aiChat.pending, onClick: () => aiSend(d[1]) }));
+        const quick = uiEl({ tag: 'div', className: 'xft-ai-quick', children: aiQuickBtns });
         const sendNow = () => {
           if (aiChat.pending) return; // Enter while streaming must not abort the reply
           const v = aiInputEl.value;
@@ -10233,7 +10253,7 @@
         });
         aiInputEl = aiComposerEl.querySelector('textarea'); // read-only handle on the draft (.value)
 
-        wrap.ui({ children: [cfg, ctxRow, ctxInfoEl, aiLogEl, aiFollowEl, quick, aiComposerEl] });
+        wrap.ui({ children: [cfg, ctxRow, aiCtxInfoEl, aiLogEl, aiFollowEl, quick, aiComposerEl] });
         panelBodyEl.replaceChildren(wrap);
         aiViewEl = wrap;
         if (draft !== null && aiInputEl) aiComposerEl.ui({ value: draft });

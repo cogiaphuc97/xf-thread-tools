@@ -144,6 +144,7 @@
         "htmlToText",
         "buildAiTranscript",
         "AI_SYS_PROMPTS",
+        "AI_QUICK_PROMPTS",
         "AI_STOPWORDS",
         "aiQueryTerms",
         "aiScorePost",

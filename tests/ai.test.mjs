@@ -1,7 +1,7 @@
 // Unit tests for the ai module (src/ai.mjs). Regrouped to mirror the src/ split.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { aiChipLabel, aiContextStats, aiEndpoint, aiHistoryBudget, aiMessages, aiNativeChatUrl, aiNumCtx, aiOllamaOrigin, aiQueryTerms, aiScorePost, aiSearchPosts, aiSseParser, aiTranscriptBudget, aiVisibleAnswer, buildAiTranscript, fitAiHistory, htmlToText, mdInlineTokens, mdParse, parseAiModels, parseAiReply, splitAiFollowUps, trimAiChatStore, trimAiHistory } from '../src/ai.mjs';
+import { AI_QUICK_PROMPTS, aiChipLabel, aiContextStats, aiEndpoint, aiHistoryBudget, aiMessages, aiNativeChatUrl, aiNumCtx, aiOllamaOrigin, aiQueryTerms, aiScorePost, aiSearchPosts, aiSseParser, aiTranscriptBudget, aiVisibleAnswer, buildAiTranscript, fitAiHistory, htmlToText, mdInlineTokens, mdParse, parseAiModels, parseAiReply, splitAiFollowUps, trimAiChatStore, trimAiHistory } from '../src/ai.mjs';
 
 test('htmlToText: tags stripped, block tags become newlines, whitespace collapsed', () => {
   assert.equal(htmlToText('<p>hello <b>world</b></p><p>second</p>'), 'hello world\nsecond');
@@ -513,12 +513,14 @@ test('fitAiHistory: fits newest messages, starts on user turn, truncates oversiz
   ]);
   assert.equal(userFirst.dropped, 1);
   const huge = fitAiHistory([{ role: 'user', content: 'old' }, { role: 'assistant', content: 'x'.repeat(120) }], 100);
-  assert.equal(huge.history.length, 1);
-  assert.equal(huge.history[0].role, 'assistant');
-  assert.equal(huge.history[0].content.length, 77);
-  assert.equal(huge.history[0].content.endsWith('…'), true);
-  assert.equal(huge.dropped, 1);
-  assert.equal(huge.chars, 77);
+  assert.deepEqual(huge, { history: [], dropped: 2, chars: 0 }); // assistant-first is dropped
+  const hugeUser = fitAiHistory([{ role: 'assistant', content: 'old' }, { role: 'user', content: 'x'.repeat(120) }], 100);
+  assert.equal(hugeUser.history.length, 1);
+  assert.equal(hugeUser.history[0].role, 'user');
+  assert.equal(hugeUser.history[0].content.length, 77);
+  assert.equal(hugeUser.history[0].content.endsWith('…'), true);
+  assert.equal(hugeUser.dropped, 1);
+  assert.equal(hugeUser.chars, 77);
   assert.deepEqual(fitAiHistory(null, 100), { history: [], dropped: 0, chars: 0 });
   assert.deepEqual(fitAiHistory([{ role: 'error', content: 'x' }, { role: 'user', content: '' }], 100), { history: [], dropped: 0, chars: 0 });
   assert.equal(JSON.stringify(hist), snap, 'input untouched');
@@ -593,4 +595,16 @@ test('AI system prompts: language mirroring, grounding, markdown brevity and fol
   assert.match(vi, /đoạn markdown ngắn gọn/);
   assert.match(vi, /<<<NEXT>>>/);
   assert.match(vi, /Không thêm gợi ý câu hỏi tiếp theo vào câu trả lời SEARCH/);
+});
+
+test('AI_QUICK_PROMPTS: 5 short chips per language with matching labels and full prompts', () => {
+  assert.deepEqual(AI_QUICK_PROMPTS.en.map((x) => x[0]), ['Summarize', 'Top posts', 'Debates', 'Links', 'Warnings']);
+  assert.deepEqual(AI_QUICK_PROMPTS.vi.map((x) => x[0]), ['Tóm tắt', 'Bài nổi bật', 'Tranh luận', 'Liên kết', 'Cảnh báo']);
+  for (const lang of ['en', 'vi']) {
+    assert.equal(AI_QUICK_PROMPTS[lang].length, 5);
+    for (const [label, prompt] of AI_QUICK_PROMPTS[lang]) {
+      assert.ok(label.length > 0 && label.length <= 22);
+      assert.ok(prompt.length > label.length);
+    }
+  }
 });

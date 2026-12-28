@@ -179,14 +179,14 @@ async function main() {
     // 1) quick prompts + context meter/details UI
     const quick = await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-ai-quick button')].map((b) => ({ label: b.textContent, dis: b.disabled }))`);
     const meter = await ev(cdp, `!!document.querySelector('#xft-panel .xft-ai-meter')`);
-    const infoBefore = await ev(cdp, `(() => { const e = document.querySelector('#xft-panel .xft-ai-ctxinfo'); return e ? { hidden: e.hasAttribute('hidden'), text: e.textContent } : null; })()`);
+    const infoBefore = await ev(cdp, `(() => { const e = document.querySelector('#xft-panel .xft-ai-ctxinfo'); return e ? { hidden: e.hasAttribute('hidden'), disp: getComputedStyle(e).display, text: e.textContent } : null; })()`);
     await ev(cdp, `document.querySelector('#xft-panel .xft-ai-ctxtoggle').click(); true`);
     await sleep(350);
-    const infoOpen = await ev(cdp, `(() => { const e = document.querySelector('#xft-panel .xft-ai-ctxinfo'); return e ? { hidden: e.hasAttribute('hidden'), lines: [...e.querySelectorAll('.xft-ai-ctxline')].map((x) => x.textContent) } : null; })()`);
+    const infoOpen = await ev(cdp, `(() => { const e = document.querySelector('#xft-panel .xft-ai-ctxinfo'); return e ? { hidden: e.hasAttribute('hidden'), disp: getComputedStyle(e).display, lines: [...e.querySelectorAll('.xft-ai-ctxline')].map((x) => x.textContent) } : null; })()`);
     check('quick prompts: 5 EN chips (Summarize/Top posts/Debates/Links/Warnings)',
       JSON.stringify(quick.map((b) => b.label)) === JSON.stringify(['Summarize', 'Top posts', 'Debates', 'Links', 'Warnings']), JSON.stringify(quick));
     check('context UI: meter present, details hidden by default then toggle opens Thread/Chat history/Window lines',
-      !!meter && !!infoBefore && infoBefore.hidden === true && !!infoOpen && infoOpen.hidden === false
+      !!meter && !!infoBefore && infoBefore.hidden === true && infoBefore.disp === 'none' && !!infoOpen && infoOpen.hidden === false && infoOpen.disp !== 'none'
       && infoOpen.lines.length === 3 && /^Thread:/.test(infoOpen.lines[0]) && /^Chat history:/.test(infoOpen.lines[1]) && /^Window:/.test(infoOpen.lines[2]),
       JSON.stringify({ meter, infoBefore, infoOpen }));
 
@@ -200,11 +200,14 @@ async function main() {
     await key(false);
     await sleep(200);
     const midEnter = await logInfo();
+    const quickPending = await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-ai-quick button')].map((b) => b.disabled)`);
     await sleep(250);
     const mid2 = await ev(cdp, `(() => { const p = document.querySelector('#xft-panel .xft-ai-pend'); if (!p) return null; const caret = p.querySelector('.xft-ai-caret'); return { text: p.textContent, kids: p.childNodes.length, strong: !!p.querySelector('strong'), samePend: p === window.__pend, sameTn: p.firstChild === window.__tn, sameCaret: caret === window.__caret, reqs: ${ai.reqs.length} }; })()`);
     await sleep(250);
     const mid3 = await ev(cdp, `(() => { const p = document.querySelector('#xft-panel .xft-ai-pend'); return p ? { text: p.textContent } : null; })()`);
     const done1 = await waitIdle(1, 8000);
+    const quickAfter = await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-ai-quick button')].map((b) => b.disabled)`);
+    const followDisp = await ev(cdp, `(() => { const r = document.querySelector('#xft-panel .xft-ai-followups'); return r ? getComputedStyle(r).display : null; })()`);
     const chipInfo = await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-ai-followups button')].map((b) => ({ label: b.textContent, title: b.title }))`);
     const store1 = await readStore();
     check('streaming: pending uses plain text (no markdown children) with one stable text node + caret; trailer hidden while streaming',
@@ -213,29 +216,33 @@ async function main() {
       && !/<<<|Compare posts|Main risks/.test(mid2.text) && (!mid3 || !/<<<|Compare posts|Main risks/.test(mid3.text))
       && ent === true,
       JSON.stringify({ ent, mid1, mid2, mid3 }));
-    check('Enter while pending: stream not aborted, draft kept, request count unchanged',
-      !!midEnter && midEnter.pend === true && midEnter.btn === 'Stop' && midEnter.val === 'draft keep' && !!mid2 && mid2.reqs === 1,
-      JSON.stringify({ midEnter, reqs: mid2 && mid2.reqs }));
+    check('Enter while pending: stream not aborted, quick prompts disabled, draft kept, request count unchanged',
+      !!midEnter && midEnter.pend === true && midEnter.btn === 'Stop' && midEnter.val === 'draft keep' && !!mid2 && mid2.reqs === 1
+      && Array.isArray(quickPending) && quickPending.length === 5 && quickPending.every(Boolean)
+      && Array.isArray(quickAfter) && quickAfter.every((v) => v === false),
+      JSON.stringify({ midEnter, quickPending, quickAfter, reqs: mid2 && mid2.reqs }));
     check('completed reply strips trailer; 3 short-label chips render with full-question titles; trailer not persisted',
       !!done1 && done1.assts.length === 1 && /Answer/.test(done1.assts[0]) && !/<<<NEXT|Compare posts|Main risks/.test(done1.assts[0])
+      && followDisp !== 'none'
       && JSON.stringify(chipInfo.map((c) => c.label)) === JSON.stringify(['Compare posts', 'Main risks', 'More links'])
       && chipInfo.every((c) => c.label.length <= 22 && c.title.length > c.label.length)
       && chipInfo[1].title === 'What risks do posters mention?'
       && !store1.includes('<<<NEXT') && !store1.includes('Compare posts') && !store1.includes('Main risks'),
-      JSON.stringify({ done1: done1 && done1.assts, chipInfo, store1: store1.slice(0, 300) }));
+      JSON.stringify({ done1: done1 && done1.assts, followDisp, chipInfo, store1: store1.slice(0, 300) }));
 
     // 3) click a chip: sends full question, chips clear during pending, answer returns
     await ev(cdp, `(() => { const b = [...document.querySelectorAll('#xft-panel .xft-ai-followups button')].find((x) => x.textContent === 'Main risks'); b.click(); return true; })()`);
     await sleep(80);
     const chipPending = await logInfo();
     const chipCleared = await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-ai-followups button')].length`);
+    const chipRowDisp = await ev(cdp, `(() => { const r = document.querySelector('#xft-panel .xft-ai-followups'); return r ? getComputedStyle(r).display : null; })()`);
     const done2 = await waitIdle(2, 6000);
     const lastBody = ai.reqs[ai.reqs.length - 1];
     const lastUser = (lastBody.messages[lastBody.messages.length - 1] || {}).content;
     check('follow-up chip click sends full question (not label), clears chips during pending, renders answer',
-      !!chipPending && chipPending.pend === true && chipCleared === 0 && lastUser === 'What risks do posters mention?'
+      !!chipPending && chipPending.pend === true && chipCleared === 0 && chipRowDisp === 'none' && lastUser === 'What risks do posters mention?'
       && !!done2 && done2.assts.length === 2 && done2.assts[1] === 'Risks answer.',
-      JSON.stringify({ chipPending, chipCleared, lastUser, done2: done2 && done2.assts }));
+      JSON.stringify({ chipPending, chipCleared, chipRowDisp, lastUser, done2: done2 && done2.assts }));
 
     // 4) Stop keeps partial, no chips
     await type('please slow');
@@ -248,20 +255,34 @@ async function main() {
       !!stopped && stopped.pend === false && /Slow/.test(stopped.assts[2] || '') && stopped.btn === 'Send' && chipsAfterStop === 0,
       JSON.stringify({ stopped: stopped && { assts: stopped.assts, btn: stopped.btn }, chipsAfterStop }));
 
-    // 5) oversized history reply: next request trims chat history to budget, details show dropped count
+    // 5) huge reply then small reply: next request drops old history to budget;
+    // slow stream after scrolling up stays put; Stop keeps partial; details show dropped count
     await type('huge');
     await key(false);
     const doneHuge = await waitIdle(4, 6000);
-    await type('followup after huge');
+    await type('after huge');
     await key(false);
-    const done5 = await waitIdle(5, 6000);
+    const doneAfterHuge = await waitIdle(5, 6000);
+    await type('please slow');
+    await key(false);
+    await sleep(350);
+    await ev(cdp, `document.querySelector('#xft-panel .xft-ai-log').scrollTop = 0; true`);
+    await sleep(400);
+    const scrollMid = await ev(cdp, `(() => { const l = document.querySelector('#xft-panel .xft-ai-log'); const p = document.querySelector('#xft-panel .xft-ai-pend'); const b = [...document.querySelectorAll('#xft-panel .xft-ai-quick button')]; return { scrollTop: l.scrollTop, scrollHeight: l.scrollHeight, clientHeight: l.clientHeight, pend: !!p, quickDis: b.every((x) => x.disabled) }; })()`);
+    await ev(cdp, `document.querySelector('#xft-panel .xft-ai-send').click(); true`);
+    const stopped2 = await waitIdle(6, 4000);
     const req5 = ai.reqs[ai.reqs.length - 1];
-    const histAssistant = (req5.messages || []).filter((m) => m.role === 'assistant').pop() || {};
+    const histAssistants = (req5.messages || []).filter((m) => m.role === 'assistant');
+    const longAssist = histAssistants.some((m) => String(m.content || '').length >= 6000);
     const ctxLineText = await ev(cdp, `(() => { const e = document.querySelector('#xft-panel .xft-ai-ctxinfo'); return e ? e.textContent : ''; })()`);
-    check('huge reply cases old chat history trimming: assistant history truncated within budget, context details show dropped count',
-      !!doneHuge && !!done5 && histAssistant.content && histAssistant.content.length < 6000 && histAssistant.content.endsWith('…')
-      && /older dropped/.test(ctxLineText) && /Thread:/.test(ctxLineText),
-      JSON.stringify({ histLen: histAssistant.content && histAssistant.content.length, ctxLineText }));
+    check('old history trimmed to budget: huge reply dropped, request history small, context details show dropped count',
+      !!doneHuge && !!doneAfterHuge && histAssistants.length >= 1 && !longAssist
+      && histAssistants.length <= 2 && /older dropped/.test(ctxLineText) && /Thread:/.test(ctxLineText),
+      JSON.stringify({ doneAfterHuge: !!doneAfterHuge, histAssistants: histAssistants.map((m) => String(m.content || '').length), ctxLineText }));
+    check('scroll stick: scrolling up mid-stream is not forced to bottom; Stop keeps partial; quick prompts disabled',
+      !!scrollMid && scrollMid.pend === true && scrollMid.scrollHeight > scrollMid.clientHeight && scrollMid.scrollTop === 0 && scrollMid.quickDis === true
+      && !!stopped2 && stopped2.pend === false && /Slow/.test(stopped2.assts[5] || '') && stopped2.btn === 'Send',
+      JSON.stringify({ scrollMid, stopped2: stopped2 && { assts: stopped2.assts, btn: stopped2.btn } }));
 
     const errs = await ev(cdp, `window.__uiJSErrors || []`);
     check('no uncaught page errors during probe', Array.isArray(errs) && errs.length === 0, JSON.stringify(errs && errs.slice(0, 3)));
