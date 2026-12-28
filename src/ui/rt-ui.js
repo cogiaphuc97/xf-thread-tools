@@ -1280,31 +1280,39 @@
     // role (user | assistant | note | error | pending: the legacy class
     // pair on one node), children (a string is ONE text node written in
     // place — a user line, a note, an error; nodes / arrays replace the
-    // content — an assistant reply is uiRichText output). A pending bubble
-    // with node content ends in a uiCaret (created once, kept across
-    // patches); the bare '…' placeholder has none.
+    // content — an assistant reply is uiRichText output), caret (opt-in for
+    // a pending string stream: keeps one stable uiCaret after the text node).
+    // A pending bubble with node content ends in a uiCaret (created once,
+    // kept across patches); the bare '…' placeholder has none.
     const UI_MESSAGE_ROLE = { user: 'xft-ai-user', assistant: 'xft-ai-asst', note: 'xft-ai-note', error: 'xft-ai-err', pending: 'xft-ai-asst xft-ai-pend' };
     function uiMessage(props) {
       const p = props || {};
       const el = uiEl({ ui: false, tag: 'div', className: 'xft-ai-m', children: p.children });
-      const st = { role: p.role || 'user', children: p.children === undefined ? [] : p.children };
+      const st = { role: p.role || 'user', children: p.children === undefined ? [] : p.children, caret: !!p.caret };
       let tn = null, caret = null;
       el.ui = (patch) => {
         if (patch === undefined) return st;
         const q = patch || {};
         Object.assign(st, q);
         if ('children' in q) {
-          if (caret) { caret.remove(); caret = null; }
           if (typeof q.children === 'string') {
-            if (!tn) { el.replaceChildren(); tn = document.createTextNode(''); el.appendChild(tn); }
+            if (!tn) {
+              if (caret) { caret.remove(); caret = null; }
+              el.replaceChildren(); tn = document.createTextNode(''); el.appendChild(tn);
+            }
             if (tn.nodeValue !== q.children) tn.nodeValue = q.children;
-          } else { tn = null; el.replaceChildren(); uiAppend(el, q.children); }
+          } else {
+            if (caret) { caret.remove(); caret = null; }
+            tn = null; el.replaceChildren(); uiAppend(el, q.children);
+          }
         }
         const cls = 'xft-ai-m ' + (UI_MESSAGE_ROLE[st.role] || UI_MESSAGE_ROLE.user);
         if (el.className !== cls) el.className = cls;
-        // the caret: a pending bubble with node content ends in one, the
-        // '…' placeholder and every other role do not
-        const wantCaret = st.role === 'pending' && tn === null && el.childNodes.length > 0;
+        // the caret: a pending bubble with node content ends in one; a
+        // string stream opts in via caret:true (never on the '…' placeholder)
+        const wantCaret = st.role === 'pending' && (
+          tn === null ? el.childNodes.length > 0 : !!st.caret && !!tn.nodeValue && tn.nodeValue !== '…'
+        );
         if (wantCaret && !caret) { caret = uiCaret(); el.appendChild(caret); }
         else if (!wantCaret && caret) { caret.remove(); caret = null; }
       };

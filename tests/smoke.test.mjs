@@ -34,7 +34,7 @@ test('bundle copy lock: no leaked ids, no lowercase settings labels', () => {
 test('bundle is a userscript with current version header', () => {
   const text = readFileSync(bundlePath, 'utf8');
   assert.ok(text.startsWith('// ==UserScript=='), 'meta header first');
-  assert.match(text, /@version\s+0\.51\.0/);
+  assert.match(text, /@version\s+0\.52\.0/);
   // 0.28.2: gofile albums default-on — the shipped default must carry the host
   assert.match(text, /albumHosts:\s*\['gofile\.io'\]/);
   assert.match(text, /@grant\s+GM_xmlhttpRequest/);
@@ -186,7 +186,9 @@ test('surfaces and AI tab: panel, viewer and settings are uiSurface, the header 
   assert.match(ai, /aiCtxEl = uiText\(\{ className: 'xft-ai-ctx'/);
   assert.match(ai, /aiComposerEl = uiComposer\(\{/);
   assert.ok((ai.match(/uiMessage\(\{/g) || []).length >= 3, 'the bubbles are uiMessage');
-  assert.ok((ai.match(/uiRichText\(null, mdParse\(/g) || []).length >= 3, 'assistant / pending content goes through uiRichText');
+  assert.ok((ai.match(/uiRichText\(null, mdParse\(/g) || []).length >= 2, 'completed assistant content goes through uiRichText');
+  assert.match(ai, /aiPaintStream\(\)/); // pending streams plain text; markdown renders once on completion
+  assert.match(ai, /aiPendEl\.ui\(\{ children: aiVisibleAnswer\(aiChat\.streamText\) \|\| '…', caret: true \}\)/);
   assert.match(ai, /uiMessage\(\{ role: 'pending'/); // its caret is the uiCaret inside uiMessage
   // the renderer is in rt-ui.js and nowhere else; its tag set is the base set
   assert.match(ui, /function uiRichText\(target, blocks\)/);

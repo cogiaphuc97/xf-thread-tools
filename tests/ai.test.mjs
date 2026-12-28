@@ -1,7 +1,7 @@
 // Unit tests for the ai module (src/ai.mjs). Regrouped to mirror the src/ split.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { aiContextStats, aiEndpoint, aiMessages, aiNativeChatUrl, aiNumCtx, aiOllamaOrigin, aiQueryTerms, aiScorePost, aiSearchPosts, aiSseParser, aiTranscriptBudget, buildAiTranscript, htmlToText, mdInlineTokens, mdParse, parseAiModels, parseAiReply, trimAiChatStore, trimAiHistory } from '../src/ai.mjs';
+import { aiChipLabel, aiContextStats, aiEndpoint, aiHistoryBudget, aiMessages, aiNativeChatUrl, aiNumCtx, aiOllamaOrigin, aiQueryTerms, aiScorePost, aiSearchPosts, aiSseParser, aiTranscriptBudget, aiVisibleAnswer, buildAiTranscript, fitAiHistory, htmlToText, mdInlineTokens, mdParse, parseAiModels, parseAiReply, splitAiFollowUps, trimAiChatStore, trimAiHistory } from '../src/ai.mjs';
 
 test('htmlToText: tags stripped, block tags become newlines, whitespace collapsed', () => {
   assert.equal(htmlToText('<p>hello <b>world</b></p><p>second</p>'), 'hello world\nsecond');
@@ -478,4 +478,119 @@ test('trimAiChatStore: separate threads, latest maxThreads by timestamp, total c
   ]);
   assert.deepEqual(trimAiChatStore(null), {});
   assert.deepEqual(trimAiChatStore([]), {});
+});
+
+// ---- 0.52.0: context budget, query snippets, follow-up chips ----
+test('aiHistoryBudget: 35% of transcript budget, clamped 4k..24k', () => {
+  assert.equal(aiHistoryBudget(8192), 5376);
+  assert.equal(aiHistoryBudget(16384), 13977);
+  assert.equal(aiHistoryBudget(32768), 24000);
+  assert.equal(aiHistoryBudget(4096), 4200);
+  assert.equal(aiHistoryBudget(0), 4200);
+});
+
+test('fitAiHistory: fits newest messages, starts on user turn, truncates oversized newest, no mutation', () => {
+  const hist = [
+    { role: 'user', content: 'a'.repeat(10) },
+    { role: 'assistant', content: 'b'.repeat(10) },
+    { role: 'user', content: 'c'.repeat(10) }
+  ];
+  const snap = JSON.stringify(hist);
+  const all = fitAiHistory(hist, 500);
+  assert.deepEqual(all.history, hist);
+  assert.equal(all.dropped, 0);
+  assert.equal(all.chars, 30);
+  // 80 chars fits the newest user + assistant pair (34+34); older user drops.
+  const pair = fitAiHistory([{ role: 'user', content: 'old' }, { role: 'assistant', content: 'b'.repeat(10) }, { role: 'user', content: 'c'.repeat(10) }], 80);
+  assert.deepEqual(pair.history, [{ role: 'user', content: 'c'.repeat(10) }]);
+  assert.equal(pair.dropped, 2);
+  assert.equal(pair.chars, 10);
+  // leading assistant with no room for its user drops; a lone oversized assistant still truncates.
+  const userFirst = fitAiHistory([{ role: 'assistant', content: 'orphan' }, { role: 'user', content: 'q' }, { role: 'assistant', content: 'a' }], 70);
+  assert.deepEqual(userFirst.history, [
+    { role: 'user', content: 'q' },
+    { role: 'assistant', content: 'a' }
+  ]);
+  assert.equal(userFirst.dropped, 1);
+  const huge = fitAiHistory([{ role: 'user', content: 'old' }, { role: 'assistant', content: 'x'.repeat(120) }], 100);
+  assert.equal(huge.history.length, 1);
+  assert.equal(huge.history[0].role, 'assistant');
+  assert.equal(huge.history[0].content.length, 77);
+  assert.equal(huge.history[0].content.endsWith('…'), true);
+  assert.equal(huge.dropped, 1);
+  assert.equal(huge.chars, 77);
+  assert.deepEqual(fitAiHistory(null, 100), { history: [], dropped: 0, chars: 0 });
+  assert.deepEqual(fitAiHistory([{ role: 'error', content: 'x' }, { role: 'user', content: '' }], 100), { history: [], dropped: 0, chars: 0 });
+  assert.equal(JSON.stringify(hist), snap, 'input untouched');
+});
+
+test('buildAiTranscript: query-centered truncation keeps a buried match inside perPost', () => {
+  const body = 'a'.repeat(120) + ' kobalt wrench ' + 'b'.repeat(120);
+  const out = buildAiTranscript([{ author: 'u', pageN: 1, reactionCount: 0, text: body }], { perPost: 40, budget: 5000, query: 'kobalt wrench' });
+  assert.match(out, /kobalt wrench/);
+  assert.match(out, /….*…/);
+  const line = out.slice(out.indexOf(': ') + 2);
+  assert.equal(line.length, 40);
+  const plain = buildAiTranscript([{ author: 'u', pageN: 1, reactionCount: 0, text: body }], { perPost: 40, budget: 5000 });
+  assert.equal(plain, '[#1] u (p1): ' + 'a'.repeat(40) + '…');
+});
+
+test('aiVisibleAnswer: cuts at line-leading marker including partial markers; no marker unchanged', () => {
+  assert.equal(aiVisibleAnswer('line 1\n<<<NEXT>>>\nCompare: x'), 'line 1');
+  assert.equal(aiVisibleAnswer('line 1\n<<<NEX'), 'line 1');
+  assert.equal(aiVisibleAnswer('line 1\n  <<<'), 'line 1');
+  assert.equal(aiVisibleAnswer('  plain answer  \n'), '  plain answer');
+  assert.equal(aiVisibleAnswer('<<<NEXT>>>'), '');
+  assert.equal(aiVisibleAnswer(null), '');
+});
+
+test('aiChipLabel: strips markup, falls back to question stem, truncates to 22 chars', () => {
+  assert.equal(aiChipLabel('  **Compare** posts ', 'q'), 'Compare posts');
+  assert.equal(aiChipLabel('', 'What about risks?'), 'What about risks');
+  const long = aiChipLabel('This label is definitely much too long for a chip', 'q');
+  assert.ok(long.length <= 22);
+  assert.equal(long.endsWith('…'), true);
+});
+
+test('splitAiFollowUps: strips trailer, parses label/question lines, sanitizes, dedupes, caps 3', () => {
+  const text = 'Answer **here**.\n\n<<<NEXT>>>\n'
+    + '- Compare: How do the top posts compare?\n'
+    + '2. **Main risks:** What risks are mentioned?\n'
+    + 'More links: Which links are useful?\n'
+    + '- Extra: Fourth should drop\n'
+    + 'No colon follow-up?';
+  const out = splitAiFollowUps(text);
+  assert.equal(out.body, 'Answer **here**.');
+  assert.deepEqual(out.followUps, [
+    { label: 'Compare', question: 'How do the top posts compare?' },
+    { label: 'Main risks', question: 'What risks are mentioned?' },
+    { label: 'More links', question: 'Which links are useful?' }
+  ]);
+  const noMarker = splitAiFollowUps('  just answer  \n');
+  assert.deepEqual(noMarker, { body: 'just answer', followUps: [] });
+  const dedup = splitAiFollowUps('Body\n<<< next >>>\nA: Same question?\nB: same question?\nPlain question without colon?\n');
+  assert.equal(dedup.body, 'Body');
+  assert.equal(dedup.followUps.length, 2);
+  assert.equal(dedup.followUps[0].question, 'Same question?');
+  assert.equal(dedup.followUps[1].label, 'Plain question…');
+  assert.equal(dedup.followUps[1].question, 'Plain question without colon?');
+  const onlyChips = splitAiFollowUps('<<<NEXT>>>\nLabel: Question?');
+  assert.deepEqual(onlyChips, { body: '', followUps: [{ label: 'Label', question: 'Question?' }] });
+  const longQ = 'x'.repeat(300);
+  assert.equal(splitAiFollowUps('B\n<<<NEXT>>>\nL: ' + longQ).followUps[0].question.length, 240);
+});
+
+test('AI system prompts: language mirroring, grounding, markdown brevity and follow-up protocol in both languages', () => {
+  const en = aiMessages('', 'q', [], 'en')[0].content;
+  const vi = aiMessages('', 'q', [], 'vi')[0].content;
+  assert.match(en, /same language as the user's question/);
+  assert.match(en, /Ground your answer in the transcript/);
+  assert.match(en, /short markdown paragraphs/);
+  assert.match(en, /<<<NEXT>>>/);
+  assert.match(en, /Do not add follow-up chips to a SEARCH reply/);
+  assert.match(vi, /cùng ngôn ngữ với câu hỏi/);
+  assert.match(vi, /Chỉ dựa trên nội dung bản ghi/);
+  assert.match(vi, /đoạn markdown ngắn gọn/);
+  assert.match(vi, /<<<NEXT>>>/);
+  assert.match(vi, /Không thêm gợi ý câu hỏi tiếp theo vào câu trả lời SEARCH/);
 });

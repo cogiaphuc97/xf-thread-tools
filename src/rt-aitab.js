@@ -8,13 +8,18 @@
     let aiViewEl = null;
     let aiLogEl = null;
     let aiCtxEl = null;
+    let aiCtxMeterEl = null;
+    let aiCtxLineEls = [];
     let aiInputEl = null;
     let aiComposerEl = null;
     let aiClearBtn = null;
+    let aiFollowEl = null;
+    let aiFollowKey = '';
     let aiLogEls = [];   // one uiMessage per aiChat.msgs entry — the SAME node across a reply (0.38.0)
     let aiPendEl = null; // the pending bubble, patched in place on every throttled stream paint
     let aiSeq = 0; // bump = rebuild the AI view (fetch ticks must not wipe drafts)
-    const aiChat = { msgs: [], pending: false, abort: null, models: [], modelsLoading: false, cfgOpen: false, streamText: '', ctxLens: {} };
+    let aiStick = true; // auto-scroll only while the log is near the bottom
+    const aiChat = { msgs: [], pending: false, abort: null, models: [], modelsLoading: false, cfgOpen: false, streamText: '', ctxLens: {}, lastCtx: null, ctxOpen: false, followUps: [] };
     // Chat history persistence (0.50.1): GM storage ONLY — never the
     // localStorage fallback (that store is page-readable). Session memory
     // still works when GM is unavailable. Shape: { [threadKey]: { msgs, at } }.
@@ -44,18 +49,62 @@
     function aiCfgReady() {
       return !!settings.aiModel && !(settings.aiProvider === 'openai' && !settings.aiKey);
     }
-    function aiCtxText() {
+    function aiCtxInfo() {
       const recs = orderedRecords();
-      let chars = 0;
-      for (const r of recs) chars += String(r.bodyHtml || '').length;
-      const m = settings.aiModel || 'No model selected';
+      const lc = aiChat.lastCtx;
+      if (lc && lc.posts === recs.length && lc.model === settings.aiModel && lc.ctxSetting === settings.aiCtxTokens) return lc;
+      let rawChars = 0;
+      for (const r of recs) rawChars += String(r.bodyHtml || '').length;
       const numCtx = aiNumCtx(settings.aiCtxTokens, aiChat.ctxLens[settings.aiModel]);
-      const sent = Math.min(chars, aiTranscriptBudget(numCtx));
-      const st = aiContextStats(sent, numCtx);
-      const usage = st ? ' · ~' + st.pct + '% of ' + st.ctx + ' ctx' : '';
-      return recs.length
-        ? 'Context: ' + recs.length + ' posts · sending ~' + (Math.round(sent / 100) / 10) + 'k of ~' + (Math.round(chars / 100) / 10) + 'k chars' + usage + ' · ' + m
-        : 'No posts cached yet · ' + m;
+      const totalBudget = aiTranscriptBudget(numCtx);
+      const histBudget = aiHistoryBudget(numCtx);
+      const histAll = [];
+      for (const m of aiChat.msgs) {
+        if (m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content) histAll.push({ role: m.role, content: m.content });
+      }
+      const fit = fitAiHistory(histAll, histBudget);
+      const transcriptBudget = Math.max(3000, totalBudget - fit.chars);
+      const transcriptChars = Math.min(rawChars, transcriptBudget);
+      const totalChars = transcriptChars + fit.chars;
+      const model = settings.aiModel || '';
+      return {
+        posts: recs.length, rawChars: rawChars, transcriptChars: transcriptChars, totalChars: totalChars,
+        transcriptBudget: transcriptBudget, histMsgs: fit.history.length, histDropped: fit.dropped,
+        histChars: fit.chars, histBudget: histBudget, totalBudget: totalBudget, numCtx: numCtx,
+        model: model, ctxSetting: settings.aiCtxTokens, stats: aiContextStats(totalChars, numCtx)
+      };
+    }
+    function aiFmtK(n) { return (Math.round((n || 0) / 100) / 10) + 'k'; }
+    function aiCtxText(info) {
+      const p = info || aiCtxInfo();
+      const m = p.model || 'No model selected';
+      if (!p.posts) return 'No posts cached yet · ' + m;
+      const usage = p.stats ? ' · ~' + p.stats.pct + '% of ' + p.stats.ctx + ' ctx' : '';
+      const hist = p.histMsgs ? ' · ' + p.histMsgs + ' msgs' : '';
+      return 'Context: ' + p.posts + ' posts · ~' + aiFmtK(p.totalChars) + ' chars' + hist + usage + ' · ' + m;
+    }
+    function aiCtxLines(info) {
+      const p = info || aiCtxInfo();
+      const win = p.stats
+        ? 'Window: ~' + p.stats.est + ' tokens / ' + p.stats.ctx + ' (' + p.stats.pct + '%) · num_ctx ' + p.numCtx
+        : 'Window: num_ctx ' + p.numCtx;
+      return [
+        'Thread: ' + p.posts + ' cached posts · transcript ~' + p.transcriptChars + ' chars (budget ' + p.transcriptBudget + ')',
+        'Chat history: ' + p.histMsgs + ' msgs sent' + (p.histDropped ? ' · ' + p.histDropped + ' older dropped' : '') + ' (~' + p.histChars + ' chars, cap ' + p.histBudget + ')',
+        win
+      ];
+    }
+    function aiRefreshCtx() {
+      const info = aiCtxInfo();
+      if (aiCtxEl) aiCtxEl.ui({ value: aiCtxText(info) });
+      if (aiCtxMeterEl) {
+        const pct = info && info.stats ? info.stats.pct : 0;
+        aiCtxMeterEl.ui({ value: pct, max: 100, tone: pct >= 85 ? 'destructive' : null });
+      }
+      if (aiCtxLineEls.length) {
+        const lines = aiCtxLines(info);
+        for (let i = 0; i < aiCtxLineEls.length; i++) aiCtxLineEls[i].ui({ value: lines[i] || '' });
+      }
     }
     // one request shape for chat + model list; GM XHR (CORS-free — required
     // for api.openai.com and cross-origin Ollama) with a fetch fallback.
@@ -147,6 +196,8 @@
       aiChat.msgs.push({ role: 'user', content: question });
       aiChat.pending = true;
       aiChat.streamText = '';
+      aiChat.followUps = [];
+      aiStick = true;
       aiPersistChat();
       aiPaintChat(); // the log + the composer patch in place: the user bubble keeps its node
       dispatchAi(question, null);
@@ -158,19 +209,35 @@
       const ep = aiEndpoint(settings);
       const native = settings.aiProvider === 'ollama';
       const pmode = native ? 'ollama' : 'openai';
-      const posts = follow ? follow.posts : orderedRecords().map((r) => ({ author: r.author, pageN: r.pageN, reactionCount: r.reactionCount, text: htmlToText(r.bodyHtml) }));
+      const allPosts = orderedRecords().map((r) => ({ author: r.author, pageN: r.pageN, reactionCount: r.reactionCount, text: htmlToText(r.bodyHtml) }));
+      const posts = follow ? follow.posts : allPosts;
       const numCtx = aiNumCtx(settings.aiCtxTokens, aiChat.ctxLens[settings.aiModel]);
-      const budget = aiTranscriptBudget(numCtx);
-      const transcript = follow
-        ? buildAiTranscript(posts, { budget: budget, query: follow.kw })
-        : buildAiTranscript(posts, { budget: budget, query: question });
+      const totalBudget = aiTranscriptBudget(numCtx);
+      const histBudget = aiHistoryBudget(numCtx);
+      // history = messages before the current question, minus SEARCH commands
+      let cut = aiChat.msgs.length;
+      for (let i = aiChat.msgs.length - 1; i >= 0; i--) {
+        const m = aiChat.msgs[i];
+        if (m && m.role === 'user' && m.content === question) { cut = i; break; }
+      }
+      const histRaw = aiChat.msgs.slice(0, cut).filter((m) => m && (m.role === 'user' || m.role === 'assistant')
+        && typeof m.content === 'string' && m.content
+        && !(m.role === 'assistant' && /^SEARCH:/.test(m.content.trim())));
+      const fit = fitAiHistory(histRaw, histBudget);
+      const transcriptBudget = Math.max(3000, totalBudget - fit.chars);
+      const transcript = buildAiTranscript(posts, { budget: transcriptBudget, query: follow ? follow.kw : question });
       const finalQ = follow
         ? 'Thread search results for "' + follow.kw + '" are fenced above. Using them, answer the user\'s question: ' + question
         : question;
-      const hist = follow
-        ? aiChat.msgs.filter((m) => m.role === 'user' || m.role === 'assistant')
-        : aiChat.msgs.slice(0, -1).filter((m) => m.role === 'user' || m.role === 'assistant');
-      const msgs = aiMessages(transcript, finalQ, hist, settings.aiLang);
+      const msgs = aiMessages(transcript, finalQ, fit.history, settings.aiLang);
+      const totalChars = transcript.length + fit.chars + question.length;
+      aiChat.lastCtx = {
+        posts: allPosts.length, transcriptChars: transcript.length, totalChars: totalChars,
+        transcriptBudget: transcriptBudget, histMsgs: fit.history.length, histDropped: fit.dropped,
+        histChars: fit.chars, histBudget: histBudget, totalBudget: totalBudget, numCtx: numCtx,
+        model: settings.aiModel, ctxSetting: settings.aiCtxTokens, stats: aiContextStats(totalChars, numCtx), follow: !!follow
+      };
+      aiRefreshCtx();
       // Ollama native /api/chat carries think:false (instant answers — the
       // OpenAI-compat /v1 endpoint ignores the field and thinking models burn
       // the whole budget on hidden reasoning first). num_ctx opens the usable
@@ -188,7 +255,7 @@
         if (!acc) return;
         aiChat.streamText = acc;
         const now = Date.now();
-        if (now - lastPaint >= 150) { lastPaint = now; aiPaintChat(); } // throttled live bubble: only the pending bubble's content changes
+        if (now - lastPaint >= 150) { lastPaint = now; aiPaintStream(); } // throttled live bubble: only the pending text/caret changes
       };
       aiChat.abort = aiRequest('POST', native ? aiNativeChatUrl(ep.base) : ep.chat, body, (res) => {
         aiChat.pending = false;
@@ -209,16 +276,19 @@
         // search the FULL cached thread and re-ask. One follow-up max (never
         // when this already IS the follow-up). Keywords come from model output
         // but only feed the local lexical scorer — nothing is executed.
-        const text = fin ? fin.text : '';
-        const sm = (!follow && text && text.trim().length <= 160) ? /^SEARCH:[ \t]*(.+)$/m.exec(text.trim()) : null;
+        const rawText = fin ? fin.text : '';
+        const parsed = fin ? splitAiFollowUps(rawText) : { body: '', followUps: [] };
+        const answerBody = fin ? (parsed.body || rawText) : '';
+        const sm = (!follow && answerBody && answerBody.trim().length <= 160) ? /^SEARCH:[ \t]*(.+)$/m.exec(answerBody.trim()) : null;
         if (sm) {
           const kw = sm[1].trim().slice(0, 200);
-          const found = aiSearchPosts(orderedRecords().map((r) => ({ author: r.author, pageN: r.pageN, reactionCount: r.reactionCount, text: htmlToText(r.bodyHtml) })), kw, 60);
-          aiChat.msgs.push({ role: 'assistant', content: text });
+          const found = aiSearchPosts(allPosts, kw, 60);
+          aiChat.msgs.push({ role: 'assistant', content: answerBody });
           aiChat.msgs.push({ role: 'note', content: found.length
             ? '⟳ searching the full thread for "' + kw + '" — ' + found.length + ' posts found, asking again…'
             : '⟳ searched the full thread for "' + kw + '" — no cached posts match; the answer may be on uncrawled pages' });
           aiChat.streamText = '';
+          aiChat.followUps = [];
           aiPersistChat();
           if (found.length) {
             aiChat.pending = true; // one user action, two requests — the pend bubble stays
@@ -229,9 +299,16 @@
           aiPaintChat();
           return;
         }
-        if (fin) aiChat.msgs.push({ role: 'assistant', content: fin.text });
-        else if (acc && res && res.error === 'stopped') aiChat.msgs.push({ role: 'assistant', content: acc }); // keep the partial on Stop
-        else aiChat.msgs.push({ role: 'error', content: 'AI: ' + ((res && res.error) || 'failed') });
+        if (fin) {
+          aiChat.msgs.push({ role: 'assistant', content: answerBody });
+          aiChat.followUps = parsed.followUps;
+        } else if (acc && res && res.error === 'stopped') {
+          aiChat.msgs.push({ role: 'assistant', content: aiVisibleAnswer(acc) || acc }); // keep the partial on Stop
+          aiChat.followUps = [];
+        } else {
+          aiChat.msgs.push({ role: 'error', content: 'AI: ' + ((res && res.error) || 'failed') });
+          aiChat.followUps = [];
+        }
         aiChat.streamText = '';
         aiPersistChat();
         aiPaintChat();
@@ -293,13 +370,36 @@
         d.ui({ role: m.role, children: m.role === 'assistant' ? uiRichText(null, mdParse(m.content)) : m.content });
       }
       if (aiChat.pending) {
-        if (!aiPendEl) { aiPendEl = uiMessage({ role: 'pending', children: '…' }); aiLogEl.appendChild(aiPendEl); }
-        aiPendEl.ui({ children: aiChat.streamText ? uiRichText(null, mdParse(aiChat.streamText)) : '…' });
+        if (!aiPendEl) { aiPendEl = uiMessage({ role: 'pending', children: '…', caret: true }); aiLogEl.appendChild(aiPendEl); }
+        aiPendEl.ui({ children: aiVisibleAnswer(aiChat.streamText) || '…', caret: true });
         aiLogEl.appendChild(aiPendEl); // a SEARCH re-ask: the new note + reply sit before it
       } else if (aiPendEl) { aiPendEl.remove(); aiPendEl = null; }
+      aiPaintFollowUps();
       if (aiClearBtn) aiClearBtn.ui({ disabled: aiChat.pending });
       if (aiComposerEl) aiComposerEl.ui({ disabled: !!aiChat.pending, sendLabel: aiChat.pending ? 'Stop' : 'Send', sendIcon: aiChat.pending ? 'square' : 'send', sendTitle: aiChat.pending ? 'Stop' : 'Send' });
-      aiLogEl.scrollTop = aiLogEl.scrollHeight;
+      if (aiStick) aiLogEl.scrollTop = aiLogEl.scrollHeight;
+    }
+    function aiFollowKeyOf(list) {
+      return (list || []).map((f) => f.label + '\u0001' + f.question).join('\u0002');
+    }
+    function aiFollowButtons(list) {
+      return (list || []).map((f) => uiButton({ label: f.label, title: f.question, className: 'xft-btn', onClick: () => aiSend(f.question) }));
+    }
+    function aiPaintFollowUps() {
+      if (!aiFollowEl) return;
+      const list = aiChat.pending ? [] : (aiChat.followUps || []);
+      const key = aiFollowKeyOf(list);
+      if (key === aiFollowKey) return;
+      aiFollowKey = key;
+      aiFollowEl.ui({ children: aiFollowButtons(list) });
+    }
+    // Streaming paint: keep the pending bubble's text node + caret stable;
+    // markdown renders once when the reply completes (no per-tick DOM rebuild).
+    function aiPaintStream() {
+      if (!aiViewEl || !aiViewEl.isConnected || aiViewEl.dataset.seq !== aiSeqKey() || !aiLogEl) { aiSeq++; renderAiTab(true); return; }
+      if (!aiPendEl) { aiPaintChat(); return; }
+      aiPendEl.ui({ children: aiVisibleAnswer(aiChat.streamText) || '…', caret: true });
+      if (aiStick) aiLogEl.scrollTop = aiLogEl.scrollHeight;
     }
 
     function renderAiTab(force) {
@@ -307,7 +407,7 @@
       if (panelCountEl) panelCountEl.ui({ value: 'AI' });
       const seqKey = aiSeqKey();
       if (!force && aiViewEl && aiViewEl.isConnected && aiViewEl.dataset.seq === seqKey) {
-        if (aiCtxEl) aiCtxEl.ui({ value: aiCtxText() }); // post count grows while crawling
+        aiRefreshCtx(); // post count grows while crawling
         return;
       }
       // stash the live media window BEFORE the swap (same contract as the
@@ -352,7 +452,7 @@
           settings.aiModel = v || '';
           saveSettings();
           // no rebuild — the base input may hold uncommitted edits
-          if (aiCtxEl) aiCtxEl.ui({ value: aiCtxText() });
+          aiRefreshCtx();
         }
       });
       mkRow('Model', modelSel);
@@ -373,7 +473,7 @@
         onChange: (v) => {
           settings.aiCtxTokens = parseInt(v, 10) || 0;
           saveSettings();
-          if (aiCtxEl) aiCtxEl.ui({ value: aiCtxText() }); // bigger window = bigger slice, no rebuild needed
+          aiRefreshCtx(); // bigger window = bigger slice, no rebuild needed
         }
       });
       mkRow('Context', ctxSel);
@@ -384,13 +484,26 @@
       cfg.ui({ children: cfgKids });
 
       // context status + config toggle
-      aiCtxEl = uiText({ className: 'xft-ai-ctx', value: aiCtxText() });
+      const ctxInfo = aiCtxInfo();
+      aiCtxEl = uiText({ className: 'xft-ai-ctx', value: aiCtxText(ctxInfo) });
+      const ctxPct = ctxInfo && ctxInfo.stats ? ctxInfo.stats.pct : 0;
+      aiCtxMeterEl = uiProgress({ className: 'xft-ai-meter', value: ctxPct, max: 100, tone: ctxPct >= 85 ? 'destructive' : null });
+      aiCtxLineEls = [];
+      const ctxLines = aiCtxLines(ctxInfo);
+      for (let i = 0; i < ctxLines.length; i++) aiCtxLineEls.push(uiText({ className: 'xft-ai-ctxline', value: ctxLines[i] }));
+      const ctxInfoEl = uiEl({ tag: 'div', className: 'xft-ai-ctxinfo', attrs: { hidden: !aiChat.ctxOpen }, children: aiCtxLineEls.concat([
+        uiText({ className: 'xft-ai-ctxhint', value: 'Older chat and low-priority posts trim automatically; query-relevant posts stay.' })
+      ]) });
       const ctxRow = uiEl({ tag: 'div', className: 'xft-ai-ctxrow', children: [
         aiCtxEl,
+        aiCtxMeterEl,
+        uiButton({ iconOnly: true, icon: aiChat.ctxOpen ? 'chevron-down' : 'chevron-right', label: 'Context', title: 'Context details', className: 'xft-btn xft-ai-ctxtoggle', onClick: () => { aiChat.ctxOpen = !aiChat.ctxOpen; aiSeq++; renderAiTab(true); } }),
         aiClearBtn = uiButton({ label: 'New chat', icon: 'plus', className: 'xft-btn xft-ai-clear', title: 'New chat', disabled: aiChat.pending, onClick: () => {
           if (aiChat.pending) return; // Stop first — never drop a live stream
           aiChat.msgs = [];
           aiChat.streamText = '';
+          aiChat.lastCtx = null;
+          aiChat.followUps = [];
           aiPersistChat();
           aiSeq++;
           renderAiTab(true);
@@ -419,43 +532,60 @@
         logs.push(d);
       }
       if (aiChat.pending) {
-        // live-streamed reply, re-marked-down on each throttled paint; the
-        // pending bubble ends in the caret (uiMessage, role pending)
-        aiPendEl = uiMessage({ role: 'pending' });
-        aiPendEl.ui({ children: aiChat.streamText ? uiRichText(null, mdParse(aiChat.streamText)) : '…' });
+        // live-streamed reply: plain text + stable caret while streaming;
+        // markdown renders once when the reply completes
+        aiPendEl = uiMessage({ role: 'pending', children: '…', caret: true });
+        aiPendEl.ui({ children: aiVisibleAnswer(aiChat.streamText) || '…', caret: true });
         logs.push(aiPendEl);
       }
       aiLogEl = uiEl({ tag: 'div', className: 'xft-ai-log', children: logs });
+      aiLogEl.addEventListener('scroll', () => {
+        const gap = aiLogEl.scrollHeight - aiLogEl.scrollTop - aiLogEl.clientHeight;
+        aiStick = gap <= 32;
+      });
+
+      // follow-up chips (persistent row, patched in place when a reply lands)
+      const followList = aiChat.pending ? [] : (aiChat.followUps || []);
+      aiFollowKey = aiFollowKeyOf(followList);
+      aiFollowEl = uiEl({ tag: 'div', className: 'xft-ai-followups', children: aiFollowButtons(followList) });
 
       // quick prompts + input bar
       const vi = settings.aiLang === 'vi';
-      const quick = uiEl({ tag: 'div', className: 'xft-ai-quick', children: [
-        uiButton({ label: vi ? 'Tóm tắt' : 'Summarize', onClick: () => aiSend(vi
-          ? 'Tóm tắt chủ đề này đến giờ: chủ đề chính, các bài đáng chú ý, cảm nhận chung.'
-          : 'Summarize this thread so far: main topics, notable posts, overall sentiment.') }),
-        uiButton({ label: vi ? 'Bài nổi bật' : 'Top posts', onClick: () => aiSend(vi
-          ? 'Những bài viết nào quan trọng hoặc thú vị nhất, vì sao? Trích dẫn theo #số và tên tác giả.'
-          : 'Which posts are most important or interesting, and why? Reference them by #number and author.') })
-      ] });
-      const act = () => {
-        if (aiChat.pending) { if (aiChat.abort) aiChat.abort.abort(); return; } // aiRequest returns { abort } — the bare call threw (0.38.0)
+      const quickDefs = vi ? [
+        ['Tóm tắt', 'Tóm tắt chủ đề này đến giờ: chủ đề chính, các bài đáng chú ý, cảm nhận chung.'],
+        ['Bài nổi bật', 'Những bài viết nào quan trọng hoặc thú vị nhất, vì sao? Trích dẫn theo #số và tên tác giả.'],
+        ['Tranh luận', 'Những người đăng bài bất đồng ở đâu nhiều nhất? Tóm tắt các phe chính và trích dẫn bài theo #số.'],
+        ['Liên kết', 'Có những liên kết, tệp hoặc tài nguyên hữu ích nào được chia sẻ? Liệt kê kèm #bài và nội dung.'],
+        ['Cảnh báo', 'Có cảnh báo, lưu ý hoặc vấn đề nào được nhắc đến? Trích dẫn theo #số.']
+      ] : [
+        ['Summarize', 'Summarize this thread so far: main topics, notable posts, overall sentiment.'],
+        ['Top posts', 'Which posts are most important or interesting, and why? Reference them by #number and author.'],
+        ['Debates', 'Where do posters disagree most? Summarize the main camps and cite posts by #number.'],
+        ['Links', 'What useful links, files, or resources do posters share? List each with its post # and what it is.'],
+        ['Warnings', 'What warnings, caveats, or problems do posters mention? Cite them by #number.']
+      ];
+      const quick = uiEl({ tag: 'div', className: 'xft-ai-quick', children: quickDefs.map((d) => uiButton({ label: d[0], disabled: aiChat.pending, onClick: () => aiSend(d[1]) })) });
+      const sendNow = () => {
+        if (aiChat.pending) return; // Enter while streaming must not abort the reply
         const v = aiInputEl.value;
         aiComposerEl.ui({ value: '' });
         aiSend(v);
       };
+      const stopNow = () => { if (aiChat.pending && aiChat.abort) aiChat.abort.abort(); };
       // the AI view is rebuilt on every state change, so the icon / label
       // swap happens through a fresh build; a later in-place swap would patch
       aiComposerEl = uiComposer({
         value: '', placeholder: 'Ask about this thread… (Enter = send, Shift+Enter = newline)',
         sendLabel: aiChat.pending ? 'Stop' : 'Send', sendIcon: aiChat.pending ? 'square' : 'send', sendTitle: aiChat.pending ? 'Stop' : 'Send',
-        disabled: !!aiChat.pending, onSend: act, onStop: act
+        disabled: !!aiChat.pending, onSend: sendNow, onStop: stopNow
       });
       aiInputEl = aiComposerEl.querySelector('textarea'); // read-only handle on the draft (.value)
 
-      wrap.ui({ children: [cfg, ctxRow, aiLogEl, quick, aiComposerEl] });
+      wrap.ui({ children: [cfg, ctxRow, ctxInfoEl, aiLogEl, aiFollowEl, quick, aiComposerEl] });
       panelBodyEl.replaceChildren(wrap);
       aiViewEl = wrap;
       if (draft !== null && aiInputEl) aiComposerEl.ui({ value: draft });
+      aiStick = true;
       aiLogEl.scrollTop = aiLogEl.scrollHeight;
       panelBodyEl.scrollTop = scrollMemory[viewKey()] || 0;
     }
