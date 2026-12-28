@@ -10169,10 +10169,9 @@
         aiCtxLineEls = [];
         const ctxLines = aiCtxLines(ctxInfo);
         for (let i = 0; i < ctxLines.length; i++) aiCtxLineEls.push(uiText({ className: 'xft-ai-ctxline', value: ctxLines[i] }));
-        const ctxInfoEl = uiEl({ tag: 'div', className: 'xft-ai-ctxinfo', attrs: { hidden: !aiChat.ctxOpen }, children: aiCtxLineEls.concat([
+        aiCtxInfoEl = uiEl({ tag: 'div', className: 'xft-ai-ctxinfo', attrs: { hidden: !aiChat.ctxOpen }, children: aiCtxLineEls.concat([
           uiText({ className: 'xft-ai-ctxhint', value: 'Older chat and low-priority posts trim automatically; query-relevant posts stay.' })
         ]) });
-        aiCtxInfoEl = ctxInfoEl;
         aiCtxToggleEl = uiButton({ iconOnly: true, icon: aiChat.ctxOpen ? 'chevron-down' : 'chevron-right', label: 'Context', title: 'Context details', className: 'xft-btn xft-ai-ctxtoggle', onClick: () => {
           aiChat.ctxOpen = !aiChat.ctxOpen;
           if (aiCtxInfoEl) aiCtxInfoEl.ui({ attrs: { hidden: !aiChat.ctxOpen } });
