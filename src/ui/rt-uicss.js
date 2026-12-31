@@ -471,5 +471,28 @@ article.xf-fetched{border:1px solid color-mix(in srgb,currentColor 18%,transpare
 .xft-note.xft-tone-warning{background:hsl(var(--xft-c-warning-soft));color:hsl(var(--xft-c-warning))}
 .xft-note.xft-tone-error{background:hsl(var(--xft-c-destructive-soft));color:hsl(var(--xft-c-destructive))}
 .xft-note.xft-tone-success{background:hsl(var(--xft-c-success-soft));color:hsl(var(--xft-c-success))}
+
+/* ---- 18. TikTok web surface (SPEC-T4) ---------------------------------- */
+.xft-tk-grid{display:block;min-width:0;position:relative}
+.xft-tk-entry{margin-bottom:var(--xft-grid-gap)}
+.xft-tk-hdr{display:block;min-width:0}
+.xft-tk-probe{visibility:hidden;pointer-events:none}
+.xft-tk-sp{display:block;flex:none;min-height:0;pointer-events:none;visibility:hidden}
+.xft-tk-ph{display:flex;align-items:center;justify-content:center;width:100%;height:100%;color:hsl(var(--xft-c-text-3));background:linear-gradient(135deg,hsl(var(--xft-c-ph-a)),hsl(var(--xft-c-ph-b)))}
+.xft-tk-ph .xft-i{width:28px;height:28px}
+.xft-tk-count{color:hsl(var(--xft-c-text-3));font-family:var(--xft-font-mono);font-size:var(--xft-fs-2xs);font-variant-numeric:tabular-nums;white-space:nowrap;flex:none}
+.xft-tk-toolbar{gap:var(--xft-sp-4)}
+.xft-tk-toolbar .xft-dlbtn{height:var(--xft-size-sm);padding:0 var(--xft-sp-5);font-size:var(--xft-fs-2xs)}
+.xft-tk-dl{flex:none;min-width:0}
+.xft-tk-dl:empty{display:none}
+
+/* Login wall dismissal: only modal overlays carrying a login credential form
+   (or the neutral fixture marker) are hidden, and never any #xft-* node. The
+   root attribute also restores page scroll when the host locked body/html. */
+html[data-xft-tk-nowall="1"] [data-xft-tk-login="1"]:not([id^="xft-"]),
+html[data-xft-tk-nowall="1"] [role="dialog"][aria-modal="true"]:has(form input[type="password"]):not([id^="xft-"]),
+html[data-xft-tk-nowall="1"] [role="dialog"][aria-modal="true"]:has(form input[name="username"]):not([id^="xft-"]),
+html[data-xft-tk-nowall="1"] [role="dialog"][aria-modal="true"]:has(form input[autocomplete="username"]):not([id^="xft-"]){display:none!important}
+html[data-xft-tk-nowall="1"],html[data-xft-tk-nowall="1"] body{overflow:auto!important}
       `];
     }
