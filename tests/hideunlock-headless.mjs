@@ -30,6 +30,9 @@ function check(name, ok, detail) {
 }
 
 const STUB = `
+window.__xftErrs = [];
+window.addEventListener('error', (e) => { window.__xftErrs.push(String((e && (e.message || e.error)) || e)); });
+window.addEventListener('unhandledrejection', (e) => { window.__xftErrs.push('rejection: ' + String((e && e.reason) || e)); });
 window.GM_getValue = function (k, d) {
   const v = localStorage.getItem('xft_' + k);
   return v === null ? d : JSON.parse(v);
@@ -67,7 +70,25 @@ const POSTS = {
 const POSTS2 = {
   201: { page: 1, kind: 'article', count: 3, initial: null, blocks: [{ reqs: ['1'], media: ['like-201.png'] }] }
 };
-const ALL_POSTS = Object.assign({}, POSTS, POSTS2);
+// H2 scenario: live unlock whose check-hide responses are delayed and whose
+// unlocked media changes between the first (stale) cycle and the refreshed one
+let mediaRev = 1;
+const POSTS3 = {
+  301: { page: 1, kind: 'article', count: 4, initial: '6',
+    blocks: [
+      { reqs: ['6'], media: () => ['hot-301-base.png'] },
+      { reqs: ['2'], media: () => ['love-301-r' + mediaRev + '.png'] },
+      { reqs: ['1'], media: () => ['like-301-r' + mediaRev + '.png'] }
+    ] }
+};
+// H1 scenario: the live page is page 2 (no live unlock); fetched page 1 holds
+// the OP with NO prior reaction, so the fetched path leaves a reaction active
+const POSTS4 = {
+  401: { page: 1, kind: 'article', count: 3, initial: null, blocks: [{ reqs: ['1'], media: ['like-401.png'] }] },
+  402: { page: 2, kind: 'post', count: 1, initial: null, blocks: [], plain: ['normal-402.png'] }
+};
+const THREAD_POSTS = { '8801': POSTS, '8802': POSTS2, '8803': POSTS3, '8804': POSTS4 };
+const ALL_POSTS = Object.assign({}, POSTS, POSTS2, POSTS3, POSTS4);
 const state = new Map(Object.entries(ALL_POSTS).map(([id, s]) => [id, s.initial]));
 const log = []; // { m:'POST'|'GET', kind, id, rid?, tokOk?, xrwOk?, jsonOk?, error? }
 
@@ -80,8 +101,9 @@ function postHtml(id) {
   const st = state.get(id);
   const parts = [];
   for (const b of spec.blocks) {
+    const bmedia = typeof b.media === 'function' ? b.media() : b.media;
     if (st && b.reqs.indexOf(st) >= 0) {
-      parts.push(`<div class="bbCodeBlock bbCodeBlock--hide hideBlock--hide-hidereact hideBlock--visible bbCodeBlock--visible"><div class="bbCodeBlock-content"><div class="bbCodeBlock-expandContent">${b.media.map((m) => imgTag(m)).join('')}</div></div></div>`);
+      parts.push(`<div class="bbCodeBlock bbCodeBlock--hide hideBlock--hide-hidereact hideBlock--visible bbCodeBlock--visible"><div class="bbCodeBlock-content"><div class="bbCodeBlock-expandContent">${bmedia.map((m) => imgTag(m)).join('')}</div></div></div>`);
     } else {
       const spans = b.reqs.map((r) => `<span class="reaction reaction--small has-reaction reaction--${r}" data-reaction-id="${r}"><img class="reaction-image reaction-image--emoji js-reaction" src="/img/emoji-${r}.png" alt="e${r}"></span>`).join('');
       parts.push(`<div class="bbCodeBlock bbCodeBlock--hide hideBlock--hide-hidereact hideBlock--hidden bbCodeBlock--hidden"><div class="bbCodeBlock-content"><div class="bbCodeBlock-expandContent">React to unlock ${spans}</div></div></div>`);
@@ -110,7 +132,7 @@ function postHtml(id) {
 
 function pageHtml(n, thread) {
   const threadNo = thread || '8801';
-  const ids = Object.keys(ALL_POSTS).filter((id) => ALL_POSTS[id].page === n && (threadNo === '8802' ? POSTS2[id] : POSTS[id]));
+  const ids = Object.keys(ALL_POSTS).filter((id) => ALL_POSTS[id].page === n && THREAD_POSTS[threadNo] && THREAD_POSTS[threadNo][id]);
   const nav = `<nav class="pageNav"><div class="pageNav-inner"><span class="pageNav-page pageNav-page--current">1</span><a href="/threads/8801/page-2" class="pageNav-page">2</a></div></nav>`;
   return `<!doctype html><html id="XF" data-template="thread_view_type_article" data-csrf="${TOKEN}" lang="en">
 <head><meta charset="utf-8"><title>hide fixture</title></head>
@@ -126,9 +148,11 @@ function startServer() {
   const pagesHit = [];
   let failCheckOnce = 0;
   let failCheckAll = false;
+  let delayReactMs = 0;
+  let delayCheckMs = 0;
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
-    const pm = u.pathname.match(/^\/threads\/(8801|8802)\/(?:page-(\d+))?\/?$/);
+    const pm = u.pathname.match(/^\/threads\/(8801|8802|8803|8804)\/(?:page-(\d+))?\/?$/);
     if (req.method === 'GET' && pm) {
       pagesHit.push(pm[1] + ':' + Math.max(1, parseInt(pm[2] || '1', 10)));
       res.setHeader('content-type', 'text/html; charset=utf-8');
@@ -155,8 +179,9 @@ function startServer() {
           else { state.set(id, rid); ok = true; }
         }
         log.push({ m: 'POST', kind: 'react', id, rid, tokOk, xrwOk, jsonOk, ...(error ? { error } : {}), ...(ok ? {} : { rejected: true }) });
-        res.setHeader('content-type', 'application/json; charset=utf-8');
-        res.end(JSON.stringify(ok ? { status: 'ok', reactionId: Number(rid) } : { status: 'error', errors: [error || 'bad request'] }));
+        const out = JSON.stringify(ok ? { status: 'ok', reactionId: Number(rid) } : { status: 'error', errors: [error || 'bad request'] });
+        const send = () => { res.setHeader('content-type', 'application/json; charset=utf-8'); res.end(out); };
+        if (delayReactMs > 0) setTimeout(send, delayReactMs); else send();
       });
       return;
     }
@@ -168,13 +193,18 @@ function startServer() {
         if (failCheckAll) { res.statusCode = 500; res.end('check failed'); return; }
         if (failCheckOnce > 0) { failCheckOnce--; res.statusCode = 500; res.end('check failed'); return; }
         const content = ALL_POSTS[id] ? postHtml(id) : '';
-        if (u.searchParams.get('_xfResponseType') === 'json' || /application\/json/.test(req.headers.accept || '')) {
-          res.setHeader('content-type', 'application/json; charset=utf-8');
-          res.end(JSON.stringify({ status: 'ok', html: { content: `<div class="p-pageWrapper">${content}</div>`, css: '', js: [] } }));
-        } else {
-          res.setHeader('content-type', 'text/html; charset=utf-8');
-          res.end(`<!doctype html><html><body><div class="p-pageWrapper">${content}</div></body></html>`);
-        }
+        const json = u.searchParams.get('_xfResponseType') === 'json' || /application\/json/.test(req.headers.accept || '');
+        const delay = delayCheckMs;
+        const send = () => {
+          if (json) {
+            res.setHeader('content-type', 'application/json; charset=utf-8');
+            res.end(JSON.stringify({ status: 'ok', html: { content: `<div class="p-pageWrapper">${content}</div>`, css: '', js: [] } }));
+          } else {
+            res.setHeader('content-type', 'text/html; charset=utf-8');
+            res.end(`<!doctype html><html><body><div class="p-pageWrapper">${content}</div></body></html>`);
+          }
+        };
+        if (delay > 0) setTimeout(send, delay); else send();
         return;
       }
     }
@@ -192,7 +222,9 @@ function startServer() {
     res.end('nope');
   });
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port, pagesHit,
-    setFailCheckOnce(n) { failCheckOnce = n | 0; }, setFailCheckAll(v) { failCheckAll = !!v; } })));
+    setFailCheckOnce(n) { failCheckOnce = n | 0; }, setFailCheckAll(v) { failCheckAll = !!v; },
+    setDelayReact(ms) { delayReactMs = ms | 0; }, setDelayCheck(ms) { delayCheckMs = ms | 0; },
+    setMediaRev(n) { mediaRev = n | 0; } })));
 }
 
 function connect(wsUrl) {
@@ -256,7 +288,7 @@ const EXPECT = {
 async function main() {
   rmSync(TMP, { recursive: true, force: true });
   mkdirSync(TMP + '/profile', { recursive: true });
-  const { server, port, pagesHit, setFailCheckOnce, setFailCheckAll } = await startServer();
+  const { server, port, pagesHit, setFailCheckOnce, setFailCheckAll, setDelayReact, setDelayCheck, setMediaRev } = await startServer();
 
   const chrome = spawn(CHROME, [
     '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
@@ -378,6 +410,107 @@ async function main() {
       await sleep(150);
     }
     check('page-refetch fallback persists unlock coverage metadata for post 201', !!hu201 && Array.isArray(hu201.rids) && hu201.rids.includes('1'), JSON.stringify(hu201));
+
+    // ---- H1: fetched-page unlock (live page 2, fetched page-1 OP) with no prior reaction ----
+    setFailCheckAll(false);
+    setDelayReact(0);
+    setDelayCheck(0);
+    state.set('401', null);
+    state.set('402', null);
+    log.length = 0;
+    await cdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/threads/8804/page-2/` });
+    await sleep(1200);
+    await ev(cdp, `localStorage.setItem('xft_xfThreadTools:settings', JSON.stringify({ autoFetch: 1, delayMs: 0, rowCap: 500, chunkSize: 50 })); true`);
+    const injF = await cdp.send('Runtime.evaluate', { expression: inject });
+    if (injF.exceptionDetails) console.log('INJETF EXCEPTION:', JSON.stringify((injF.exceptionDetails.exception || {}).description || '').slice(0, 600));
+    let edgeF = false;
+    for (let i = 0; i < 40; i++) {
+      edgeF = await ev(cdp, `!!document.getElementById('xft-edge-btn')`);
+      if (edgeF) break;
+      await sleep(200);
+    }
+    check('fetched-path scenario boots on page 2 (edge button injected)', edgeF === true, 'edge=' + edgeF);
+    await ev(cdp, `(() => { const b = document.getElementById('xft-edge-btn'); if (b) b.click(); return true; })()`);
+    let recsF = [];
+    let noteF = null;
+    for (let i = 0; i < 60; i++) {
+      try { recsF = await ev(cdp, READ_RECS); } catch (e) { recsF = []; }
+      noteF = await ev(cdp, `(() => { const n = document.querySelector('#xft-panel .xft-note'); return n ? { vis: getComputedStyle(n).display !== 'none', text: n.textContent } : null; })()`);
+      const rf = recsF.find((r) => String(r.postId) === '401');
+      const rids = rf && rf.hideUnlocked && Array.isArray(rf.hideUnlocked.rids) ? rf.hideUnlocked.rids : [];
+      if (rf && rids.includes('1') && noteF && noteF.vis && /required reaction was left active/.test(noteF.text)) break;
+      await sleep(250);
+    }
+    const r401 = recsF.find((r) => String(r.postId) === '401') || {};
+    const r401imgs = (r401.images || []).map((u) => (u.replace(/^.*\//, '')));
+    const reactF = log.filter((l) => l.kind === 'react' && l.id === '401');
+    check('fetched unlock (no prior reaction): one react POST, reaction left active, no removal attempt',
+      JSON.stringify(reactF.map((l) => l.rid)) === JSON.stringify(['1']) && !reactF.some((l) => l.error) && state.get('401') === '1',
+      JSON.stringify({ reactF, state: state.get('401') }));
+    check('fetched unlock merges unlocked OP media and persists coverage metadata',
+      r401imgs.includes('like-401.png') && !!(r401.hideUnlocked && Array.isArray(r401.hideUnlocked.rids) && r401.hideUnlocked.rids.includes('1')),
+      JSON.stringify({ imgs: r401imgs, hideUnlocked: r401.hideUnlocked || null }));
+    check('fetched unlock with no original reaction surfaces the left-active note (live parity)',
+      !!noteF && noteF.vis && /required reaction was left active/.test(noteF.text), JSON.stringify(noteF));
+
+    // ---- H2: Refresh during an in-flight live unlock (delayed responses) ----
+    state.set('301', '6');
+    setMediaRev(1);
+    log.length = 0;
+    setDelayReact(150);
+    setDelayCheck(400);
+    await cdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/threads/8803/` });
+    await sleep(1200);
+    await ev(cdp, `localStorage.setItem('xft_xfThreadTools:settings', JSON.stringify({ autoFetch: 0, delayMs: 0, rowCap: 500, chunkSize: 50 })); true`);
+    const injR = await cdp.send('Runtime.evaluate', { expression: inject });
+    if (injR.exceptionDetails) console.log('INJECTR EXCEPTION:', JSON.stringify((injR.exceptionDetails.exception || {}).description || '').slice(0, 600));
+    let edgeR = false;
+    for (let i = 0; i < 40; i++) {
+      edgeR = await ev(cdp, `!!document.getElementById('xft-edge-btn')`);
+      if (edgeR) break;
+      await sleep(200);
+    }
+    check('refresh scenario boots with live unlock in flight (edge button injected)', edgeR === true, 'edge=' + edgeR);
+    await ev(cdp, `(() => { const b = document.getElementById('xft-edge-btn'); if (b) b.click(); return true; })()`);
+    let sawCheck = false;
+    for (let i = 0; i < 80; i++) {
+      if (log.some((l) => l.kind === 'check' && l.id === '301')) { sawCheck = true; break; }
+      await sleep(50);
+    }
+    check('live unlock reached a delayed check-hide before Refresh', sawCheck === true, JSON.stringify(log));
+    setMediaRev(2);
+    setDelayReact(0);
+    setDelayCheck(0);
+    const clicked = await ev(cdp, `(() => { const b = [...document.querySelectorAll('#xft-panel .xft-head button')].find((x) => x.textContent.includes('Refresh')); if (!b || b.disabled) return false; b.click(); return true; })()`);
+    check('Refresh button was clickable during in-flight live unlock', clicked === true, 'clicked=' + clicked);
+    let recsR = [];
+    let cellsR = [];
+    for (let i = 0; i < 80; i++) {
+      try { recsR = await ev(cdp, READ_RECS); } catch (e) { recsR = []; }
+      cellsR = await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-cell')].map((c) => c.dataset.xftUrl || '').filter(Boolean)`);
+      const rr = recsR.find((r) => String(r.postId) === '301');
+      const imgs = rr ? (rr.images || []).map((u) => (u.match(/[^/]+$/) || [''])[0]) : [];
+      const fresh = imgs.length === 3 && imgs.includes('hot-301-base.png') && imgs.includes('love-301-r2.png') && imgs.includes('like-301-r2.png') && !imgs.some((x) => /-r1\.png$/.test(x));
+      if (fresh && state.get('301') === '6' && cellsR.some((u) => /love-301-r2\.png$/.test(u))) break;
+      await sleep(250);
+    }
+    const r301 = recsR.find((r) => String(r.postId) === '301') || {};
+    const imgs301 = (r301.images || []).map((u) => (u.match(/[^/]+$/) || [''])[0]);
+    const reactR = log.filter((l) => l.kind === 'react' && l.id === '301');
+    check('refresh during live unlock: no duplicate reaction POST sequence (one cycle: 2,1,6)',
+      JSON.stringify(reactR.map((l) => l.rid)) === JSON.stringify(['2', '1', '6']) && !reactR.some((l) => l.error),
+      JSON.stringify(reactR));
+    check('refresh during live unlock: stale cycle did not overwrite fresh media (r2 only, no r1)',
+      imgs301.length === 3 && imgs301.includes('hot-301-base.png') && imgs301.includes('love-301-r2.png') && imgs301.includes('like-301-r2.png') && !imgs301.some((x) => /-r1\.png$/.test(x)),
+      JSON.stringify(imgs301));
+    check('refresh during live unlock: panel renders fresh media and server reaction restored',
+      cellsR.some((u) => /love-301-r2\.png$/.test(u)) && cellsR.some((u) => /like-301-r2\.png$/.test(u)) && cellsR.every((u) => !/-r1\.png$/.test(u)) && state.get('301') === '6',
+      JSON.stringify({ cells: cellsR.map((u) => (u.match(/[^/]+$/) || [''])[0]), state: state.get('301') }));
+    const hu301 = r301.hideUnlocked || null;
+    check('refresh during live unlock: fresh unlock coverage persisted (rids 2 + 1)',
+      !!hu301 && Array.isArray(hu301.rids) && hu301.rids.includes('2') && hu301.rids.includes('1'), JSON.stringify(hu301));
+    const errsR = await ev(cdp, `window.__xftErrs || []`);
+    check('refresh during live unlock: no uncaught page errors/rejections', Array.isArray(errsR) && errsR.length === 0, JSON.stringify(errsR));
 
     // ---- revisit 8801: cached unlock coverage must skip reaction churn ----
     setFailCheckAll(false);
