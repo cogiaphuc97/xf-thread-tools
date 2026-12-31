@@ -60,10 +60,10 @@ test('manifest: tiktok pure module symbols match T1 exactly and runtime order is
     assert.equal(frag.file, file, name + ' file');
     assert.ok(existsSync(path.join(ROOT, file)), file + ' missing');
   }
-  // T3/T4/T5 placeholders stay comment-only; the boot placeholder is localhost-gated
+  // Feature specs fill the placeholders in dependency order; files must exist
+  // and stay non-empty. The boot fragment keeps the localhost-gated marker.
   for (const file of ['src/rt-tk-scan.js', 'src/rt-tk-ui.js', 'src/rt-tk-download.js']) {
-    const lines = read(file).split('\n').map((l) => l.trim()).filter(Boolean);
-    assert.ok(lines.length > 0 && lines.every((l) => l.startsWith('//')), file + ' must stay comment-only');
+    assert.ok(read(file).trim().length > 0, file + ' must be non-empty');
   }
   const boot = read('src/rt-tk-boot.js');
   assert.match(boot, /function initTikTok\(\)/);
