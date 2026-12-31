@@ -1,8 +1,8 @@
 // Headless PLATFORM probe (SPEC-T2): local self-contained fixture server,
 // fresh Chrome profile, built bundle. Covers:
 //   - XF thread page still boots unchanged (toolbar sort + edge button, no TikTok marker);
-//   - TikTok-shaped marker page (/@handle + rehydration script) boots only the
-//     placeholder shell marker, with no XF DOM / IndexedDB / network side effects;
+//   - TikTok-shaped marker page (/@handle + rehydration script) boots the
+//     TikTok shell (edge tab + panel), with no XF DOM / IndexedDB / network side effects;
 //   - hostile /@ page without marker stays inert;
 //   - /login page with markers stays inert;
 //   - Node require() of the bundle stays inert.
@@ -248,8 +248,8 @@ async function main() {
       await sleep(150);
       st = await pageState();
       const newHits = srv.hits.slice(before);
-      check('TikTok-shaped marker page boots shell marker; no XF DOM/IDB/network side effects',
-        st.tkShell && !st.edge && !st.sort && !st.panel && !st.viewer && st.xftStyles === 0
+      check('TikTok-shaped marker page boots TikTok shell; no XF DOM/IDB/network side effects',
+        st.tkShell && st.edge && !st.sort && st.panel && st.xftStyles >= 1
           && st.idbOpens.length === 0 && st.net.length === 0 && newHits.length === 0
           && st.warns.length === 0 && st.errs.length === 0,
         JSON.stringify({ tkShell: st.tkShell, edge: st.edge, sort: st.sort, panel: st.panel, xftStyles: st.xftStyles, idb: st.idbOpens, net: st.net, hits: newHits, warns: st.warns, errs: st.errs }));
