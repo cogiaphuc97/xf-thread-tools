@@ -71,7 +71,7 @@ async function startAiServer() {
         let b = {};
         try { b = JSON.parse(body || '{}'); } catch (e) {}
         const q = (b.messages || []).map((m) => String(m.content || '')).join('\n');
-        reqs.push({ n: (b.messages || []).length });
+        reqs.push({ n: (b.messages || []).length, auth: req.headers.authorization || '' });
         const slow = /slow/.test(q);
         const parts = slow ? ['**Hello** ', ...Array.from({ length: 40 }, (_, i) => 'w' + i + ' ')] : ['## Head\n', '**bold** reply\n', 'end'];
         res.writeHead(200, { 'Content-Type': 'application/x-ndjson' });
@@ -213,6 +213,69 @@ async function main() {
     await openAi();
     const emptyAfter = await waitLog((s) => s.empty && s.users.length === 0 && s.assts.length === 0, 5000);
     check('after New chat + reload the AI tab starts empty again', !!emptyAfter, JSON.stringify(emptyAfter));
+
+    // 5) threadKey namespacing: same thread id under another subpath/origin is isolated
+    await type('main scope question');
+    await clickSend();
+    const mainScoped = await waitLog((s) => s.users.length === 1 && s.assts.length === 1 && !s.pend, 8000);
+    const scopedStore = await readStore();
+    const scopedKeys = Object.keys(scopedStore.store || {});
+    const mainKey = scopedKeys[0] || '';
+    let mainParts = null;
+    try { mainParts = JSON.parse(mainKey); } catch (e) {}
+    check('chat history key is namespaced by origin + base + route + thread id',
+      !!mainScoped && scopedKeys.length === 1 && Array.isArray(mainParts)
+      && mainParts[0] === new URL(fx.url).origin && mainParts[1] === '' && mainParts[2] === 'threads' && mainParts[3] === '777',
+      JSON.stringify({ scopedKeys, mainParts, flush: scopedStore.raw.slice(0, 120) }));
+    // simulate the shared GM store also holding the same thread id on another origin
+    const otherKey = JSON.stringify(['http://elsewhere.test', '', 'threads', '777']);
+    await ev(cdp, `(() => {
+      const raw = JSON.parse(localStorage.getItem('xft_xfThreadTools:aiChat') || '{}');
+      raw[${JSON.stringify(otherKey)}] = { msgs: [{ role: 'user', content: 'other origin only' }], at: Date.now() + 5000 };
+      localStorage.setItem('xft_xfThreadTools:aiChat', JSON.stringify(raw));
+      return true;
+    })()`);
+    const subUrl = fx.url.replace('/threads/777/', '/phpBB2/threads/777/');
+    await cdp.send('Page.navigate', { url: subUrl });
+    await sleep(1600);
+    await inject();
+    await openAi();
+    const subEmpty = await waitLog((s) => s.empty && s.users.length === 0 && s.assts.length === 0, 5000);
+    check('same thread id under a different subpath does not restore the main forum history (nor another origin)',
+      !!subEmpty && subEmpty.empty === true && subEmpty.users.length === 0 && subEmpty.assts.length === 0,
+      JSON.stringify(subEmpty));
+    await type('subpath question');
+    await clickSend();
+    const subScoped = await waitLog((s) => s.users.length === 1 && s.assts.length === 1 && !s.pend && s.users[0] === 'subpath question', 8000);
+    const bothStore = await readStore();
+    const keyList = Object.keys(bothStore.store || {});
+    let subKey = '';
+    let subParts = null;
+    for (const k of keyList) {
+      let p = null;
+      try { p = JSON.parse(k); } catch (e) {}
+      if (Array.isArray(p) && p[1] === '/phpBB2') { subKey = k; subParts = p; }
+    }
+    check('subpath thread stores under its own namespaced key and keeps main/origin entries separate',
+      !!subScoped && !!subParts && subParts[0] === new URL(fx.url).origin && subParts[2] === 'threads' && subParts[3] === '777'
+      && subKey !== mainKey && !!bothStore.store[mainKey] && bothStore.store[mainKey].msgs[0].content === 'main scope question'
+      && bothStore.store[subKey].msgs[0].content === 'subpath question'
+      && !JSON.stringify(bothStore.store[subKey].msgs).includes('main scope question')
+      && !!bothStore.store[otherKey] && bothStore.store[otherKey].msgs[0].content === 'other origin only',
+      JSON.stringify({ keyList, subParts, mainMsgs: bothStore.store[mainKey] && bothStore.store[mainKey].msgs, subMsgs: bothStore.store[subKey] && bothStore.store[subKey].msgs }));
+    await cdp.send('Page.navigate', { url: fx.url });
+    await sleep(1600);
+    await inject();
+    await openAi();
+    const mainRestored = await waitLog((s) => s.users.length === 1 && s.assts.length === 1 && !s.pend, 5000);
+    check('returning to the main thread restores only its own history',
+      !!mainRestored && mainRestored.users[0] === 'main scope question' && mainRestored.users.length === 1
+      && !mainRestored.users.includes('subpath question'),
+      JSON.stringify(mainRestored));
+
+    check('legacy AI key never sent in an Authorization header',
+      ai.reqs.length > 0 && ai.reqs.every((r) => !r.auth),
+      JSON.stringify({ n: ai.reqs.length, auths: ai.reqs.map((r) => r.auth).filter(Boolean) }));
 
     const src = readFileSync(new URL('../src/rt-aitab.js', import.meta.url), 'utf8');
     check('rt-aitab persistence uses GM storage only (no localStorage calls)', !/localStorage\s*\./.test(src));

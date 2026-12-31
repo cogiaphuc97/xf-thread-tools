@@ -444,38 +444,61 @@ export function mdParse(src) {
 // terminated by `data: [DONE]`. Ollama NATIVE shape (mode 'ollama'):
 // NDJSON lines {message:{content}} terminated by {done:true} — no data:
 // prefix. Both incremental: chunks may split lines anywhere; the buffer
-// keeps the partial tail until its \n arrives.
+// keeps the partial tail until its \n arrives. flush()/end() drains a final
+// line that arrived without a trailing newline (EOF chunk).
 export function aiSseParser(mode) {
   let buf = '';
   let done = false;
+  let streamError = '';
   const native = mode === 'ollama';
+  const parseLine = (rawLine, out) => {
+    const line = rawLine.replace(/\r$/, '');
+    const d = line.slice(0, 5) === 'data:' ? line.slice(5).trim() : line.trim();
+    if (!d) return;
+    if (d === '[DONE]') { done = true; return; }
+    let v = null;
+    try { v = JSON.parse(d); } catch (e) { return; }
+    if (!v || typeof v !== 'object') return;
+    if (v.error) {
+      const msg = (v.error && typeof v.error.message === 'string') ? v.error.message : String(v.error);
+      if (msg) streamError = msg;
+      return;
+    }
+    if (native) {
+      // message.thinking is deliberately ignored: if a thinking model
+      // ever leaks reasoning, it must never reach the chat bubble.
+      if (v.done === true) done = true;
+      const c = v.message && typeof v.message.content === 'string' ? v.message.content : '';
+      if (c) out.push(c);
+    } else {
+      const c = v.choices && v.choices[0] && v.choices[0].delta && v.choices[0].delta.content;
+      if (typeof c === 'string' && c) out.push(c);
+    }
+  };
+  const drain = (final) => {
+    const out = [];
+    let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl);
+      buf = buf.slice(nl + 1);
+      parseLine(line, out);
+    }
+    if (final && buf) {
+      const line = buf;
+      buf = '';
+      parseLine(line, out);
+    }
+    return out;
+  };
   return {
     push(chunk) {
       buf += String(chunk || '');
-      const out = [];
-      let nl;
-      while ((nl = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, nl).replace(/\r$/, '');
-        buf = buf.slice(nl + 1);
-        const d = line.slice(0, 5) === 'data:' ? line.slice(5).trim() : line.trim();
-        if (!d) continue;
-        if (d === '[DONE]') { done = true; continue; }
-        let v = null;
-        try { v = JSON.parse(d); } catch (e) { continue; }
-        if (native) {
-          // message.thinking is deliberately ignored: if a thinking model
-          // ever leaks reasoning, it must never reach the chat bubble.
-          if (v.done === true) done = true;
-          const c = v.message && typeof v.message.content === 'string' ? v.message.content : '';
-          if (c) out.push(c);
-        } else {
-          const c = v && v.choices && v.choices[0] && v.choices[0].delta && v.choices[0].delta.content;
-          if (typeof c === 'string' && c) out.push(c);
-        }
-      }
-      return out;
+      return drain(false);
     },
-    isDone() { return done; }
+    flush() { return drain(true); },
+    end() { return drain(true); },
+    isDone() { return done; },
+    getError() { return streamError; }
   };
 }
 
