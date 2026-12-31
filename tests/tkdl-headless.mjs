@@ -413,7 +413,8 @@ const SETUP_PAGE = `(() => {
     }).catch(function (e) { rec.err = String(e); rec.ready = true; });
   };
   const host = document.createElement('div');
-  host.id = 'xft-tk-dl';
+  host.id = 'xft-tk-dl-probe';
+  window.__tkdlHost = host;
   document.body.appendChild(host);
   const H = window.__XFT_TK_DL_FOR_TESTS;
   if (!H) return { hook: false };
@@ -423,7 +424,7 @@ const SETUP_PAGE = `(() => {
 })()`;
 
 const UI_SNAP = `(() => {
-  const host = document.getElementById('xft-tk-dl');
+  const host = window.__tkdlHost || document.getElementById('xft-tk-dl');
   if (!host) return null;
   const q = (s) => host.querySelector(s);
   const vis = (el) => !!el && getComputedStyle(el).display !== 'none';
@@ -505,7 +506,7 @@ async function main() {
     return cur;
   };
   const clickBtn = (label) => ev(cdp, `(() => {
-    const host = document.getElementById('xft-tk-dl');
+    const host = window.__tkdlHost || document.getElementById('xft-tk-dl');
     const b = Array.from(host.querySelectorAll('button')).find((x) => (x.textContent || '').trim() === ${JSON.stringify(label)});
     if (!b) return 'missing';
     if (b.hidden || getComputedStyle(b).display === 'none') return 'hidden';

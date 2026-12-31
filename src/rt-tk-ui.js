@@ -715,15 +715,15 @@ function tkUiDownload(scope) {
   const zipName = z && z.zipName ? z.zipName : 'media.zip';
   let called = false;
   let engine = '';
-  if (typeof tkDlInit === 'function' && typeof tkDlStart === 'function') {
-    tkDlStart(plan.jobs, { zipName: zipName });
-    called = true;
-    engine = 'engine';
-  } else if (TK_UI_LOCAL_RE.test(String(location.hostname || '')) && typeof window !== 'undefined'
+  if (TK_UI_LOCAL_RE.test(String(location.hostname || '')) && typeof window !== 'undefined'
       && window.__XFT_TK_DL_STUB_FOR_TESTS && typeof window.__XFT_TK_DL_STUB_FOR_TESTS.start === 'function') {
     window.__XFT_TK_DL_STUB_FOR_TESTS.start(plan.jobs, { zipName: zipName });
     called = true;
     engine = 'stub';
+  } else if (typeof tkDlInit === 'function' && typeof tkDlStart === 'function') {
+    tkDlStart(plan.jobs, { zipName: zipName });
+    called = true;
+    engine = 'engine';
   }
   const res = {
     scope: sc,

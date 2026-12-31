@@ -241,7 +241,7 @@ async function main() {
       const opened = await openPanelViaEdge();
       await sleep(60);
       const sEarly = await ui();
-      const noteEarly = await ev(cdp, '(() => { const n = document.querySelector("#xft-panel .xft-note"); return n ? { text: n.textContent, disp: getComputedStyle(n).display } : null; })()');
+      const noteEarly = await ev(cdp, '(() => { const n = document.querySelector("#xft-panel > .xft-note"); return n ? { text: n.textContent, disp: getComputedStyle(n).display } : null; })()');
       const inc = await waitUi((s) => s.itemCount > 1 && s.scan.state === 'scanning', 12000);
       const done = await waitScanDone(25000);
       await sleep(200);
@@ -251,7 +251,7 @@ async function main() {
         const kinds = {};
         for (const c of cells) { const k = c.getAttribute('data-tk-kind') || ''; kinds[k] = (kinds[k] || 0) + 1; }
         const tabs = [...document.querySelectorAll('#xft-panel .xft-subtab')].map((b) => b.textContent);
-        const note = document.querySelector('#xft-panel .xft-note');
+        const note = document.querySelector('#xft-panel > .xft-note');
         const count = document.querySelector('#xft-panel .xft-tk-count');
         return { cells: cells.length, kinds, tabs, note: note ? note.textContent : '', noteDisp: note ? getComputedStyle(note).display : '', count: count ? count.textContent : '' };
       })()`);
@@ -528,7 +528,7 @@ async function main() {
       await ev(cdp, 'window.__XFT_TK_UI_FOR_TESTS.open()');
       await sleep(250);
       const sEmpty = await ui();
-      const emptyDom = await ev(cdp, `({ emptyText: (document.querySelector('#xft-panel .xft-empty') || {}).textContent || '', rescan: [...document.querySelectorAll('#xft-panel .xft-head button')].filter(b => /Rescan/.test(b.textContent)).map(b => getComputedStyle(b).display) })`);
+      const emptyDom = await ev(cdp, `({ emptyText: (document.querySelector('#xft-panel .xft-tk-body .xft-empty') || {}).textContent || '', rescan: [...document.querySelectorAll('#xft-panel .xft-head button')].filter(b => /Rescan/.test(b.textContent)).map(b => getComputedStyle(b).display) })`);
       // gated SSR (login) post route
       await prepare(origin + '/@' + handle + '/video/' + emptyId, {
         prepare: '(() => { const el = document.getElementById("__UNIVERSAL_DATA_FOR_REHYDRATION__"); if (el) el.textContent = JSON.stringify({ statusCode: 0, kind: "login", redirectedToLogin: true }); })()'
@@ -536,7 +536,7 @@ async function main() {
       await ev(cdp, 'window.__XFT_TK_UI_FOR_TESTS.open()');
       await sleep(250);
       const sGate = await ui();
-      const gateDom = await ev(cdp, `(() => { const n = document.querySelector('#xft-panel .xft-note'); return { note: n ? n.textContent : '', noteDisp: n ? getComputedStyle(n).display : '', emptyText: (document.querySelector('#xft-panel .xft-empty') || {}).textContent || '', rescan: [...document.querySelectorAll('#xft-panel .xft-head button')].filter(b => /Rescan/.test(b.textContent)).length }; })()`);
+      const gateDom = await ev(cdp, `(() => { const n = document.querySelector('#xft-panel > .xft-note'); return { note: n ? n.textContent : '', noteDisp: n ? getComputedStyle(n).display : '', emptyText: (document.querySelector('#xft-panel .xft-tk-body .xft-empty') || {}).textContent || '', rescan: [...document.querySelectorAll('#xft-panel .xft-head button')].filter(b => /Rescan/.test(b.textContent)).length }; })()`);
       check('7 single post: no scan, 3 carousel slides listed, Scan hidden, Rescan available; empty SSR shows Rescan empty state; login gate shows notice',
         s.route.kind === 'post' && s.route.postId === pid && s.postCount === 1 && s.itemCount === 3 && s.counts.image === 3
           && s.scan.state === 'done' && dom.cells === 3 && dom.kinds.length === 1 && dom.kinds[0] === 'image'
