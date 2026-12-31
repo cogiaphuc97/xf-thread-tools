@@ -188,16 +188,51 @@
         });
       },
 
+      // remove specific posts (thread shrink / out-of-range purge) with the
+      // same once-per-post byte accounting as clearThread
+      removePosts(ids) {
+        const self = this;
+        const list = Array.isArray(ids) ? ids : [];
+        if (!list.length) return Promise.resolve();
+        for (const pid of list) {
+          const r = this.memPosts.get(pid);
+          if (!this.bytesByPost.has(pid) && r) this.totalBytes = Math.max(0, this.totalBytes - measure(r));
+          else this.totalBytes = usageRemove(this.bytesByPost, this.totalBytes, pid);
+          this.postThread.delete(pid);
+          this.memPosts.delete(pid);
+        }
+        if (this.stopPersist) {
+          const est = estimateSize(this.totalBytes, settings.capBytes);
+          if (!est.stopPersist) { this.stopPersist = false; hub.capNotice = false; }
+        }
+        if (this.mode !== 'idb') return Promise.resolve();
+        return new Promise((resolve) => {
+          let tx;
+          try { tx = self.db.transaction('posts', 'readwrite'); } catch (err) { self.degradeToMemory(err); resolve(); return; }
+          try {
+            const st = tx.objectStore('posts');
+            for (const pid of list) st.delete(pid);
+          } catch (err) { self.degradeToMemory(err); resolve(); return; }
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => { self.degradeToMemory(tx.error); resolve(); };
+          tx.onabort = () => { self.degradeToMemory(tx.error); resolve(); };
+        });
+      },
+
       clearThread(tk) {
         const self = this;
+        // capture removed ids once: loop 2 must not subtract a post a second
+        // time after loop 1 already removed its bytesByPost entry
+        const removed = new Set();
         for (const [pid, owner] of Array.from(this.postThread.entries())) {
           if (owner !== tk) continue;
+          removed.add(pid);
           this.totalBytes = usageRemove(this.bytesByPost, this.totalBytes, pid);
           this.postThread.delete(pid);
         }
         for (const [k, r] of Array.from(this.memPosts.entries())) {
           if (r.threadKey === tk) {
-            if (!this.bytesByPost.has(k)) this.totalBytes = Math.max(0, this.totalBytes - measure(r));
+            if (!removed.has(k) && !this.bytesByPost.has(k)) this.totalBytes = Math.max(0, this.totalBytes - measure(r));
             this.memPosts.delete(k);
           }
         }

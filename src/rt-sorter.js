@@ -7,10 +7,7 @@
       // grid itself only rebuilds when the user is not actively scrolling
       scheduleCountsOnly();
       deferGridRebuild();
-      if (sorterPending && !hub.fetchRunning) {
-        sorterPending = false;
-        sorter.start();
-      }
+      maybeStartSorter();
     }
 
     // ---------- step 7: sorter (clone rendering, chunked) ----------
@@ -18,6 +15,49 @@
       const b = document.getElementById('xft-sort-btn');
       if (!b) return;
       b.ui({ label, icon: icon || 'zap', disabled: !!busy });
+    }
+
+    // sanitize cached post body markup before cloning into the live DOM:
+    // parse in an inert DOMParser document, drop script tags, event-handler
+    // (on*) attributes and javascript:/vbscript: URLs, keep safe markup/media
+    // and return a fragment built with importNode (never raw innerHTML)
+    function safeBodyFragment(html) {
+      const out = document.createDocumentFragment();
+      const src = String(html || '');
+      if (!src) return out;
+      const doc = new DOMParser().parseFromString('<div id="xft-clone-root">' + src + '</div>', 'text/html');
+      const root = doc.getElementById('xft-clone-root');
+      if (!root) return out;
+      const badUrl = (v) => {
+        const s = String(v || '').replace(/[\u0000-\u0020\u007f-\u009f]+/g, '').toLowerCase();
+        return s.indexOf('javascript:') === 0 || s.indexOf('vbscript:') === 0;
+      };
+      const urlAttrs = new Set(['href', 'src', 'xlink:href', 'action', 'formaction', 'poster', 'background', 'data', 'cite', 'srcset']);
+      const cleanEl = (el) => {
+        for (const attr of Array.from(el.attributes)) {
+          const name = attr.name.toLowerCase();
+          if (name.indexOf('on') === 0) { el.removeAttribute(attr.name); continue; }
+          if (name === 'srcdoc') { el.removeAttribute(attr.name); continue; }
+          if (!urlAttrs.has(name)) continue;
+          if (name === 'srcset') {
+            const ok = String(attr.value || '').split(',').every((part) => !badUrl(part.trim().split(/\s+/)[0]));
+            if (!ok) el.removeAttribute(attr.name);
+          } else if (badUrl(attr.value)) {
+            el.removeAttribute(attr.name);
+          }
+        }
+      };
+      const walk = (el) => {
+        for (const child of Array.from(el.children)) {
+          const tag = (child.tagName || '').toLowerCase();
+          if (tag === 'script') { child.remove(); continue; }
+          cleanEl(child);
+          walk(child);
+        }
+      };
+      walk(root);
+      for (const node of Array.from(root.childNodes)) out.appendChild(document.importNode(node, true));
+      return out;
     }
 
     function buildClone(rec) {
@@ -28,7 +68,7 @@
       const pos = posOf(rec.postId);
       const head = uiEl({ tag: 'div', className: 'xft-clone-head', children: '#' + (pos || rec.postId) + ' · ' + (rec.author || '?') + (rec.date ? ' · ' + rec.date : '') });
       const body = uiEl({ tag: 'div', className: 'bbWrapper' });
-      body.innerHTML = rec.bodyHtml || '';
+      body.appendChild(safeBodyFragment(rec.bodyHtml));
       body.querySelectorAll('img').forEach((im) => im.setAttribute('loading', 'lazy'));
       body.querySelectorAll('[data-xf-init]').forEach((el) => el.removeAttribute('data-xf-init'));
       art.append(head, body);
@@ -61,9 +101,7 @@
         const p = ensureForSort();
         if (!hub.fetchRunning) {
           // data already complete: runFetch resolved synchronously-ish, or cached
-          p.then(() => {
-            if (sorterPending && !hub.fetchRunning) { sorterPending = false; sorter.start(); }
-          });
+          p.then(() => maybeStartSorter());
         }
         // otherwise notify() renders when the fetch run ends
       },

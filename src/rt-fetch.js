@@ -1,10 +1,64 @@
 // rt-fetch: Sequential page fetch engine with retries/leash, partial resume set, ensure/ensureForSort paths.
 // Order-preserving slice of main()'s body — shares main() scope; no imports.
+    // abort handle with a live link to the attempt's AbortController: setting
+    // .aborted (Stop, order restart, sorter cancel) aborts the in-flight fetch
+    // or body read immediately
+    function makeAbortRef() {
+      let aborted = false;
+      let ctl = null;
+      return {
+        get aborted() { return aborted; },
+        set aborted(v) {
+          if (!v) return;
+          aborted = true;
+          if (ctl) {
+            const c = ctl;
+            ctl = null;
+            try { c.abort(); } catch (e) {}
+          }
+        },
+        link(c) { ctl = c; if (aborted) { try { c.abort(); } catch (e) {} } },
+        unlink(c) { if (ctl === c) ctl = null; }
+      };
+    }
+
+    // abort-aware sleep: resolves early (within ~25ms) when the run's
+    // abortRef flips, so Stop and order-restart never wait out 3s/8s backoff
+    function sleepAbortable(ms, ref) {
+      return new Promise((resolve) => {
+        if (!(ms > 0) || (ref && ref.aborted)) { resolve(); return; }
+        let done = false;
+        let timer = 0;
+        let iv = 0;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          clearInterval(iv);
+          resolve();
+        };
+        timer = setTimeout(finish, ms);
+        iv = setInterval(() => { if (ref && ref.aborted) finish(); }, 25);
+      });
+    }
+
+    // Retry-After header on 429: seconds or HTTP-date, capped at 30s;
+    // -1 when absent/unparsable so the caller keeps the 3s/8s backoff
+    function parseRetryAfterMs(value) {
+      if (value == null) return -1;
+      const s = String(value).trim();
+      if (!s) return -1;
+      if (/^\d+(?:\.\d+)?$/.test(s)) return Math.min(30000, Math.max(0, Math.round(parseFloat(s) * 1000)));
+      const t = Date.parse(s);
+      if (isFinite(t)) return Math.min(30000, Math.max(0, t - Date.now()));
+      return -1;
+    }
+
     async function runFetch(force, maxPages) {
       hub.fetchRunning = true;
       hub.fetchNewestFirst = settings.mediaOrder === 'latest';
       hub.orderRestart = false;
-      hub.abortRef = { aborted: false };
+      hub.abortRef = makeAbortRef();
       hub.meta.complete = false;
       // paint the busy state AT START (spinner + Stop enabled): waiting for
       // the first page's notify left Stop disabled through a whole page
@@ -30,18 +84,30 @@
           seededPage = -1;
           clearVRows(); // rebuilt records -> cached rows are stale
         }
+        // hide-bbcode sites: only page 1 holds the original post — stop after it
+        const total = hideSiteOpOnly(document) ? 1 : getPageCount();
+        hub.meta.pageCount = total;
+        // thread shrank: drop records / resume marks above the live pageCount
+        const purged = purgeRecordsAbovePage(total);
+        if (purged.length) clearVRows();
+        for (const n of Array.from(hub.pagesDone)) if (!Number.isFinite(n) || n < 1 || n > total) hub.pagesDone.delete(n);
         seedLivePage(); // current page comes free from the live DOM
-        if (seededPage > 0) hub.pagesDone.add(seededPage);
+        if (seededPage > 0 && seededPage <= total) {
+          hub.pagesDone.add(seededPage);
+          // after a clear-cache reset the live page was seeded memory-only —
+          // persist it alongside the rest when a run next walks the thread
+          const liveRecs = orderedRecords().filter((r) => r.pageN === seededPage);
+          if (liveRecs.length && liveRecs.some((r) => !cache.bytesByPost.has(r.postId))) cachePutPosts(liveRecs);
+        }
+        const purgedLive = purgeRecordsAbovePage(total);
+        if (purgedLive.length) clearVRows();
         // reaction-gated sections of the live page (Refresh reseeds -> re-run)
         await hideLiveUnlockStart(!!force);
-        // hide-bbcode sites: only page 1 holds the original post — stop after it
-        const total = hideSiteOpOnly(document) ? 1 : hub.meta.pageCount;
         // Sort: Latest walks the newest pages downward (pageCount → 1) so
         // arriving pages land BELOW the ones already on screen; default
         // ascends 1 → pageCount as before. fetchPageList carries the limit.
         const pages = fetchPageList(total, maxPages, hub.fetchNewestFirst);
         const fetchEnd = pages.length;
-        hub.meta.pageCount = total;
         hub.progress = { done: 0, total: total };
         // all pages in this run's range already cached: skip the loop/net
         // (a limited auto-fetch kick on a paused thread must not re-notify)
@@ -55,7 +121,7 @@
               hub.partialNotice = true;
               hub.partialWhy = 'auto-fetch limit reached (' + fetchEnd + '/' + total + ' pages)';
             } else {
-              hub.meta.complete = !cache.stopPersist;
+              hub.meta.complete = !cache.stopPersist && pagesCovered(hub.pagesDone, total);
               if (hub.meta.complete) { hub.partialNotice = false; hub.partialWhy = ''; }
             }
             hub.meta.fetchedAt = Date.now();
@@ -70,7 +136,7 @@
         notify();
         for (let i = 0; i < pages.length; i++) {
           const n = pages[i];
-          if (hub.abortRef.aborted) break;
+          if (hub.abortRef && hub.abortRef.aborted) break;
           if (n === seededPage) { hub.progress.done = i + 1; notify(); continue; }
           if (!force && hub.pagesDone.has(n)) { hub.progress.done = i + 1; notify(); continue; } // resume: page already cached
           let html = null;
@@ -80,40 +146,66 @@
           // retry. Abort still wins instantly.
           let partialWhy = '';
           for (let attempts = 0; html === null; attempts++) {
-            if (hub.abortRef.aborted) break;
+            if (hub.abortRef && hub.abortRef.aborted) break;
             let why = '';
+            let retryAfter = -1;
+            // one AbortController per attempt; the 15s leash covers BOTH the
+            // response and its body read (res.text)
+            const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            if (ctl && hub.abortRef) hub.abortRef.link(ctl);
+            let timedOut = false;
+            const leash = ctl ? setTimeout(() => { timedOut = true; try { ctl.abort(); } catch (e) {} }, 15000) : 0;
             try {
-              const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-              const leash = ctl ? setTimeout(() => { try { ctl.abort(); } catch (e) {} }, 15000) : 0;
               const res = await fetch(threadUrl('/page-' + n), { credentials: 'include', signal: ctl ? ctl.signal : undefined });
+              if (res.ok) {
+                html = await res.text();
+              } else {
+                why = 'HTTP ' + res.status;
+                if (res.status === 429) {
+                  retryAfter = parseRetryAfterMs(res.headers && typeof res.headers.get === 'function' ? res.headers.get('retry-after') : null);
+                }
+                if (res.status !== 403 && res.status !== 429 && res.status < 500) { partialWhy = why; break; } // permanent, no retry
+              }
+            } catch (err) {
+              why = timedOut ? 'network error (timeout)' : 'network error (' + ((err && err.message) || err) + ')';
+            } finally {
               clearTimeout(leash);
-              if (res.ok) { html = await res.text(); break; }
-              why = 'HTTP ' + res.status;
-              if (res.status !== 403 && res.status !== 429 && res.status < 500) { partialWhy = why; break; } // permanent, no retry
-            } catch (err) { why = 'network error (' + ((err && err.message) || err) + ')'; }
+              if (ctl && hub.abortRef) hub.abortRef.unlink(ctl);
+            }
+            if (hub.abortRef && hub.abortRef.aborted) break;
+            if (html !== null) break;
             if (attempts >= 2) { partialWhy = why; break; }
-            await sleep(attempts === 0 ? 3000 : 8000); // challenges clear in seconds
+            let waitMs = attempts === 0 ? 3000 : 8000; // challenges clear in seconds
+            if (retryAfter >= 0) waitMs = retryAfter; // honor Retry-After (capped 30s)
+            await sleepAbortable(waitMs, hub.abortRef);
+            if (hub.abortRef && hub.abortRef.aborted) break;
           }
-          if (hub.abortRef.aborted) break;
+          if (hub.abortRef && hub.abortRef.aborted) break;
           if (html === null) { warnOnce('fetch stopped: ' + (partialWhy || 'aborted') + ' on page ' + n); break; }
           const doc = new DOMParser().parseFromString(html, 'text/html');
           const recs = extractPostsFromDoc(doc, n);
           await hideUnlockIntoDoc(doc, recs, n, () => hub.abortRef.aborted);
-          if (hub.abortRef.aborted) break;
+          if (hub.abortRef && hub.abortRef.aborted) break;
           for (const r of recs) hub.records.set(r.postId, r);
           recordsVersion += 1;
           cachePutPosts(recs);
           hub.pagesDone.add(n);
           hub.progress.done = i + 1;
           notify();
-          if (i < pages.length - 1 && !hub.abortRef.aborted && settings.delayMs > 0) await sleep(settings.delayMs);
+          if (i < pages.length - 1 && hub.abortRef && !hub.abortRef.aborted && settings.delayMs > 0) {
+            await sleepAbortable(settings.delayMs, hub.abortRef);
+            if (hub.abortRef && hub.abortRef.aborted) break;
+          }
         }
+        const aborted = !!(hub.abortRef && hub.abortRef.aborted);
         const reachedEnd = fetchEnd >= total;
+        let covered = true;
+        for (let p = 1; p <= total; p++) if (!hub.pagesDone.has(p)) { covered = false; break; }
         const complete =
-          (!hub.abortRef.aborted && !warned && !cache.stopPersist && reachedEnd) ||
+          (!aborted && !warned && !cache.stopPersist && reachedEnd && covered) ||
           (total === 1 && (seededPage === 1 || hub.pagesDone.has(1)));
         hub.meta.complete = complete;
-        if (fetchEnd < total && !hub.abortRef.aborted && !warned) {
+        if (fetchEnd < total && !aborted && !warned) {
           hub.meta.complete = false;
           hub.partialNotice = true;
           hub.partialWhy = 'auto-fetch limit reached (' + fetchEnd + '/' + total + ' pages)';
@@ -130,6 +222,15 @@
       }
     }
 
+    // sorter start gate: only after the FINAL fetch run settles — an aborted
+    // partial walk or a queued order-restart must never start sorting
+    function maybeStartSorter() {
+      if (sorterPending && !hub.fetchRunning && !hub.orderRestart && !currentRun) {
+        sorterPending = false;
+        sorter.start();
+      }
+    }
+
     // Single launch path: the finishing run clears currentRun and, when the
     // sort flipped mid-walk, resumes the remaining pages in the new order.
     function startFetchRun(force, maxPages) {
@@ -140,6 +241,7 @@
           hub.orderRestart = false;
           if (!hub.meta.complete) return startFetchRun(false);
         }
+        maybeStartSorter();
       });
       return currentRun;
     }
@@ -147,17 +249,17 @@
     // First drawer open: the ONLY automatic fetch trigger. Page load/seed
     // issues no script requests (avoids rate limits on threads the user never
     // inspects); later opens stay hands-off after a Stop/partial.
+    // Only a FRESH thread (no saved cache loaded at boot) auto-fetches: a
+    // persisted partial/stopped/limited cache needs explicit Resume/Refresh.
     function autoFetchOnPanelOpen() {
       if (panelAutoFetchDone) return;
       panelAutoFetchDone = true;
       if (!settings.autoFetch || hub.meta.complete || currentRun || hub.fetchRunning) return;
-      const autoLimit = settings.autoFetchMaxPages || 0;
-      let needsAuto = autoLimit === 0;
-      if (autoLimit > 0) {
-        const autoPages = fetchPageList(hub.meta.pageCount, autoLimit, settings.mediaOrder === 'latest');
-        for (const n of autoPages) if (!hub.pagesDone.has(n)) { needsAuto = true; break; }
-      }
-      if (needsAuto) startFetchRun(false, settings.autoFetchMaxPages);
+      if (hadSavedCache) return;
+      // fetchPageList inside runFetch applies autoFetchMaxPages; when every
+      // allowed page is already cached the all-cached branch skips the loop
+      // and leaves the limited partial notice as before
+      startFetchRun(false, settings.autoFetchMaxPages);
     }
 
     // Sort menu flip during a fetch: abort the current page walk and queue a
@@ -171,20 +273,19 @@
       hub.abortRef.aborted = true;
     }
 
+    // Panel path: ensure(false) never initiates network (auto-fetch/limit is
+    // the only automatic path; explicit Refresh forces). The SORTER uses
+    // ensureForSort — it must not sort a subset silently.
     function ensure(force) {
       if (currentRun) return currentRun;
-      // Partial data is usable as-is for the PANEL: never auto-refetch after a
-      // cancel or mid-run failure. Explicit refresh (force=true) is the only
-      // refetch path. (The SORTER uses ensureForSort — it must not sort a
-      // subset silently.)
-      if (!force && (hub.meta.complete || hub.records.size > 0)) {
+      if (!force) {
         if (!hub.progress || (!hub.progress.total && hub.meta.pageCount)) {
           hub.progress = { done: hub.meta.complete ? hub.meta.pageCount : hub.pagesDone.size, total: hub.meta.pageCount };
         }
         notify();
         return Promise.resolve();
       }
-      return startFetchRun(force);
+      return startFetchRun(true);
     }
 
     // Continue an incomplete fetch WITHOUT clearing anything: pagesDone pages
@@ -204,4 +305,3 @@
       if (currentRun) return currentRun;
       return startFetchRun(false);
     }
-

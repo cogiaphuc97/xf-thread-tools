@@ -359,30 +359,49 @@
       const pageCount = opOnlySite ? 1 : getPageCount();
       if (savedMeta) {
         // load complete AND partial caches — partial data stays usable (resume)
+        hadSavedCache = true;
         const recs = await cache.getAllPosts(threadKey);
-        for (const r of recs) hub.records.set(r.postId, r);
+        // thread shrank: records above the live pageCount do not belong to
+        // this thread any more — drop them from hub + persisted cache
+        const keptRecs = [];
+        const droppedRecs = [];
+        for (const r of recs) {
+          if ((r.pageN || 1) > pageCount) droppedRecs.push(r.postId);
+          else keptRecs.push(r);
+        }
+        for (const r of keptRecs) hub.records.set(r.postId, r);
+        if (droppedRecs.length) await cache.removePosts(droppedRecs);
         recordsVersion += 1;
         hub.meta = Object.assign({ threadKey: threadKey, pageCount: pageCount, postIds: [], pagesDone: [], fetchedAt: 0, complete: false }, savedMeta);
+        hub.meta.threadKey = threadKey;
         hub.meta.pageCount = pageCount;
         hub.meta.extractVersion = EXTRACT_VERSION;
-        hub.pagesDone = new Set(savedMeta.pagesDone || []);
+        hub.pagesDone = new Set((savedMeta.pagesDone || []).filter((n) => Number.isFinite(n) && n >= 1 && n <= pageCount));
         // always re-seed the live page: current-page records refresh with the
         // latest extractor (new media forms appear without a full Refresh)
         seedLivePage();
-        if (seededPage > 0) hub.pagesDone.add(seededPage);
-        hub.progress = { done: hub.meta.complete ? hub.meta.pageCount : hub.pagesDone.size, total: hub.meta.pageCount };
-        if (pageCount === 1 && hub.pagesDone.has(1)) {
-          hub.meta.complete = true;
-          hub.meta.fetchedAt = Date.now();
-          hub.meta.postIds = orderedRecords().map((r) => r.postId);
-          hub.meta.pagesDone = Array.from(hub.pagesDone);
-          hub.meta.extractVersion = EXTRACT_VERSION;
-          cache.putThreadMeta(hub.meta).catch(() => {});
-        }
+        if (seededPage > 0 && seededPage <= pageCount) hub.pagesDone.add(seededPage);
+        const droppedLive = purgeRecordsAbovePage(pageCount);
+        // recompute completeness against live pageCount: a saved complete
+        // flag must never hide missing pages (thread grew / pagesDone gap)
+        const complete = pagesCovered(hub.pagesDone, pageCount);
+        hub.meta.complete = complete;
+        hub.meta.pagesDone = Array.from(hub.pagesDone).sort((a, b) => a - b);
+        hub.meta.postIds = orderedRecords().map((r) => r.postId);
+        if (complete && (pageCount === 1 || !hub.meta.fetchedAt)) hub.meta.fetchedAt = Date.now();
+        hub.progress = { done: complete ? pageCount : hub.pagesDone.size, total: pageCount };
+        const savedPages = (savedMeta.pagesDone || []).slice().sort((a, b) => a - b);
+        const changed = savedMeta.pageCount !== pageCount || !!savedMeta.complete !== complete
+          || JSON.stringify(savedPages) !== JSON.stringify(hub.meta.pagesDone)
+          || droppedRecs.length > 0 || droppedLive.length > 0;
+        if (changed || (pageCount === 1 && hub.pagesDone.has(1))) cache.putThreadMeta(hub.meta).catch(() => {});
       } else {
+        hadSavedCache = false;
         hub.meta.pageCount = pageCount;
         seedLivePage();
-        if (hub.meta.pageCount === 1 && seededPage === 1) {
+        if (seededPage > 0 && seededPage <= pageCount) hub.pagesDone.add(seededPage);
+        purgeRecordsAbovePage(pageCount);
+        if (hub.meta.pageCount === 1 && hub.pagesDone.has(1)) {
           // whole single-page thread is already in the live DOM: no fetch needed
           hub.meta.complete = true;
           hub.meta.fetchedAt = Date.now();
@@ -394,6 +413,22 @@
       }
       injectToolbar();
       buildPanel();
+      // test-only steering surface (same convention as __XFT_UI_FOR_TESTS)
+      window.__XFT_FETCH_FOR_TESTS = {
+        hub: hub,
+        cache: cache,
+        resetThreadRuntime: resetThreadRuntime,
+        renderPanelBody: renderPanelBody,
+        bumpRecords: () => { recordsVersion += 1; },
+        state: () => ({
+          recordsVersion: recordsVersion,
+          panelAutoFetchDone: panelAutoFetchDone,
+          hadSavedCache: hadSavedCache,
+          sorterPending: sorterPending,
+          currentRun: !!currentRun,
+          lastPanelSignature: lastPanelSignature
+        })
+      };
       applyAnimOverride();
       updateProgressText();
       attachRepliesButtons();

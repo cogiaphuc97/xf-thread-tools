@@ -68,9 +68,9 @@
       panel.ui({ open });
       if (open) {
         rowLimit = settings.rowCap;
-        autoFetchOnPanelOpen(); // lazy auto-fetch: starts on the first drawer open only
+        autoFetchOnPanelOpen(); // lazy auto-fetch: fresh threads on first drawer open only
         renderPanelBody();
-        ensure(false);
+        ensure(false); // panel path never initiates network (auto-fetch is the only automatic path)
       }
     }
 

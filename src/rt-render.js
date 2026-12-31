@@ -13,7 +13,12 @@
     // (fetch-frontier filtered), post positions, boilerplate set. The
     // download list must match the grid exactly — one source of truth.
     function panelData() {
-      const ordered = orderedRecords();
+      // stale pageN>pageCount records (thread shrank) never render, even if
+      // a caller raced a purge
+      const pageCount = hub.meta.pageCount || 0;
+      const ordered = pageCount > 0
+        ? orderedRecords().filter((r) => (r.pageN || 1) <= pageCount)
+        : orderedRecords();
       // while a fetch runs, media renders a contiguous page frontier from
       // the direction the sort displays: Default fills 1,2,3… from the top
       // (the live page is seeded instantly but must NOT appear until every
@@ -251,9 +256,11 @@
       // (sub-tab + search + filter selections are part of the signature; so
       // is the note line — a stop/complete transition must re-render it even
       // when the data signature itself did not change)
-      const noteSig = hub.partialNotice ? 'p:' + hub.partialWhy
-        : (!hub.fetchRunning && !hub.meta.complete && hub.records.size > 0) ? 'i:' + hub.pagesDone.size + '/' + hub.meta.pageCount : 'c';
-      const sig = panelTab + ':' + panelSubTab + ':' + settings.mediaGroup + ':' + rowLimit + ':' + noteSig + ':' + JSON.stringify([
+      const noteSig = (hub.hideReactionNote ? 'h' : '')
+        + ((hub.capNotice || cache.stopPersist) ? 'k' : '')
+        + ':' + (hub.partialNotice ? 'p:' + hub.partialWhy
+        : (!hub.fetchRunning && !hub.meta.complete && hub.records.size > 0) ? 'i:' + hub.pagesDone.size + '/' + hub.meta.pageCount : 'c');
+      const sig = panelTab + ':' + panelSubTab + ':' + settings.mediaGroup + ':' + rowLimit + ':' + noteSig + ':rv' + recordsVersion + ':' + JSON.stringify([
         linkSearchEl ? linkSearchEl.value : '',
         linkUserSel ? Array.from(linkUserSel).sort() : null,
         linkDomainSel ? Array.from(linkDomainSel).sort() : null,
@@ -406,6 +413,63 @@
         notes.push('List is partial (' + have + '/' + hub.meta.pageCount + ' pages cached). Press Resume to fetch the rest.');
       }
       noteEl.ui({ hidden: !notes.length, children: notes.join(' ') });
+    }
+
+    // Runtime-only reset used after a cache clear (SPEC-02): drop every
+    // in-memory record/meta/notice, recycle the virtualized grid and scroll
+    // state, allow the next drawer open to decide auto-fetch again, and
+    // re-seed the live page so the panel immediately reflects the thread.
+    function resetThreadRuntime() {
+      hub.records.clear();
+      const pageCount = hideSiteOpOnly(document) ? 1 : getPageCount();
+      hub.meta = { threadKey: threadKey, pageCount: pageCount, extractVersion: EXTRACT_VERSION, postIds: [], fetchedAt: 0, complete: false };
+      hub.pagesDone = new Set();
+      hub.progress = { done: 0, total: pageCount };
+      hub.partialNotice = false;
+      hub.partialWhy = '';
+      hub.hideReactionNote = false;
+      hub.capNotice = false;
+      hub.orderRestart = false;
+      hub.fetchNewestFirst = false;
+      hub.abortRef = null;
+      currentRun = null;
+      recordsVersion += 1;
+      posMap = null;
+      posMapVersion = -1;
+      sorterPending = false;
+      seededPage = -1;
+      panelAutoFetchDone = false;
+      hadSavedCache = false;
+      cache.stopPersist = false;
+      lastPanelSignature = '';
+      clearVRows();
+      vScrollKeep = null;
+      for (const k of Object.keys(scrollMemory)) delete scrollMemory[k];
+      lastRenderedView = null;
+      lastUserScrollAt = 0;
+      programmaticScrollAt = 0;
+      if (panelBodyEl) panelBodyEl.scrollTop = 0;
+      gridItems = [];
+      viewerItems = [];
+      clearSelection();
+      // re-seed the live page in memory ONLY: the cache was just cleared, so
+      // reset must not write the live records/meta back into IndexedDB
+      seededPage = getCurrentPage();
+      if (seededPage >= 1 && seededPage <= pageCount) {
+        const liveRecs = extractPostsFromDoc(document, seededPage);
+        for (const r of liveRecs) hub.records.set(r.postId, r);
+        recordsVersion += 1;
+        hub.pagesDone.add(seededPage);
+      }
+      if (pageCount === 1 && hub.pagesDone.has(1)) {
+        hub.meta.complete = true;
+        hub.meta.fetchedAt = Date.now();
+        hub.meta.pagesDone = Array.from(hub.pagesDone);
+        hub.meta.postIds = orderedRecords().map((r) => r.postId);
+      }
+      hub.progress = { done: hub.meta.complete ? hub.meta.pageCount : hub.pagesDone.size, total: hub.meta.pageCount };
+      updateProgressText();
+      renderPanelBody();
     }
 
 
