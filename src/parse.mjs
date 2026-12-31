@@ -1,5 +1,5 @@
 // parse: Pure parsing/classification: reaction-count text (EN/VI), link filtering, link partition/group/filter, post sorting, size estimation. (split from the single-file userscript; see scripts/modules.json)
-import { DEFAULT_CAP_BYTES } from './config.mjs';
+import { DEFAULT_CAP_BYTES, DEFAULT_SETTINGS } from './config.mjs';
 import { IMG_EXT_RE, VID_EXT_RE } from './media.mjs';
 
 // --- step 5: reaction count text parser (EN + VI), pure ---
@@ -68,6 +68,64 @@ export function parseReactionCount(text) {
 
 export function hostKey(host) {
   return String(host || '').toLowerCase().replace(/^www\./, '');
+}
+
+/**
+ * Namespaced thread identity for per-thread caches and chat history (pure).
+ * Includes origin (scheme+host+port), effective base path, route prefix
+ * (`threads`/`t`) and thread id; a JSON array keeps the delimiter unambiguous
+ * so no two route shapes can collide across subpath forums or matched origins.
+ */
+export function threadKeyFor(origin, basePath, prefix, id) {
+  const s = (v) => String(v === null || v === undefined ? '' : v);
+  return JSON.stringify([s(origin), s(basePath), s(prefix), s(id)]);
+}
+
+/**
+ * Current page number from a thread pathname (pure): only a terminal
+ * `/page-N` (optional trailing slash) counts — slug text such as
+ * `/threads/page-2-title.123` is page 1.
+ */
+export function pageFromPathname(pathname) {
+  const m = String(pathname === null || pathname === undefined ? '' : pathname).match(/\/page-(\d+)\/?$/);
+  if (!m) return 1;
+  const n = parseInt(m[1], 10);
+  return Number.isFinite(n) && n >= 1 ? n : 1;
+}
+
+/** Decode one route slug segment safely; malformed percent-encoding falls back to the raw segment (pure). */
+export function safeDecodeRouteSeg(seg) {
+  const s = String(seg === null || seg === undefined ? '' : seg);
+  try { return decodeURIComponent(s); } catch (e) { return s; }
+}
+
+/**
+ * Normalize the Album Hosts setting (pure). Accepts the settings-form string
+ * or a stored array; blank/absent adopts the shipped defaults, explicit
+ * `none` (or an empty stored array = saved opt-out) yields [], otherwise
+ * lowercase host tokens with leading wildcard dots stripped and duplicates
+ * removed. Invalid tokens are ignored.
+ */
+export function normalizeAlbumHosts(value) {
+  const defaults = (DEFAULT_SETTINGS.albumHosts || []).slice();
+  if (value === null || value === undefined) return defaults;
+  if (Array.isArray(value)) {
+    if (!value.length) return []; // saved opt-out (explicit `none` persisted as [])
+  } else if (typeof value === 'string') {
+    value = value.split(',');
+  } else {
+    return defaults;
+  }
+  const out = [];
+  let sawNone = false;
+  for (const raw of value) {
+    const h = String(raw === null || raw === undefined ? '' : raw).trim().toLowerCase().replace(/^[*.]+/, '');
+    if (!h) continue;
+    if (h === 'none') { sawNone = true; continue; }
+    if (h.length >= 3 && /^[a-z0-9.*-]+$/.test(h) && out.indexOf(h) === -1) out.push(h);
+  }
+  if (sawNone) return [];
+  return out.length ? out : defaults;
 }
 
 /**

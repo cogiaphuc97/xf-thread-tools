@@ -24,8 +24,11 @@
       if (cacheClearConfirmAt && Date.now() - cacheClearConfirmAt < 3000) {
         resetCacheClearBtn();
         Promise.resolve(cache.clearAll()).then(() => {
+          // SPEC-02 R6: clear live runtime too (ghost records, grid, auto-fetch
+          // latch) via the SPEC-01 helper when built; fallback rerenders.
+          if (typeof resetThreadRuntime === 'function') resetThreadRuntime();
+          else if (panelIsOpen()) { lastPanelSignature = ''; renderPanelBody(); }
           refreshSettingsUsage('Cache cleared.');
-          if (panelIsOpen()) { lastPanelSignature = ''; renderPanelBody(); }
         }, () => refreshSettingsUsage('Could not clear cache.'));
         return;
       }
@@ -68,8 +71,8 @@
       const inDelay = mkField(general, 'Fetch delay (ms)', settings.delayMs).inp;
       const inChunk = mkField(general, 'Render chunk', settings.chunkSize).inp;
       const inRows = mkField(general, 'Panel row cap (Links)', settings.rowCap).inp;
-      const inBase = mkField(advRows, 'Base path override (auto-detected when blank)', settings.basePath).inp;
-      const inAlbumHosts = mkField(advRows, 'Album hosts (/d/ links, comma-separated; blank = defaults, none = off)', (settings.albumHosts || []).join(', ')).inp;
+      const inBase = mkField(advRows, 'Base path override (auto-detected when blank)', explicitBasePath).inp;
+      const inAlbumHosts = mkField(advRows, 'Album hosts (/d/ links, comma-separated; blank = defaults, none = off)', (settings.albumHosts && settings.albumHosts.length) ? settings.albumHosts.join(', ') : 'none').inp;
       const inGfileSalt = mkField(advRows, 'Gofile salt (website-token override)', settings.gofileSalt).inp;
       cacheUsageEl = uiText({ value: cache.usageText(), className: 'xft-set-cache' });
       cacheClearEl = uiButton({ label: 'Clear cache', title: 'Remove cached threads and thumbnails', variant: 'ghost', size: 'sm', onClick: onCacheClearClick });
@@ -89,8 +92,11 @@
         settings.delayMs = num(inDelay.value, DEFAULT_SETTINGS.delayMs);
         settings.chunkSize = num(inChunk.value, DEFAULT_SETTINGS.chunkSize);
         settings.rowCap = num(inRows.value, DEFAULT_SETTINGS.rowCap);
-        settings.basePath = inBase.value.trim().replace(/\/+$/, '');
-        settings.albumHosts = inAlbumHosts.value.split(',').map((h) => h.trim().toLowerCase().replace(/^[*.]+/, '')).filter((h) => h.length >= 3 && /^[a-z0-9.*-]+$/.test(h));
+        explicitBasePath = inBase.value.trim().replace(/\/+$/, '');
+        settings.basePath = explicitBasePath || route.base;
+        const hosts = normalizeAlbumHosts(inAlbumHosts.value);
+        settings.albumHosts = hosts;
+        inAlbumHosts.ui({ value: hosts.length ? hosts.join(', ') : 'none' });
         settings.gofileSalt = inGfileSalt.value.trim().slice(0, 64);
         applyAnimOverride();
         saveSettings();
@@ -110,7 +116,7 @@
         inChunk.ui({ value: String(DEFAULT_SETTINGS.chunkSize) });
         inRows.ui({ value: String(DEFAULT_SETTINGS.rowCap) });
         inBase.ui({ value: DEFAULT_SETTINGS.basePath });
-        inAlbumHosts.ui({ value: (DEFAULT_SETTINGS.albumHosts || []).join(', ') });
+        inAlbumHosts.ui({ value: normalizeAlbumHosts(DEFAULT_SETTINGS.albumHosts).join(', ') });
         inGfileSalt.ui({ value: DEFAULT_SETTINGS.gofileSalt });
       } });
       const foot = uiEl({ tag: 'div', className: 'xft-set-foot', children: [save, reset] });
