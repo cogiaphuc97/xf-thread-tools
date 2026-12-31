@@ -6,6 +6,7 @@
 import { spawn } from 'node:child_process';
 import { readFileSync, mkdirSync, rmSync } from 'node:fs';
 import { startFixtureServer } from './fixture-server.mjs';
+import { threadKeyFor } from '../src/parse.mjs';
 
 const CHROME = '/opt/google/chrome/chrome';
 const TMP = '/tmp/xf-autofetch-' + process.pid;
@@ -90,6 +91,7 @@ async function main() {
       await ev(cdp, `document.getElementById('xft-edge-btn').click(); true`);
       await sleep(350);
     };
+    let activeKey = threadKeyFor(new URL(fxLimit.url).origin, '', 'threads', '777');
     const idbMeta = () => ev(cdp, `new Promise((resolve) => {
       try {
         const rq = indexedDB.open('xf-thread-tools');
@@ -98,7 +100,7 @@ async function main() {
           const db = rq.result;
           try {
             if (!db.objectStoreNames.contains('threads')) { db.close(); resolve(null); return; }
-            const g = db.transaction('threads', 'readonly').objectStore('threads').get('777');
+            const g = db.transaction('threads', 'readonly').objectStore('threads').get(${JSON.stringify(activeKey)});
             g.onsuccess = () => { const m = g.result || null; db.close(); resolve(m ? { complete: !!m.complete, pageCount: m.pageCount, pagesDone: m.pagesDone || [], fetchedAt: m.fetchedAt || 0 } : null); };
             g.onerror = () => { db.close(); resolve(null); };
           } catch (e) { db.close(); resolve(null); }
@@ -111,6 +113,7 @@ async function main() {
     const progressText = () => ev(cdp, `(document.querySelector('#xft-panel .xft-progress') || { textContent: '' }).textContent.trim()`);
     const pageKey = (n) => n <= 1 ? '/threads/777/' : '/threads/777/page-' + n;
     const nav = async (url, settings, beforeInject, open) => {
+      activeKey = threadKeyFor(new URL(url).origin, '', 'threads', '777');
       await cdp.send('Page.navigate', { url });
       await sleep(1500);
       await ev(cdp, `localStorage.setItem('xft_xfThreadTools:settings', JSON.stringify(${JSON.stringify(settings)})); true`);

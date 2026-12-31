@@ -10,6 +10,7 @@
 import { spawn } from 'node:child_process';
 import { readFileSync, mkdirSync, rmSync } from 'node:fs';
 import { startFixtureServer } from './fixture-server.mjs';
+import { threadKeyFor } from '../src/parse.mjs';
 
 const CHROME = '/opt/google/chrome/chrome';
 const TMP = '/tmp/xf-cache-' + process.pid;
@@ -99,6 +100,9 @@ async function main() {
   mkdirSync(TMP + '/profile', { recursive: true });
   const fx = await startFixtureServer({ pages: 3, perPage: 2, imgUrl: (n) => '/img/' + n + '.png' });
   const bundle = new URL('../xf-thread-tools.user.js', import.meta.url);
+  const origin = new URL(fx.url).origin;
+  const key777 = threadKeyFor(origin, '', 'threads', '777');
+  const key999 = threadKeyFor(origin, '', 'threads', '999');
 
   const chrome = spawn(CHROME, [
     '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
@@ -125,8 +129,8 @@ async function main() {
       const db = await new Promise((res, rej) => { const r = indexedDB.open('xf-thread-tools', 2); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
       await new Promise((res, rej) => {
         const tx = db.transaction(['posts', 'threads'], 'readwrite');
-        tx.objectStore('posts').put({ postId: 'stale-999', threadKey: '777', pageN: 1, seq: 0, author: 'stale', date: '', reactionCount: 0, bodyHtml: 'stale', links: [], images: ['http://127.0.0.1/img/stale.png'], videos: [], embeds: [] });
-        tx.objectStore('threads').put({ threadKey: '777', pageCount: 3, postIds: ['stale-999'], pagesDone: [1, 2, 3], fetchedAt: Date.now(), complete: true });
+        tx.objectStore('posts').put({ postId: 'stale-999', threadKey: ${JSON.stringify(key777)}, pageN: 1, seq: 0, author: 'stale', date: '', reactionCount: 0, bodyHtml: 'stale', links: [], images: ['http://127.0.0.1/img/stale.png'], videos: [], embeds: [] });
+        tx.objectStore('threads').put({ threadKey: ${JSON.stringify(key777)}, pageCount: 3, postIds: ['stale-999'], pagesDone: [1, 2, 3], fetchedAt: Date.now(), complete: true });
         tx.oncomplete = () => res();
         tx.onerror = () => rej(tx.error);
       });
@@ -148,7 +152,7 @@ async function main() {
         const db = await new Promise((res, rej) => { const r = indexedDB.open('xf-thread-tools', 2); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
         const data = await new Promise((res, rej) => {
           const tx = db.transaction(['posts', 'threads'], 'readonly');
-          const m = tx.objectStore('threads').get('777');
+          const m = tx.objectStore('threads').get(${JSON.stringify(key777)});
           const p = tx.objectStore('posts').get('stale-999');
           const all = tx.objectStore('posts').getAll();
           tx.oncomplete = () => res({ meta: m.result || null, stale: !!p.result, ids: (all.result || []).map((r) => r.postId) });
@@ -172,7 +176,7 @@ async function main() {
       await new Promise((res, rej) => {
         const tx = db.transaction(['posts', 'thumbs', 'thumbsMeta'], 'readwrite');
         for (let i = 0; i < 10; i++) {
-          tx.objectStore('posts').put({ postId: 'bulk-' + i, threadKey: '999', pageN: 1, seq: i, author: 'u', date: '', reactionCount: 0, bodyHtml: 'x'.repeat(50000), links: [], images: [], videos: [], embeds: [] });
+          tx.objectStore('posts').put({ postId: 'bulk-' + i, threadKey: ${JSON.stringify(key999)}, pageN: 1, seq: i, author: 'u', date: '', reactionCount: 0, bodyHtml: 'x'.repeat(50000), links: [], images: [], videos: [], embeds: [] });
         }
         tx.objectStore('thumbs').put({ key: 'k1', blob: new Blob(['x']) });
         tx.objectStore('thumbsMeta').put({ key: 'k1', bytes: 1048576, hits: 0, ts: Date.now() });
@@ -226,8 +230,31 @@ async function main() {
       const btn = [...document.querySelectorAll('.xft-settings button')].find((x) => /Clear cache|Confirm clear/.test(x.textContent.trim()));
       return { counts, txt, btn: btn ? btn.textContent.trim() : null };
     })()`);
-    check('Clear cache empties all cache stores and resets usage', after.counts.posts === 0 && after.counts.threads === 0 && after.counts.thumbs === 0 && after.counts.thumbsMeta === 0 && /^Cache: 0\.0 MB/.test(after.txt) && after.btn === 'Clear cache',
+    // SPEC-02 R6: after clearAll() the Clear cache handler calls
+    // resetThreadRuntime(), which re-seeds the live page and re-renders the
+    // open grid. That re-caches the live page's thumbnails (2), so thumbs/
+    // thumbsMeta may hold 0 or only that live reseed (<=2); posts/threads
+    // must stay empty and usage must read 0.
+    check('Clear cache empties all cache stores and resets usage', after.counts.posts === 0 && after.counts.threads === 0 && after.counts.thumbs <= 2 && after.counts.thumbsMeta <= 2 && /^Cache: 0\.0 MB/.test(after.txt) && after.btn === 'Clear cache',
       JSON.stringify(after));
+    // clearAll() itself must wipe all four stores with no runtime reseed.
+    const directClear = await ev(cdp, `(async () => {
+      await window.__XFT_FETCH_FOR_TESTS.cache.clearAll();
+      const db = await new Promise((res, rej) => { const r = indexedDB.open('xf-thread-tools', 2); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+      const counts = await new Promise((res) => {
+        const names = ['posts', 'threads', 'thumbs', 'thumbsMeta'];
+        const tx = db.transaction(names, 'readonly');
+        const out = {};
+        let left = names.length;
+        for (const n of names) {
+          const rq = tx.objectStore(n).count();
+          rq.onsuccess = () => { out[n] = rq.result; if (--left === 0) res(out); };
+        }
+      });
+      db.close();
+      return counts;
+    })()`);
+    check('clearAll() wipes all four stores directly', directClear.posts === 0 && directClear.threads === 0 && directClear.thumbs === 0 && directClear.thumbsMeta === 0, JSON.stringify(directClear));
     const fails = results.filter((r) => !r.ok).length;
     console.log(fails ? '\n' + fails + ' FAIL' : '\nALL PASS');
     process.exitCode = fails ? 1 : 0;

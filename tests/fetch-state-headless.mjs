@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync, mkdirSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import { startFixtureServer, threadHtml } from './fixture-server.mjs';
+import { threadKeyFor } from '../src/parse.mjs';
 
 const CHROME = '/opt/google/chrome/chrome';
 const TMP = '/tmp/xf-fetch-state-' + process.pid;
@@ -248,17 +249,18 @@ async function main() {
       db.close();
       return true;
     })()`);
-    const idbPostIds = () => ev(cdp, `(async () => {
+    const keyFor = (origin, id) => threadKeyFor(origin, '', 'threads', id || '777');
+    const idbPostIds = (key) => ev(cdp, `(async () => {
       const db = await new Promise((res, rej) => { const r = indexedDB.open('xf-thread-tools', 2); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
       const all = await new Promise((res, rej) => {
         const tx = db.transaction('posts', 'readonly'); const g = tx.objectStore('posts').getAll();
         g.onsuccess = () => res(g.result || []); g.onerror = () => rej(g.error);
       });
       db.close();
-      return all.filter((r) => r.threadKey === '777').map((r) => r.postId).sort();
+      return all.filter((r) => r.threadKey === ${JSON.stringify(key)}).map((r) => r.postId).sort();
     })()`);
-    const mkRec = (postId, pageN, seq, origin, imgs) => ({ postId: postId, threadKey: '777', pageN: pageN, seq: seq, author: 'u' + postId, date: '', reactionCount: 0, bodyHtml: 'body ' + postId, links: [], images: (imgs || []).map((u) => origin + u), videos: [], embeds: [] });
-    const metaFor = (pageCount, pagesDone, complete) => ({ threadKey: '777', pageCount: pageCount, postIds: [], pagesDone: pagesDone, fetchedAt: Date.now(), complete: complete, extractVersion: 1 });
+    const mkRec = (postId, pageN, seq, origin, imgs) => ({ postId: postId, threadKey: keyFor(origin), pageN: pageN, seq: seq, author: 'u' + postId, date: '', reactionCount: 0, bodyHtml: 'body ' + postId, links: [], images: (imgs || []).map((u) => origin + u), videos: [], embeds: [] });
+    const metaFor = (origin, pageCount, pagesDone, complete) => ({ threadKey: keyFor(origin), pageCount: pageCount, postIds: [], pagesDone: pagesDone, fetchedAt: Date.now(), complete: complete, extractVersion: 1 });
 
     // ---------------- 1) C1 grow / shrink ----------------
     {
@@ -271,7 +273,7 @@ async function main() {
       await seedIdb([
         mkRec('1', 1, 0, o, ['/img/1.png']), mkRec('2', 1, 1, o, ['/img/2.png']),
         mkRec('3', 2, 0, o, ['/img/3.png']), mkRec('4', 2, 1, o, ['/img/4.png'])
-      ], metaFor(2, [1, 2], true));
+      ], metaFor(o, 2, [1, 2], true));
       await fxGrow.reset();
       await inject();
       await hookReady();
@@ -294,7 +296,7 @@ async function main() {
       await sleep(300);
       st = await fxGrow.stats();
       const urls = await cells();
-      const ids = (await idbPostIds()).join(',');
+      const ids = (await idbPostIds(keyFor(o))).join(',');
       check('C1 grow: Resume fetches page 3 once, missing page appears, thread completes',
         st['/threads/777/page-3'] === 1 && s.complete === true && s.recordSize === 6
           && urls.some((u) => /\/img\/5\.png$/.test(u)) && urls.some((u) => /\/img\/6\.png$/.test(u)) && ids === '1,2,3,4,5,6',
@@ -311,7 +313,7 @@ async function main() {
         mkRec('1', 1, 0, o2, ['/img/1.png']), mkRec('2', 1, 1, o2, ['/img/2.png']),
         mkRec('3', 2, 0, o2, ['/img/3.png']), mkRec('4', 2, 1, o2, ['/img/4.png']),
         mkRec('5', 3, 0, o2, ['/img/5.png']), mkRec('6', 3, 1, o2, ['/img/6.png'])
-      ], metaFor(3, [1, 2, 3], true));
+      ], metaFor(o2, 3, [1, 2, 3], true));
       await fxShrink.reset();
       await inject();
       await hookReady();
@@ -320,9 +322,9 @@ async function main() {
       const usage = await ev(cdp, `(() => { const c = window.__XFT_FETCH_FOR_TESTS.cache; const es = Array.from(c.bytesByPost.entries()); return { total: c.totalBytes, sum: es.reduce((a, e) => a + e[1], 0), keys: es.map((e) => e[0]).sort() }; })()`);
       check('C1 shrink: pageN>pageCount records purged from hub + cache; recomputed complete matches coverage',
         s.recordPages.every((p) => p <= 2) && JSON.stringify(s.pagesDone) === '[1,2]' && s.complete === true
-          && JSON.stringify(await idbPostIds()) === '["1","2","3","4"]' && usage.keys.indexOf('5') < 0 && usage.keys.indexOf('6') < 0
+          && JSON.stringify(await idbPostIds(keyFor(o2))) === '["1","2","3","4"]' && usage.keys.indexOf('5') < 0 && usage.keys.indexOf('6') < 0
           && usage.total === usage.sum,
-        JSON.stringify({ pagesDone: s.pagesDone, complete: s.complete, recordPages: s.recordPages, idb: await idbPostIds(), usage }));
+        JSON.stringify({ pagesDone: s.pagesDone, complete: s.complete, recordPages: s.recordPages, idb: await idbPostIds(keyFor(o2)), usage }));
       await openPanel();
       await sleep(400);
       const urls2 = await cells();
@@ -409,9 +411,12 @@ async function main() {
       const snapUsage = () => ev(cdp, `(() => { const c = window.__XFT_FETCH_FOR_TESTS.cache; const es = Array.from(c.bytesByPost.entries()); const obj = {}; for (const [k, v] of es) obj[k] = v; return { total: c.totalBytes, sum: es.reduce((a, e) => a + e[1], 0), map: obj }; })()`);
       const u1 = await snapUsage();
       // seed a second thread while the page is live, then reload so loadUsage counts both
+      const oAcc = new URL(fxAcc.url).origin;
+      const k777 = keyFor(oAcc);
+      const k888 = keyFor(oAcc, '888');
       await seedIdb([
-        { postId: 'other-1', threadKey: '888', pageN: 1, seq: 0, author: 'o', date: '', reactionCount: 0, bodyHtml: 'y'.repeat(150000), links: [], images: [], videos: [], embeds: [] },
-        { postId: 'other-2', threadKey: '888', pageN: 1, seq: 1, author: 'o', date: '', reactionCount: 0, bodyHtml: 'y'.repeat(150000), links: [], images: [], videos: [], embeds: [] }
+        { postId: 'other-1', threadKey: k888, pageN: 1, seq: 0, author: 'o', date: '', reactionCount: 0, bodyHtml: 'y'.repeat(150000), links: [], images: [], videos: [], embeds: [] },
+        { postId: 'other-2', threadKey: k888, pageN: 1, seq: 1, author: 'o', date: '', reactionCount: 0, bodyHtml: 'y'.repeat(150000), links: [], images: [], videos: [], embeds: [] }
       ], null);
       await cdp.send('Page.navigate', { url: fxAcc.url });
       await sleep(900);
@@ -442,14 +447,14 @@ async function main() {
         JSON.stringify({ u2total: u2.total, u3, otherBytes, t777sum }));
 
       // clear thread 777 while 888 remains: 888 bytes exact
-      await ev(cdp, `window.__XFT_FETCH_FOR_TESTS.cache.clearThread('777')`);
+      await ev(cdp, `window.__XFT_FETCH_FOR_TESTS.cache.clearThread(${JSON.stringify(k777)})`);
       await sleep(100);
       const u4 = await snapUsage();
       check('C3 clearThread(777) leaves thread 888 byte accounting exact',
         u4.total === u4.sum && u4.total === otherBytes && u4.map['other-1'] === u2.map['other-1'] && u4.map['other-2'] === u2.map['other-2']
           && u4.map['1'] === undefined && Object.keys(u4.map).length === 2,
         JSON.stringify({ u4, otherBytes }));
-      await ev(cdp, `window.__XFT_FETCH_FOR_TESTS.cache.clearThread('888')`);
+      await ev(cdp, `window.__XFT_FETCH_FOR_TESTS.cache.clearThread(${JSON.stringify(k888)})`);
       await sleep(80);
       const u5 = await snapUsage();
       check('C3 clearThread(888) empties remaining bytes to zero', u5.total === 0 && u5.sum === 0 && Object.keys(u5.map).length === 0, JSON.stringify(u5));
@@ -575,7 +580,7 @@ async function main() {
         h.pagesDone.add(2);
         h.meta.complete = true;
         h.progress = { done: 2, total: 2 };
-        h.records.set('ghost', { postId: 'ghost', threadKey: '777', pageN: 2, seq: 0, author: 'g', date: '', reactionCount: 0, bodyHtml: '', links: [], images: ['javascript:x'], videos: [], embeds: [] });
+        h.records.set('ghost', { postId: 'ghost', threadKey: h.meta.threadKey, pageN: 2, seq: 0, author: 'g', date: '', reactionCount: 0, bodyHtml: '', links: [], images: ['javascript:x'], videos: [], embeds: [] });
         T.resetThreadRuntime();
         return true;
       })()`);
