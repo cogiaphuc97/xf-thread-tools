@@ -238,6 +238,57 @@ test('aiSseParser: CRLF endings and plain non-SSE JSON produce nothing', () => {
   assert.deepEqual(p.push('{"choices":[{"message":{"content":"whole"}}]}'), []);
 });
 
+test('aiSseParser: flush parses a final data line without trailing newline (SSE and NDJSON)', () => {
+  const s = aiSseParser();
+  assert.deepEqual(s.push('data: {"choices":[{"delta":{"content":"A"}}]}\ndata: {"choices":[{"delta":{"content":"B"}}]}'), ['A']);
+  assert.deepEqual(s.flush(), ['B']);
+  assert.deepEqual(s.flush(), []);
+  const n = aiSseParser('ollama');
+  assert.deepEqual(n.push('{"message":{"content":"X"}}\n{"message":{"content":"Y"}}'), ['X']);
+  assert.deepEqual(n.flush(), ['Y']);
+  assert.deepEqual(n.end(), []);
+  // data:-prefixed native final line without newline
+  const d = aiSseParser('ollama');
+  assert.deepEqual(d.push('data: {"message":{"content":"Tail"}}'), []);
+  assert.deepEqual(d.flush(), ['Tail']);
+  // final done marker without newline
+  const done = aiSseParser();
+  assert.deepEqual(done.push('data: [DONE]'), []);
+  assert.equal(done.isDone(), false);
+  assert.deepEqual(done.flush(), []);
+  assert.equal(done.isDone(), true);
+});
+
+test('aiSseParser: a split event completed only at EOF flushes; incomplete JSON is dropped safely', () => {
+  const p = aiSseParser();
+  assert.deepEqual(p.push('data: {"choices":[{"delta":{"content":"ab"'), []);
+  assert.deepEqual(p.push('}}]}'), []);
+  assert.deepEqual(p.flush(), ['ab']);
+  const bad = aiSseParser();
+  assert.deepEqual(bad.push('data: {"choices":[{"delta":'), []);
+  assert.deepEqual(bad.flush(), []);
+  const n = aiSseParser('ollama');
+  assert.deepEqual(n.push('{"message":{"content":"half'), []);
+  assert.deepEqual(n.flush(), []);
+});
+
+test('aiSseParser: stream error payloads (SSE + NDJSON, string and object) surface via getError with no content', () => {
+  const s = aiSseParser();
+  assert.deepEqual(s.push('data: {"error":{"message":"bad key"}}\n'), []);
+  assert.equal(s.getError(), 'bad key');
+  assert.deepEqual(s.flush(), []);
+  assert.equal(s.getError(), 'bad key');
+  const n = aiSseParser('ollama');
+  assert.deepEqual(n.push('{"error":"model not found"}\n'), []);
+  assert.equal(n.getError(), 'model not found');
+  const n2 = aiSseParser('ollama');
+  assert.deepEqual(n2.push('{"error":{"message":"overloaded"}}\n'), []);
+  assert.equal(n2.getError(), 'overloaded');
+  const ok = aiSseParser();
+  assert.deepEqual(ok.push('data: {"choices":[{"delta":{"content":"fine"}}]}\n'), ['fine']);
+  assert.equal(ok.getError(), '');
+});
+
 // ---- prompt language ----
 test('aiMessages: Vietnamese system prompt + fence note; unknown lang falls back to English', () => {
   const out = aiMessages('NỘI DUNG', 'câu hỏi', [], 'vi');

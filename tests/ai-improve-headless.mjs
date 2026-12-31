@@ -60,23 +60,52 @@ async function ev(cdp, expression) {
 }
 async function startAiServer() {
   const reqs = [];
+  const auths = [];
+  const tagReqs = [];
   const srv = createServer((req, res) => {
     let body = '';
     req.on('data', (c) => { body += c; });
     req.on('end', () => {
       res.setHeader('Access-Control-Allow-Origin', '*');
+      auths.push({ url: req.url, method: req.method, auth: req.headers.authorization || '' });
       if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*' }); res.end(); return; }
-      if (req.url === '/api/tags') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ models: [{ name: 'probe-model', details: { context_length: 8192 } }] })); return; }
+      if (req.url === '/api/tags') {
+        tagReqs.push(req.url);
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ models: [{ name: 'probe-model', details: { context_length: 8192 } }] }));
+        return;
+      }
+      if (req.url === '/slow/api/tags') {
+        tagReqs.push(req.url);
+        res.setHeader('Content-Type', 'application/json');
+        setTimeout(() => {
+          res.end(JSON.stringify({ models: [
+            { name: 'stale-model', details: { context_length: 65536 } },
+            { name: 'stale-two', details: { context_length: 8192 } }
+          ] }));
+        }, 700);
+        return;
+      }
       if (req.url === '/api/chat' && req.method === 'POST') {
         let b = {};
         try { b = JSON.parse(body || '{}'); } catch (e) {}
         const msgs = b.messages || [];
         reqs.push({ messages: msgs, num_ctx: b.options && b.options.num_ctx });
         const last = String((msgs[msgs.length - 1] || {}).content || '');
+        if (/^no newline$/.test(last)) {
+          // final SSE-shaped data line arrives WITHOUT a trailing newline
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          res.write('data: {"message":{"content":"Head "}}\n');
+          res.end('data: {"message":{"content":"Tail"}}');
+          return;
+        }
         let parts = [];
         let interval = 70;
         if (/please slow/.test(last)) {
           parts = ['**Slow** ', ...Array.from({ length: 40 }, (_, i) => 'w' + i + ' ')];
+          interval = 120;
+        } else if (/fetch slow/.test(last)) {
+          parts = ['Fetch ', ...Array.from({ length: 40 }, (_, i) => 'p' + i + ' ')];
           interval = 120;
         } else if (/^huge$/.test(last)) {
           parts = ['H'.repeat(6000)];
@@ -107,7 +136,7 @@ async function startAiServer() {
     });
   });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
-  return { port: srv.address().port, reqs, close: () => new Promise((r) => srv.close(() => r())) };
+  return { port: srv.address().port, reqs, auths, tagReqs, close: () => new Promise((r) => srv.close(() => r())) };
 }
 async function main() {
   rmSync(TMP, { recursive: true, force: true });
@@ -174,7 +203,7 @@ async function main() {
 
     await cdp.send('Page.navigate', { url: fx.url });
     await sleep(1500);
-    await ev(cdp, `localStorage.setItem('xft_xfThreadTools:settings', JSON.stringify(${JSON.stringify({ autoFetch: 0, rowCap: 500, mediaGroup: 'flat', aiModel: 'probe-model', aiBase: base })})); true`);
+    await ev(cdp, `localStorage.setItem('xft_xfThreadTools:settings', JSON.stringify(${JSON.stringify({ autoFetch: 0, rowCap: 500, mediaGroup: 'flat', aiModel: 'probe-model', aiBase: base, aiKey: 'legacy-probe-key' })})); localStorage.setItem('xft_xfThreadTools:aiKey', JSON.stringify('legacy-probe-key')); true`);
     await inject();
     await openAi();
     await waitFor(`!!document.querySelector('#xft-panel .xft-ai-log')`, 5000);
@@ -298,8 +327,115 @@ async function main() {
       && junkChips.buttons === 0 && junkChips.disp === 'none',
       JSON.stringify({ doneJunk: doneJunk && doneJunk.assts.slice(-2), junkChips }));
 
+    // 7) final stream line without a trailing newline is flushed into the answer
+    await type('no newline');
+    await key(false);
+    const doneNoNl = await waitIdle(8, 5000);
+    check('final SSE-shaped line without trailing newline still renders completely',
+      !!doneNoNl && doneNoNl.assts.length === 8 && doneNoNl.assts[7] === 'Head Tail' && doneNoNl.btn === 'Send',
+      JSON.stringify({ doneNoNl: doneNoNl && doneNoNl.assts.slice(-2) }));
+
+    // 8) fetch fallback: Stop returns stopped (not network), keeps + persists partial
+    await ev(cdp, `(() => { window.__gmXHR = window.GM_xmlhttpRequest; window.GM_xmlhttpRequest = undefined; return true; })()`);
+    await type('fetch slow');
+    await key(false);
+    const fetchMid = await waitFor(`(() => { const p = document.querySelector('#xft-panel .xft-ai-pend'); return !!p && /Fetch/.test(p.textContent) ? p.textContent : ''; })()`, 4000);
+    await sleep(200);
+    await ev(cdp, `document.querySelector('#xft-panel .xft-ai-send').click(); true`);
+    const doneFetch = await waitIdle(9, 4000);
+    await ev(cdp, `window.GM_xmlhttpRequest = window.__gmXHR; true`);
+    const storeFetch = await readStore();
+    const fetchErrs = await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-ai-err')].map((e) => e.textContent)`);
+    check('fetch-fallback Stop keeps and stores the partial answer (stopped, not network)',
+      /Fetch/.test(fetchMid || '') && !!doneFetch && doneFetch.assts.length === 9 && doneFetch.assts[8].startsWith('Fetch')
+      && doneFetch.btn === 'Send' && fetchErrs.length === 0
+      && /"role":"assistant","content":"Fetch/.test(storeFetch) && !/AI: (network|stopped)/.test(storeFetch),
+      JSON.stringify({ fetchMid, doneFetch: doneFetch && doneFetch.assts.slice(-2), fetchErrs, storeFetch: storeFetch.slice(-300) }));
+
+    // 9) Test connection race: slow old-base response cannot overwrite the newer base
+    const waitNode = async (pred, ms) => { const t0 = Date.now(); for (;;) { if (pred()) return true; if (Date.now() - t0 > (ms || 4000)) return false; await sleep(40); } };
+    await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-ai-ctxrow button')].find((b) => /AI settings/.test(b.textContent)).click(); true`);
+    await sleep(450);
+    const setBase = (v) => ev(cdp, `(() => {
+      const row = [...document.querySelectorAll('#xft-panel .xft-ai-cfg .xft-set-row')].find((r) => (r.querySelector('.xft-text') || {}).textContent === 'Base URL');
+      const inp = row ? row.querySelector('input.xft-input') : null;
+      if (!inp) return false;
+      inp.value = ${JSON.stringify(v)};
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    })()`);
+    const clickTest = () => ev(cdp, `(() => {
+      const row = [...document.querySelectorAll('#xft-panel .xft-ai-cfg .xft-set-row')].find((r) => (r.querySelector('.xft-text') || {}).textContent === 'Base URL');
+      const btn = row ? row.querySelector('button') : null;
+      if (!btn) return false;
+      btn.click();
+      return true;
+    })()`);
+    const slowBase = base + '/slow';
+    const setSlow = await setBase(slowBase);
+    const clickedSlow = await clickTest();
+    const slowSeen = await waitNode(() => ai.tagReqs.includes('/slow/api/tags'), 3000);
+    const setFast = await setBase(base);
+    const clickedFast = await clickTest();
+    const raceFast = await waitFor(`(() => {
+      const s = JSON.parse(localStorage.getItem('xft_xfThreadTools:settings') || '{}');
+      const t = document.querySelector('#xft-panel .xft-ai-testmsg');
+      return s.aiModel === 'probe-model' && !!t && /Connected — 1 models/.test(t.textContent);
+    })()`, 4000);
+    await sleep(950);
+    await ev(cdp, `document.querySelector('#xft-panel .xft-ai-ctxtoggle').click(); true`);
+    await sleep(200);
+    const raceAfter = await ev(cdp, `(() => {
+      const s = JSON.parse(localStorage.getItem('xft_xfThreadTools:settings') || '{}');
+      const t = document.querySelector('#xft-panel .xft-ai-testmsg');
+      const menu = document.querySelector('#xft-panel .xft-ai-cfg .xft-menu-btn');
+      const cfg = document.querySelector('#xft-panel .xft-ai-cfg');
+      const win = ([...document.querySelectorAll('#xft-panel .xft-ai-ctxline')].map((e) => e.textContent).find((x) => /^Window:/.test(x))) || '';
+      return { model: s.aiModel, base: s.aiBase, test: t ? t.textContent : '', menu: menu ? menu.textContent : '', stale: cfg ? /stale-model|stale-two/.test(cfg.textContent) : null, win };
+    })()`);
+    check('Test race: stale old-base response cannot overwrite newer model/ctx/config',
+      setSlow && clickedSlow && slowSeen && setFast && clickedFast && !!raceFast
+      && raceAfter.model === 'probe-model' && raceAfter.base === base && raceAfter.test === 'Connected — 1 models'
+      && !raceAfter.stale && raceAfter.menu.includes('probe-model') && /num_ctx 8192/.test(raceAfter.win),
+      JSON.stringify({ setSlow, clickedSlow, slowSeen, setFast, clickedFast, raceFast, raceAfter, tagReqs: ai.tagReqs }));
+
+    // 10) legacy stored AI key never reaches an Authorization header
+    const authBad = ai.auths.filter((a) => a.auth);
+    check('legacy AI key is never sent in an Authorization header',
+      ai.auths.length > 0 && authBad.length === 0,
+      JSON.stringify({ n: ai.auths.length, bad: authBad.slice(0, 3) }));
+
     const errs = await ev(cdp, `window.__uiJSErrors || []`);
     check('no uncaught page errors during probe', Array.isArray(errs) && errs.length === 0, JSON.stringify(errs && errs.slice(0, 3)));
+
+    // 11) unconfigured Send opens AI settings and preserves the draft
+    await cdp.send('Page.navigate', { url: fx.url });
+    await sleep(1600);
+    await ev(cdp, `localStorage.setItem('xft_xfThreadTools:settings', JSON.stringify(${JSON.stringify({ autoFetch: 0, rowCap: 500, mediaGroup: 'flat', aiBase: base })})); localStorage.removeItem('xft_xfThreadTools:aiChat'); true`);
+    await inject();
+    await openAi();
+    await waitFor(`!!document.querySelector('#xft-panel .xft-ai-log')`, 5000);
+    const reqsBeforeCfg = ai.reqs.length;
+    await type('draft before config');
+    await key(false);
+    await sleep(350);
+    const cfgFail = await ev(cdp, `(() => {
+      const ta = document.querySelector('#xft-panel .xft-ai-input');
+      const cfg = document.querySelector('#xft-panel .xft-ai-cfg');
+      return {
+        val: ta ? ta.value : null,
+        cfgHidden: cfg ? cfg.hasAttribute('hidden') : null,
+        cfgDisp: cfg ? getComputedStyle(cfg).display : null,
+        users: document.querySelectorAll('#xft-panel .xft-ai-user').length,
+        cfgText: cfg ? cfg.textContent.slice(0, 80) : ''
+      };
+    })()`);
+    check('unconfigured Send opens AI settings and preserves the typed draft (no request)',
+      cfgFail.val === 'draft before config' && cfgFail.cfgHidden === false && cfgFail.cfgDisp !== 'none'
+      && cfgFail.users === 0 && ai.reqs.length === reqsBeforeCfg,
+      JSON.stringify({ cfgFail, reqsBeforeCfg, after: ai.reqs.length }));
+    const errs2 = await ev(cdp, `window.__uiJSErrors || []`);
+    check('no uncaught page errors after unconfigured Send', Array.isArray(errs2) && errs2.length === 0, JSON.stringify(errs2 && errs2.slice(0, 3)));
     const fails = results.filter((r) => !r.ok).length;
     console.log(fails ? '\n' + fails + ' FAIL' : '\nALL PASS');
     process.exitCode = fails ? 1 : 0;
