@@ -2359,11 +2359,32 @@
   // The result page is parsed with regexes (no DOM) like parseImagePage.
   
   // Generic XF2 search wire shape (works on stock search):
-  //   <origin>/search/1/?q=post-<postId>&t=post&c[thread]=<threadId>&o=date
+  //   <origin><basePath>/search/1/?q=post-<postId>&t=post&c[thread]=<threadId>&o=date
+  // Callers pass location.origin + settings.basePath (SPEC-02 effective base)
+  // so subpath forums hit /forum/search/1/..., not the site root.
   function repliesSearchUrl(origin, postId, threadId) {
     const o = String(origin || '').replace(/\/+$/, '');
     return o + '/search/1/?q=post-' + encodeURIComponent(postId) +
       '&t=post&c[thread]=' + encodeURIComponent(threadId) + '&o=date';
+  }
+  
+  // Shape-based validity check for a search result response: a 200 HTML error
+  // or challenge page must be treated as a fetch failure, never cached as
+  // "No replies found." A valid stock XF result page carries the result-list
+  // shell (block-body/block-container/contentRow-snippet or a reply row).
+  function isRepliesResultPage(html) {
+    const s = String(html || '');
+    if (!s) return false;
+    const pick = (re) => { const m = s.match(re); return m ? m[1].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase() : ''; };
+    const head = (pick(/<title[^>]*>([\s\S]*?)<\/title>/i) + ' ' + pick(/<h1[^>]*>([\s\S]*?)<\/h1>/i)).trim();
+    if (head) {
+      if (/(^|\b)(400|401|403|404|405|408|410|429|500|502|503|504)(\b|$)/.test(head)) return false;
+      if (/\b(forbidden|access denied|not found|error|internal server error|service unavailable|too many requests|bad gateway|gateway time-?out|just a moment|attention required|challenge|captcha)\b/.test(head)) return false;
+    }
+    const vis = s.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 400);
+    if (/\b(403 forbidden|404 not found|500 internal server error|access denied|just a moment|attention required|too many requests|service unavailable)\b/.test(vis)) return false;
+    return /class="[^"]*\b(?:block-row--separated|contentRow-snippet|block-body|block-container)\b/.test(s);
   }
   
   const REPLY_ROW_RE = /<li\b[^>]*class="[^"]*\bblock-row--separated\b[^"]*"[^>]*>[\s\S]*?<\/li>/g;
@@ -6646,7 +6667,12 @@
         const queue = [cb];
         embedPosterInflight.set(url, queue);
         let attempts = 0;
+        let settled = false;
         const finish = (poster) => {
+          if (settled) return;
+          settled = true;
+          const cbs = queue.slice();
+          embedPosterInflight.delete(url); // delete BEFORE fan-out (callback isolation)
           if (poster) {
             embedPosters[url] = poster;
             saveEmbedPosters();
@@ -6658,8 +6684,7 @@
             failedEmbedPosters.add(url);
             posterCooldown.set(url, Date.now() + 30000);
           }
-          for (const fn of queue) fn(poster || '');
-          embedPosterInflight.delete(url);
+          for (const fn of cbs) { try { fn(poster || ''); } catch (e) {} }
         };
         const attempt = () => {
           attempts++;
@@ -6688,24 +6713,25 @@
           };
           if (typeof GM_xmlhttpRequest === 'function') {
             runPosterNet((done) => {
+              let once = false;
+              const finish = (fn) => { if (once) return; once = true; done(); fn(); };
               try {
                 GM_xmlhttpRequest({
                   method: 'GET',
                   url: url,
                   timeout: 10000,
-                  onload: (r) => { done(); if (r && r.status && r.status !== 200) retryable(); else ok(r ? r.responseText : ''); },
-                  onerror: () => { done(); retryable(); },
-                  ontimeout: () => { done(); retryable(); }
+                  onload: (r) => finish(() => { if (r && !netStatusOk(r.status | 0)) retryable(); else ok(r ? r.responseText : ''); }),
+                  onerror: () => finish(retryable),
+                  ontimeout: () => finish(retryable)
                 });
-              } catch (e) { done(); retryable(); }
+              } catch (e) { finish(retryable); }
             });
             return;
           }
+          // fallback uses the shared leash: a hung fetch must settle so the
+          // poster queue slot is released and retryable() can fire
           runPosterNet((done) => {
-            fetch(url, { credentials: 'omit' })
-              .then((r) => r.text())
-              .then((t) => { done(); ok(t); })
-              .catch(() => { done(); retryable(); });
+            netFetchText(url, {}, (t) => { done(); ok(t); }, () => { done(); retryable(); });
           });
         };
         attempt();
@@ -6737,28 +6763,71 @@
       // (Bearer) -> {src (hd>sd>silent), poster}. Token cached per API origin
       // (10 min, the documented temporary lifetime). Uses gofileJsonGet for
       // the headered GET (shared scope, defined in rt-albums).
+      // Shared status/leash helpers: success is 2xx/3xx only, and every fetch
+      // fallback gets an AbortController timeout leash cleared on settle so a
+      // hung request can never strand a queue slot or inflight map entry.
+      const NET_TEXT_TIMEOUT_MS = 10000;
+      function netStatusOk(st) { const n = st | 0; return n >= 200 && n < 400; }
+      function netFetchText(url, opts, onOk, onErr, timeoutMs) {
+        const ms = timeoutMs > 0 ? timeoutMs : NET_TEXT_TIMEOUT_MS;
+        const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        let settled = false;
+        let timer = 0;
+        const finishOk = (text, status) => {
+          if (settled) return; settled = true;
+          if (timer) clearTimeout(timer);
+          try { onOk(text, status); } catch (e) { /* callback isolation */ }
+        };
+        const finishErr = (status, err) => {
+          if (settled) return; settled = true;
+          if (timer) clearTimeout(timer);
+          try { onErr(status, err); } catch (e) { /* callback isolation */ }
+        };
+        timer = setTimeout(() => {
+          if (ctl) { try { ctl.abort(); } catch (e) {} }
+          finishErr(0, 'timeout');
+        }, ms);
+        let p;
+        try {
+          p = fetch(url, Object.assign({ credentials: 'omit' }, opts || {}, { signal: ctl ? ctl.signal : undefined }));
+        } catch (e) { finishErr(0, e); return; }
+        p.then((r) => {
+          const st = (r && r.status) | 0;
+          if (!netStatusOk(st)) {
+            try { if (r && r.body && r.body.cancel) r.body.cancel(); } catch (e) {}
+            finishErr(st, 'http ' + st);
+            return;
+          }
+          return r.text().then((t) => finishOk(t, st));
+        }).catch((e) => finishErr(0, e));
+      }
       // GM-or-fetch GET with CUSTOM HEADERS and a status split (2xx-3xx ok,
       // anything else fails): auth-carrying JSON APIs (gofile contents,
       // gif-host media APIs). Same single-shot shape as gmGetText.
+      // Contract for SPEC-06 callers (rt-albums gofile): onOk receives
+      // (text, status); onFail receives (status, error) for non-2xx/3xx,
+      // timeout (0, 'timeout') or network errors — a caller holding an auth
+      // token must drop it on any onFail and re-authenticate after cooldown.
       function gmHeaderedJsonGet(u, headers, onOk, onFail) {
         if (typeof GM_xmlhttpRequest === 'function') {
           try {
+            let settled = false;
+            const ok = (t, s) => { if (settled) return; settled = true; try { onOk(t, s); } catch (e) {} };
+            const err = (s, e) => { if (settled) return; settled = true; try { onFail(s, e); } catch (e2) {} };
             GM_xmlhttpRequest({
-              method: 'GET', url: u, timeout: 10000, headers: headers,
+              method: 'GET', url: u, timeout: NET_TEXT_TIMEOUT_MS, headers: headers,
               onload: (r) => {
-                const st = (r && r.status) || 0;
-                if (st >= 200 && st < 400) onOk((r && r.responseText) || '');
-                else onFail();
+                const st = (r && r.status) | 0;
+                if (netStatusOk(st)) ok((r && r.responseText) || '', st);
+                else err(st);
               },
-              onerror: onFail, ontimeout: onFail
+              onerror: () => err(0, 'network'),
+              ontimeout: () => err(0, 'timeout')
             });
             return;
           } catch (e) { /* fall through to fetch */ }
         }
-        fetch(u, { credentials: 'omit', headers: headers })
-          .then((r) => { if (!r.ok) throw new Error('http ' + r.status); return r.text(); })
-          .then(onOk)
-          .catch(onFail);
+        netFetchText(u, { headers: headers }, onOk, onFail);
       }
 
       const redgifsTokens = new Map(); // apiOrigin -> {tok, exp}
@@ -6801,29 +6870,34 @@
       }
 
       // GM-or-fetch GET returning responseText; single-shot, no queue (stream
-      // resolution is click-driven, one URL at a time)
+      // resolution is click-driven, one URL at a time). Status-aware: onOk
+      // fires only for 2xx/3xx and receives (text, status); HTTP errors,
+      // network errors and timeouts go onErr(status, error). SPEC-06 callers
+      // (e.g. token-backed APIs) treat any onErr as failure and drop tokens.
       function gmGetText(url, onOk, onErr) {
         if (typeof GM_xmlhttpRequest === 'function') {
           try {
+            let settled = false;
+            const ok = (t, s) => { if (settled) return; settled = true; try { onOk(t, s); } catch (e) {} };
+            const err = (s, e) => { if (settled) return; settled = true; try { onErr(s, e); } catch (e2) {} };
             GM_xmlhttpRequest({
               method: 'GET',
               url: url,
-              timeout: 10000,
-              onload: (r) => onOk(r && r.responseText || ''),
-              onerror: onErr,
-              ontimeout: onErr
+              timeout: NET_TEXT_TIMEOUT_MS,
+              onload: (r) => {
+                const st = (r && r.status) | 0;
+                if (netStatusOk(st)) ok((r && r.responseText) || '', st);
+                else err(st);
+              },
+              onerror: () => err(0, 'network'),
+              ontimeout: () => err(0, 'timeout')
             });
             return;
           } catch (e) { /* fall through to fetch */ }
         }
         // the fetch fallback needs its own leash: a hung connection would hold
         // an imgPageNet slot forever and starve every queued resolve after it
-        const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-        if (ctl) setTimeout(() => { try { ctl.abort(); } catch (e) {} }, 10000);
-        fetch(url, { credentials: 'omit', signal: ctl ? ctl.signal : undefined })
-          .then((r) => r.text())
-          .then(onOk)
-          .catch(onErr);
+        netFetchText(url, {}, onOk, onErr);
       }
       // GM-or-fetch POST with a JSON body, same single-shot shape as gmGetText;
       // used by token endpoints that only accept POSTed {file_slug}-style bodies
@@ -6831,25 +6905,27 @@
         const data = JSON.stringify(body || {});
         if (typeof GM_xmlhttpRequest === 'function') {
           try {
+            let settled = false;
+            const ok = (t, s) => { if (settled) return; settled = true; try { onOk(t, s); } catch (e) {} };
+            const err = (s, e) => { if (settled) return; settled = true; try { onErr(s, e); } catch (e2) {} };
             GM_xmlhttpRequest({
               method: 'POST',
               url: url,
-              timeout: 10000,
+              timeout: NET_TEXT_TIMEOUT_MS,
               headers: { 'Content-Type': 'application/json' },
               data: data,
-              onload: (r) => onOk(r && r.responseText || ''),
-              onerror: onErr,
-              ontimeout: onErr
+              onload: (r) => {
+                const st = (r && r.status) | 0;
+                if (netStatusOk(st)) ok((r && r.responseText) || '', st);
+                else err(st);
+              },
+              onerror: () => err(0, 'network'),
+              ontimeout: () => err(0, 'timeout')
             });
             return;
           } catch (e) { /* fall through to fetch */ }
         }
-        const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-        if (ctl) setTimeout(() => { try { ctl.abort(); } catch (e) {} }, 10000);
-        fetch(url, { method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'application/json' }, body: data, signal: ctl ? ctl.signal : undefined })
-          .then((r) => r.text())
-          .then(onOk)
-          .catch(onErr);
+        netFetchText(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: data }, onOk, onErr);
       }
       function resolveEmbedStream(url, cb) {
         const now = Math.floor(Date.now() / 1000);
@@ -6863,15 +6939,20 @@
         if (embedStreamInflight.has(url)) { embedStreamInflight.get(url).push(cb); return; }
         const queue = [cb];
         embedStreamInflight.set(url, queue);
+        let settled = false;
         const finish = (hit) => {
+          if (settled) return;
+          settled = true;
+          // snapshot + delete BEFORE fan-out: one throwing consumer cannot
+          // leak the inflight entry or block the remaining callbacks
+          const cbs = queue.slice();
+          embedStreamInflight.delete(url);
           if (hit) {
             embedStreams[url] = { url: hit.url, exp: hit.exp || (now + 600) };
             saveEmbedStreams();
-            for (const fn of queue) fn(hit.url);
-          } else {
-            for (const fn of queue) fn('');
           }
-          embedStreamInflight.delete(url);
+          const out = hit ? hit.url : '';
+          for (const fn of cbs) { try { fn(out); } catch (e) {} }
         };
         // carrier -> direct stream: sign when the page says so (bunkr-style
         // {token, ex} appended by the caller), plain src otherwise
@@ -6914,6 +6995,38 @@
         } else {
           resolveViaPage();
         }
+      }
+      // test-only steering surface for network/media probes (read at call time)
+      if (typeof window !== 'undefined') {
+        window.__XFT_NET_FOR_TESTS = {
+          gmGetText: gmGetText,
+          gmPostJson: gmPostJson,
+          gmHeaderedJsonGet: gmHeaderedJsonGet,
+          imgPageGet: imgPageGet,
+          resolveImagePage: resolveImagePage,
+          resolveEmbedStream: resolveEmbedStream,
+          fetchEmbedPoster: fetchEmbedPoster,
+          ensureEmbedPoster: ensureEmbedPoster,
+          thumbFor: thumbFor,
+          gifOriginalUrl: gifOriginalUrl,
+          thumbClearAll: thumbClearAll,
+          thumbDbPut: thumbDbPut,
+          enterStall: enterStall,
+          stallHas: (u) => stallState.has(u),
+          imgPageHas: (u) => imgPageCache.has(u),
+          state: () => ({
+            imgActive: imgPageNet.active,
+            imgQueue: imgPageNet.queue.length,
+            imgInflight: imgPageInflight.size,
+            streamInflight: embedStreamInflight.size,
+            posterInflight: embedPosterInflight.size,
+            stalls: stallState.size,
+            thumbMem: thumbMem.size,
+            thumbGifMem: thumbGifMem.size,
+            thumbIdbMeta: thumbIdbMeta.size,
+            thumbIdbTotal: thumbIdbTotal
+          })
+        };
       }
       // Image landing pages (/img/<id>): the embed is a re-encoded copy (random
       // uuid / /th/ thumb) and the full-quality original — often a signed URL —
@@ -7035,36 +7148,69 @@
           imgPageNet.last = Date.now() + wait;
           imgPageNet.originLast[job.origin] = Date.now() + wait;
           setTimeout(() => {
-            job.run(() => {
+            let released = false;
+            const release = () => {
+              if (released) return;
+              released = true;
               imgPageNet.active--;
               if (imgPageNet.perOrigin[job.origin] > 1) imgPageNet.perOrigin[job.origin]--;
               else delete imgPageNet.perOrigin[job.origin];
               pumpImgPageNet();
-            });
+            };
+            try { job.run(release); } catch (e) { release(); }
           }, wait);
         }
       }
       function imgPageGet(url, onOk, onErr) {
-        runImgPageNet((done) => gmGetText(url, (t) => { onOk(t); done(); }, () => { onErr(); imgNetPunish(url); done(); }), url, null);
+        runImgPageNet((done) => {
+          let released = false;
+          const release = () => { if (released) return; released = true; done(); };
+          gmGetText(url,
+            (t) => { try { onOk(t); } catch (e) {} finally { release(); } },
+            () => { try { onErr(); } catch (e) {} finally { imgNetPunish(url); release(); } });
+        }, url, null);
+      }
+      // Shape-based rejection of 200-status HTML error/challenge pages that
+      // would otherwise parse a logo <img> as an HQ candidate and poison the
+      // session cache.
+      function looksLikeHtmlErrorPage(text) {
+        const s = String(text || '');
+        if (!/^\s*</.test(s)) return false;
+        const pick = (re) => { const m = s.match(re); return m ? m[1].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase() : ''; };
+        const head = (pick(/<title[^>]*>([\s\S]*?)<\/title>/i) + ' ' + pick(/<h1[^>]*>([\s\S]*?)<\/h1>/i)).trim();
+        if (head) {
+          if (/(^|\b)(400|401|403|404|405|408|410|429|500|502|503|504)(\b|$)/.test(head)) return true;
+          if (/\b(forbidden|access denied|not found|error|internal server error|service unavailable|too many requests|bad gateway|gateway time-?out|just a moment|attention required|challenge|captcha)\b/.test(head)) return true;
+        }
+        const vis = s.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ')
+          .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 400);
+        return /\b(403 forbidden|404 not found|500 internal server error|access denied|just a moment|attention required|too many requests|service unavailable)\b/.test(vis);
       }
       function resolveImagePage(pageUrl, embedded, cb, force) {
         const c = imgPageCache.get(pageUrl);
-        if (c !== undefined) { cb(c && c !== embedded ? c : ''); return; }
+        if (c !== undefined) { try { cb(c && c !== embedded ? c : ''); } catch (e) {} return; }
         // recent failure: grid cells wait out the cooldown (they are many);
         // force (viewer / download — user-initiated singles) goes straight
         // through to a fresh attempt
-        if (!force && Date.now() < (imgPageCooldown.get(pageUrl) || 0)) { cb(''); return; }
+        if (!force && Date.now() < (imgPageCooldown.get(pageUrl) || 0)) { try { cb(''); } catch (e) {} return; }
         if (imgPageInflight.has(pageUrl)) { imgPageInflight.get(pageUrl).push(cb); return; }
         const queue = [cb];
         imgPageInflight.set(pageUrl, queue);
+        let settled = false;
         const finish = (hit) => {
-          if (hit) imgPageCache.set(pageUrl, hit);
+          if (settled) return;
+          settled = true;
+          const valid = !!(hit && /^https?:\/\//i.test(String(hit)) && hit !== embedded);
+          if (valid) imgPageCache.set(pageUrl, hit);
           else {
             if (imgPageCooldown.size > 400) imgPageCooldown.delete(imgPageCooldown.keys().next().value);
             imgPageCooldown.set(pageUrl, Date.now() + 30000);
           }
+          // delete BEFORE fan-out; isolate each consumer so a throwing callback
+          // cannot skip later callbacks or leak the inflight map entry
+          const cbs = queue.slice();
           imgPageInflight.delete(pageUrl);
-          for (const fn of queue) fn(hit);
+          for (const fn of cbs) { try { fn(valid ? hit : ''); } catch (e) {} }
         };
         // route 1: the landing host's JSON data endpoint (<origin>/api/images/
         // <id>) — carries the direct original, no JS challenge to solve
@@ -7072,6 +7218,7 @@
         try { const u = new URL(pageUrl); api = u.origin + '/api/images/' + u.pathname.split('/').pop(); } catch (e) { /* keep '' */ }
         // route 2: the landing page HTML itself (og:image / img / link carriers)
         const viaPage = () => imgPageGet(pageUrl, (text) => {
+          if (looksLikeHtmlErrorPage(text)) { finish(''); return; }
           const cands = parseImagePage(text);
           let hit = '';
           for (const u of cands) {
@@ -7082,7 +7229,7 @@
         if (api) {
           imgPageGet(api, (text) => {
             const hit = parseImageApiResponse(text);
-            if (hit) finish(hit); else viaPage();
+            if (hit && hit !== embedded) finish(hit); else viaPage();
           }, viaPage);
         } else viaPage();
       }
@@ -7091,6 +7238,7 @@
       const thumbMem = new Map();      // key -> {url: objectURL, bytes}
       const thumbGifMem = new Map();   // key -> {url: objectURL, bytes} animated originals
       const thumbInflight = new Map(); // key -> [cbs] (coalesced fetches)
+      const thumbGifInflight = new Map(); // key -> [cbs] original-gif fetches (coalesced)
       const thumbNeg = new Set();      // session negatives: never re-fetch, never persist
       const thumbIdbMeta = new Map();  // key -> {bytes, hits, ts} (mirror of thumbsMeta)
       let thumbMemTotal = 0;
@@ -7100,6 +7248,7 @@
       let thumbScanned = false;
       let thumbScanP = null;
       let thumbPruneQueued = false;
+      let thumbGen = 0;                // incremented by thumbClearAll; stale async work checks it
 
       function thumbIdbStores() {
         const db = cache.db;
@@ -7111,6 +7260,7 @@
       // reset the memory layer and (unless clearDb === false, when the caller
       // clears the stores inside its own transaction) the persisted thumb stores
       function thumbClearAll(clearDb) {
+        thumbGen++;
         for (const map of [thumbMem, thumbGifMem]) {
           for (const v of map.values()) { try { if (v && v.url) URL.revokeObjectURL(v.url); } catch (e) {} }
           map.clear();
@@ -7143,11 +7293,13 @@
         if (thumbScanned || thumbScanP) return thumbScanP;
         const db = thumbIdbStores();
         if (!db) { thumbScanned = true; return Promise.resolve(); }
+        const gen = thumbGen;
         thumbScanP = new Promise((resolve) => {
           let tx;
           try { tx = db.transaction('thumbsMeta', 'readonly'); } catch (e) { thumbScanned = true; resolve(); return; }
           const req = tx.objectStore('thumbsMeta').openCursor();
           req.onsuccess = () => {
+            if (gen !== thumbGen) return; // cleared mid-scan — drop stale rows
             const cur = req.result;
             if (!cur) return;
             const v = cur.value;
@@ -7155,16 +7307,18 @@
             cur.continue();
           };
           req.onerror = () => {};
-          tx.oncomplete = () => { thumbScanned = true; resolve(); };
-          tx.onerror = () => { thumbScanned = true; resolve(); };
-          tx.onabort = () => { thumbScanned = true; resolve(); };
+          tx.oncomplete = () => { if (gen === thumbGen) thumbScanned = true; resolve(); };
+          tx.onerror = () => { if (gen === thumbGen) thumbScanned = true; resolve(); };
+          tx.onabort = () => { if (gen === thumbGen) thumbScanned = true; resolve(); };
         });
         return thumbScanP;
       }
       function thumbDbPut(key, blob, bytes) {
         const db = thumbIdbStores();
         if (!db) return;
+        const gen = thumbGen;
         const finish = () => {
+          if (gen !== thumbGen) return; // clear-all happened — never repopulate metadata
           const prev = thumbIdbMeta.get(key);
           thumbIdbTotal += bytes - (prev ? prev.bytes : 0);
           thumbIdbMeta.set(key, { key: key, bytes: bytes, hits: prev ? prev.hits + 1 : 0, ts: Date.now() });
@@ -7172,6 +7326,7 @@
             thumbPruneQueued = true;
             setTimeout(() => {
               thumbPruneQueued = false;
+              if (gen !== thumbGen) return;
               thumbDbPrune();
             }, 2000);
           }
@@ -7181,13 +7336,14 @@
           tx.objectStore('thumbs').put({ key: key, blob: blob });
           tx.objectStore('thumbsMeta').put({ key: key, bytes: bytes, hits: (thumbIdbMeta.get(key) || { hits: 0 }).hits, ts: Date.now() });
           tx.oncomplete = finish;
-          tx.onerror = () => { if (tx.error && /quota/i.test(String(tx.error && tx.error.name))) thumbIdbOk = false; };
-          tx.onabort = () => { if (tx.error && /quota/i.test(String(tx.error && tx.error.name))) thumbIdbOk = false; };
+          tx.onerror = () => { if (gen === thumbGen && tx.error && /quota/i.test(String(tx.error && tx.error.name))) thumbIdbOk = false; };
+          tx.onabort = () => { if (gen === thumbGen && tx.error && /quota/i.test(String(tx.error && tx.error.name))) thumbIdbOk = false; };
         } catch (e) { /* degraded mode — memory layer still serves */ }
       }
       function thumbDbPrune() {
         const db = thumbIdbStores();
         if (!db || !(thumbIdbTotal > THUMB_STORE_CAP)) return;
+        const gen = thumbGen;
         const drop = prunePlan(thumbIdbTotal, THUMB_STORE_CAP, Array.from(thumbIdbMeta.values()));
         if (!drop.length) return;
         try {
@@ -7197,6 +7353,7 @@
             tx.objectStore('thumbsMeta').delete(k);
           }
           tx.oncomplete = () => {
+            if (gen !== thumbGen) return;
             for (const k of drop) {
               const m = thumbIdbMeta.get(k);
               if (m) { thumbIdbTotal -= m.bytes; thumbIdbMeta.delete(k); }
@@ -7246,8 +7403,16 @@
       // cache-bust param needed: GM/fetch results never poison the byte cache
       // we build here — a ≤1px decode is discarded, not stored.
       function gmThumbBytes(url, noRef, cb) {
-        const ok = (b) => cb(b || null);
-        const fail = () => cb(null);
+        let tmr = 0;
+        let done = false;
+        const finish = (b) => {
+          if (done) return;
+          done = true;
+          if (tmr) clearTimeout(tmr);
+          cb(b || null);
+        };
+        const ok = (b) => finish(b);
+        const fail = () => finish(null);
         if (typeof GM_xmlhttpRequest === 'function') {
           try {
             const hdrs = {};
@@ -7277,7 +7442,7 @@
         const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
         if (ctl) {
           opts.signal = ctl.signal;
-          setTimeout(() => { try { ctl.abort(); } catch (e) {} }, 12000);
+          tmr = setTimeout(() => { try { ctl.abort(); } catch (e) {} fail(); }, 12000);
         }
         fetch(url, opts).then((r) => (r.ok ? r.blob() : null)).then(ok, fail);
       }
@@ -7295,35 +7460,42 @@
         if (typeof cv.convertToBlob === 'function') return cv.convertToBlob({ type: 'image/webp', quality: 0.82 });
         return new Promise((res) => cv.toBlob((b) => res(b), 'image/webp', 0.82));
       }
-      function thumbFetch(key, url, cbs) {
+      function thumbFetch(key, url, cbs, gen) {
+        const G = typeof gen === 'number' ? gen : thumbGen;
+        const notify = (u) => {
+          for (const cb of cbs) { try { cb(u); } catch (e) {} }
+        };
         const attempt = (noRef) => gmThumbBytes(url, noRef, (blob) => {
+          if (G !== thumbGen) { notify(null); return; } // cache cleared mid-fetch — drop stale result
           if (blob === null) {
             if (!noRef) { attempt(true); return; }
             thumbNeg.add(key); imgNetPunish(url); // adaptive: this origin throttles to 2/350 for a window
-            for (const cb of cbs) cb(null);
+            notify(null);
             return;
           }
           createImageBitmap(blob).then((bmp) => {
+            if (G !== thumbGen) { bmp.close(); notify(null); return; }
             if (bmp.width <= 1 || bmp.height <= 1) { // hotlink block pixel: valid 1x1 bytes, dead preview
               bmp.close();
               if (!noRef) { attempt(true); return; }
               thumbNeg.add(key); imgNetPunish(url); // adaptive: this origin throttles to 2/350 for a window
-              for (const cb of cbs) cb(null);
+              notify(null);
               return;
             }
             const animated = blob.type === 'image/gif' || isGifUrl(url);
             thumbEncode(bmp, blob, animated).then((thumb) => {
               bmp.close();
+              if (G !== thumbGen) { notify(null); return; }
               if (animated) gifMemPut(key, blob); // hover/viewer play the original bytes
               const memUrl = thumbMemPut(key, thumb);
               thumbDbPut(key, thumb, thumb.size | 0);
-              for (const cb of cbs) cb(memUrl);
-            }, () => { bmp.close(); for (const cb of cbs) cb(null); }); // the bitmap outlives a failed encode — close it (≈48MB at 4000px)
+              notify(memUrl);
+            }, () => { bmp.close(); notify(null); }); // the bitmap outlives a failed encode — close it (≈48MB at 4000px)
           }, () => {
             // undecodable bytes (HTML challenge page mid-queue): not worth a
             // no-referrer retry ladder round — the cell fallback handles it
-            thumbNeg.add(key); imgNetPunish(url); // adaptive: this origin throttles to 2/350 for a window
-            for (const cb of cbs) cb(null);
+            if (G === thumbGen) { thumbNeg.add(key); imgNetPunish(url); } // adaptive: this origin throttles to 2/350 for a window
+            notify(null);
           });
         });
         attempt(false);
@@ -7350,42 +7522,76 @@
         if (cbs) { if (cb) cbs.push(cb); return null; }
         cbs = cb ? [cb] : [];
         thumbInflight.set(key, cbs);
+        const gen = thumbGen;
         const settle = (u) => {
           thumbInflight.delete(key);
-          for (const fn of cbs) fn(u);
+          for (const fn of cbs) { try { fn(u); } catch (e) {} }
         };
+        const runFetch = () => runImgPageNet((done) => thumbFetch(key, url, [(u) => { try { settle(u); } finally { done(); } }], gen), url, el);
         const db = thumbIdbStores();
         if (db) {
           try {
             const req = db.transaction('thumbs', 'readonly').objectStore('thumbs').get(key);
             req.onsuccess = () => {
+              if (gen !== thumbGen) { settle(null); return; } // clear-all invalidated the read
               const rec = req.result;
               if (rec && rec.blob) {
                 const m = thumbIdbMeta.get(key);
                 if (m) { m.hits = (m.hits | 0) + 1; }
                 settle(thumbMemPut(key, rec.blob));
               } else {
-                runImgPageNet((done) => thumbFetch(key, url, [(u) => { settle(u); done(); }]), url, el);
+                runFetch();
               }
             };
-            req.onerror = () => runImgPageNet((done) => thumbFetch(key, url, [(u) => { settle(u); done(); }]), url, el);
+            req.onerror = () => { runFetch(); };
             return null;
           } catch (e) { /* fall through to fetch */ }
         }
-        runImgPageNet((done) => thumbFetch(key, url, [(u) => { settle(u); done(); }]), url, el);
+        runFetch();
         return null;
       }
       // Animated-original accessor for hover-play / viewer: sync hit when the
       // original bytes are still in the gif LRU, else async fetch (rare: only
-      // after LRU eviction or an IDB-hydrated still). null = give up on anim.
+      // after LRU eviction or an IDB-hydrated still). Uses the same queued net,
+      // referer ladder and negative cache as thumbFetch so hovering cannot
+      // launch unthrottled repeat requests. null = give up on anim.
       function gifOriginalUrl(url, cb) {
         const key = thumbKey(String(url || ''));
         const hit = thumbGifMem.get(key);
         if (hit) { thumbGifMem.delete(key); thumbGifMem.set(key, hit); return hit.url; }
-        gmThumbBytes(url, false, (blob) => {
-          if (blob === null || (blob.type !== 'image/gif' && !isGifUrl(url))) { if (cb) cb(null); return; }
-          if (cb) cb(gifMemPut(key, blob));
-        });
+        if (thumbNeg.has(key)) { if (cb) setTimeout(() => cb(null), 0); return null; }
+        let cbs = thumbGifInflight.get(key);
+        if (cbs) { if (cb) cbs.push(cb); return null; }
+        cbs = cb ? [cb] : [];
+        thumbGifInflight.set(key, cbs);
+        const gen = thumbGen;
+        const settle = (u) => {
+          thumbGifInflight.delete(key);
+          for (const fn of cbs) { try { fn(u); } catch (e) {} }
+        };
+        runImgPageNet((done) => {
+          let finished = false;
+          const finish = (u) => {
+            if (finished) return; finished = true;
+            try { settle(u); } finally { done(); }
+          };
+          const attempt = (noRef) => gmThumbBytes(url, noRef, (blob) => {
+            if (gen !== thumbGen) { finish(null); return; }
+            if (blob === null) {
+              if (!noRef) { attempt(true); return; }
+              thumbNeg.add(key); imgNetPunish(url);
+              finish(null);
+              return;
+            }
+            if (blob.type !== 'image/gif' && !isGifUrl(url)) {
+              thumbNeg.add(key);
+              finish(null);
+              return;
+            }
+            finish(gifMemPut(key, blob));
+          });
+          attempt(false);
+        }, url, null);
         return null;
       }
       // cell hint: is this URL an animated original we can hover-play?
@@ -7764,6 +7970,17 @@
   function onRepliesToggle(btn, host, pid) {
     let wrap = host.querySelector('.xft-rwrap[data-xft-pid="' + pid + '"]');
     if (wrap) {
+      const state = wrap.dataset.xftState || '';
+      if (state === 'error') {
+        // failed wrap stays retryable: an explicit click starts a fresh fetch
+        // (clear the cooldown marker; the error was never cached as rows)
+        repliesCool.delete(pid);
+        wrap.ui({ attrs: { hidden: null } });
+        btn.ui({ label: 'Hide replies' });
+        loadReplies(wrap, pid);
+        return;
+      }
+      if (state === 'loading') return;
       const hidden = wrap.hasAttribute('hidden');
       // the wrap is a uiEl: the attribute goes through ui() (attrs: null removes)
       wrap.ui({ attrs: { hidden: hidden ? null : '' } });
@@ -7771,15 +7988,23 @@
       return;
     }
     wrap = uiEl({ tag: 'div', className: 'xft-rwrap', attrs: { 'data-xft-pid': pid } });
-    wrap.appendChild(repliesLine('Loading replies…'));
     host.appendChild(wrap);
     btn.ui({ label: 'Hide replies' });
     if (repliesCache.has(pid)) { renderReplies(wrap, repliesCache.get(pid), false, ''); return; }
     if (Date.now() - (repliesCool.get(pid) || 0) < REPLIES_COOL_MS) { renderRepliesError(wrap); return; }
-    const url = repliesSearchUrl(location.origin, pid, threadId);
+    loadReplies(wrap, pid);
+  }
+
+  function loadReplies(wrap, pid) {
+    wrap.dataset.xftState = 'loading';
+    wrap.replaceChildren(repliesLine('Loading replies…'));
+    // effective forum base (SPEC-02): subpath installs search under /base/search/1/
+    const url = repliesSearchUrl(location.origin + (settings.basePath || ''), pid, threadId);
     let settled = false;
     const done = (html) => {
       if (settled) return; settled = true;
+      // 200 HTML error/challenge pages carry no result shell — failure, not empty
+      if (!isRepliesResultPage(html)) { repliesCool.set(pid, Date.now()); renderRepliesError(wrap); return; }
       const parsed = parseRepliesPage(html);
       // a post matching its own reference is not a reply to itself
       const rows = parsed.rows.filter((r) => r.postId !== pid);
@@ -7801,6 +8026,7 @@
   }
 
   function renderReplies(wrap, rows, more, searchUrl) {
+    wrap.dataset.xftState = 'ok';
     wrap.replaceChildren();
     if (!rows.length) {
       wrap.appendChild(repliesLine('No replies found.'));
@@ -7833,6 +8059,7 @@
   }
 
   function renderRepliesError(wrap) {
+    wrap.dataset.xftState = 'error';
     wrap.replaceChildren();
     wrap.appendChild(repliesLine('Replies unavailable — try again shortly.'));
   }
@@ -8210,18 +8437,35 @@
         stallState.set(url, st);
         const step = () => {
           st.tries++;
+          // same referer ladder as loadSwapImg: page-default first, then ONE
+          // no-referrer retry cache-busted so a poisoned cache entry replays;
+          // a ≤1px block pixel on either axis counts as failure
+          let noRef = false;
+          let attemptDone = false;
           const probe = new Image();
-          probe.referrerPolicy = 'no-referrer';
-          probe.onload = () => {
-            noteOriginResult(url, true);
-            stallState.delete(url);
-            recoverInPlace(url);
+          const attemptFail = () => {
+            if (attemptDone || !stallState.has(url)) return;
+            if (noRef) {
+              attemptDone = true;
+              noteOriginResult(url, false);
+              if (st.tries >= STALL_LADDER.length) { stallState.delete(url); retireUrl(url); }
+              else st.timer = setTimeout(step, STALL_LADDER[st.tries]);
+              return;
+            }
+            noRef = true;
+            probe.referrerPolicy = 'no-referrer';
+            probe.src = url + (url.indexOf('?') === -1 ? '?' : '&') + 'xftref=1';
           };
-          probe.onerror = () => {
-            noteOriginResult(url, false);
-            if (st.tries >= STALL_LADDER.length) { stallState.delete(url); retireUrl(url); }
-            else st.timer = setTimeout(step, STALL_LADDER[st.tries]);
-          };
+          probe.addEventListener('load', () => {
+            if (attemptDone || !stallState.has(url)) return;
+            if (probe.naturalWidth > 1 && probe.naturalHeight > 1) {
+              attemptDone = true;
+              noteOriginResult(url, true);
+              stallState.delete(url);
+              recoverInPlace(url);
+            } else attemptFail();
+          });
+          probe.addEventListener('error', attemptFail);
           probe.src = url;
         };
         st.timer = setTimeout(step, STALL_LADDER[0]);
@@ -8269,9 +8513,25 @@
         }
         if (n) popSuppressUntil = performance.now() + 450;
       }
+      // original media URL for a loaded element: thumb cells carry blob:
+      // objectURLs in src, so credit the cell/thumb dataset.xftUrl or the
+      // explicit source URL instead of the blob:/forum origin
+      function mediaSourceUrl(el, explicit) {
+        if (explicit && !/^blob:/i.test(String(explicit))) return String(explicit);
+        if (el && el.dataset && el.dataset.xftUrl) return el.dataset.xftUrl;
+        const host = el && el.closest ? el.closest('[data-xft-url]') : null;
+        if (host && host.dataset && host.dataset.xftUrl) return host.dataset.xftUrl;
+        try {
+          const st = el && typeof el.ui === 'function' ? el.ui() : null;
+          if (st && st.url && !/^blob:/i.test(String(st.url))) return String(st.url);
+        } catch (e) { /* keep looking */ }
+        const src = el && (el.currentSrc || el.src) || '';
+        return /^blob:/i.test(src) ? '' : src;
+      }
       // loaded media: fade the element in and stop the cell/slot shimmer
-      function markMediaLoaded(el) {
-        if (el.tagName === 'IMG') noteOriginResult(el.src, true);
+      function markMediaLoaded(el, url) {
+        const src = mediaSourceUrl(el, url);
+        if ((el.tagName === 'IMG' || el.tagName === 'VIDEO') && src) noteOriginResult(src, true);
         el.classList.add('xft-ok');
         const host = el.closest('.xft-cell, .xft-vslot, .xft-embed-host');
         if (host) {
