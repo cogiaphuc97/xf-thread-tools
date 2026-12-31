@@ -77,7 +77,7 @@ test('UMD export exposes every pure function and limit constant (bundle equivale
 
 test('manifest symbols match the pure module exports exactly', () => {
   const M = JSON.parse(readFileSync(new URL('../scripts/modules.json', import.meta.url), 'utf8'));
-  assert.equal(M.pureModules.length, 13);
+  assert.equal(M.pureModules.length, 14);
   let total = 0;
   for (const m of M.pureModules) {
     const text = readFileSync(new URL('../' + m.file, import.meta.url), 'utf8');
@@ -86,7 +86,25 @@ test('manifest symbols match the pure module exports exactly', () => {
     assert.deepEqual([...m.symbols].sort(), [...exp].sort(), m.name + ' manifest symbols out of sync with exports');
     total += exp.length;
   }
-  assert.equal(total, 171);
+  assert.equal(total, 192);
+});
+
+test('platform manifest: TikTok placeholders before rt-boot and hostless generic matches', () => {
+  const M = JSON.parse(readFileSync(new URL('../scripts/modules.json', import.meta.url), 'utf8'));
+  const names = M.runtimeFragments.map((m) => m.name);
+  const bootAt = names.indexOf('rt-boot');
+  assert.ok(bootAt > 0, 'rt-boot fragment registered');
+  assert.deepEqual(names.slice(bootAt - 4, bootAt), ['rt-tk-scan', 'rt-tk-ui', 'rt-tk-download', 'rt-tk-boot']);
+  const tk = M.pureModules.find((m) => m.name === 'tiktok');
+  assert.ok(tk && tk.file === 'src/tiktok.mjs', 'tiktok pure module registered');
+  const meta = readFileSync(new URL('../src/shell/meta.js', import.meta.url), 'utf8');
+  const matches = meta.split('\n').filter((l) => /^\/\/ @match\s+/.test(l));
+  for (const pat of ['*://*/@*', '*://*/t/*', '*://*/embed/v2/*', '*://*/embed/@*']) {
+    assert.ok(matches.some((l) => l.trim() === '// @match        ' + pat), 'meta missing @match ' + pat);
+  }
+  for (const l of matches) assert.match(l, /^\/\/ @match\s+\*:\/\/\*\/\S+$/, 'match must stay hostless: ' + l);
+  assert.match(meta, /^\/\/ @grant\s+unsafeWindow$/m);
+  assert.match(meta, /^\/\/ @version\s+0\.53\.0$/m);
 });
 
 test('runtime guard stays inert under Node (require touches no DOM)', () => {

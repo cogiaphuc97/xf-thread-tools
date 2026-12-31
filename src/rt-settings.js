@@ -69,7 +69,7 @@
     // redirect slugless /threads/{id} shapes). Subpath installs
     // (/phpBB2/threads/…) are captured too: everything before the route
     // prefix becomes the default basePath (user-set basePath still wins).
-    const route = (function () {
+    const foundRoute = (function () {
       const m = location.pathname.match(/^(.*?\/)?(threads|t)\/([^/?#]+)/);
       if (!m) return null;
       const seg = safeDecodeRouteSeg(m[3]);
@@ -77,7 +77,11 @@
       const tail = dot >= 0 ? seg.slice(dot + 1) : seg;
       return { prefix: m[2], seg: seg, id: /^\d+$/.test(tail) ? tail : seg, base: m[1] ? m[1].replace(/\/+$/, '') : '' };
     })();
-    if (!route) return; // non-standard thread route: stay silent
+    // Non-XF pages (TikTok shell) boot the same main() scope: fall back to an
+    // empty route instead of aborting, so no top-level XF code dereferences
+    // null. On XF thread routes the inferred values are unchanged.
+    const xfRouteOk = !!foundRoute;
+    const route = foundRoute || { prefix: '', seg: '', id: '', base: '' };
     const threadId = route.id;
     // basePath '' = auto: page-walk URLs reuse the subpath the thread was
     // actually browsed under (root installs collapse to ''). An explicitly

@@ -263,6 +263,34 @@
         "hideUnlockedFresh",
         "hideUnlockLeavesReaction"
       ]
+    },
+    {
+      "name": "tiktok",
+      "file": "src/tiktok.mjs",
+      "desc": "Pure TikTok web data model: route/shape detection, rehydration/item-list/detail parsers, status classification, clean media normalization and pickers, merge/flatten, scan caps, download job plan and zip naming. No DOM/GM.",
+      "symbols": [
+        "TK_DEFAULT_SETTINGS",
+        "TK_SCAN_MAX_ITEMS",
+        "TK_SCAN_MAX_ITEMS_PER_POST",
+        "TK_SCAN_MAX_POSTS",
+        "TK_SETTINGS_KEY",
+        "tkBuildDownloadJobs",
+        "tkClassifyStatus",
+        "tkFlattenItems",
+        "tkMergePosts",
+        "tkNormalizeItemStruct",
+        "tkParseDetailResponse",
+        "tkParseItemListResponse",
+        "tkParseRehydration",
+        "tkPickBestImage",
+        "tkPickBestVideo",
+        "tkPickPreview",
+        "tkRouteInfo",
+        "tkRouteKind",
+        "tkScanCapReached",
+        "tkSettings",
+        "tkZipName"
+      ]
     }
   ],
   "runtimeFragments": [
@@ -433,6 +461,30 @@
       "file": "src/rt-panel.js",
       "anchor": "applyAnimOverride",
       "desc": "Panel shell: anim override, open/close, count-only updates, scroll/resize watches, filter controls, links bar, edge button, settings toggle, buildPanel."
+    },
+    {
+      "name": "rt-tk-scan",
+      "file": "src/rt-tk-scan.js",
+      "anchor": "tkHub",
+      "desc": "Placeholder: TikTok capture + profile scanner (SPEC-T3 fills)."
+    },
+    {
+      "name": "rt-tk-ui",
+      "file": "src/rt-tk-ui.js",
+      "anchor": "tkUi",
+      "desc": "Placeholder: TikTok panel/grid/viewer/login wall (SPEC-T4 fills)."
+    },
+    {
+      "name": "rt-tk-download",
+      "file": "src/rt-tk-download.js",
+      "anchor": "tkDlInit",
+      "desc": "Placeholder: TikTok download/zip engine (SPEC-T5 fills)."
+    },
+    {
+      "name": "rt-tk-boot",
+      "file": "src/rt-tk-boot.js",
+      "anchor": "initTikTok",
+      "desc": "Placeholder: TikTok boot entry point (SPEC-T4 fills); localhost-gated shell marker."
     },
     {
       "name": "rt-boot",

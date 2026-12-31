@@ -344,6 +344,15 @@
 
     // ---------- boot ----------
     (async function init() {
+      if (XFT_PAGE === 'tk') {
+        try {
+          if (typeof initTikTok === 'function') await initTikTok();
+        } catch (err) {
+          console.warn('[xf-thread-tools] TikTok init failed: ' + ((err && err.message) || err));
+        }
+        return;
+      }
+      if (XFT_PAGE !== 'xf') return;
       injectStyles();
       await cache.init();
       thumbScan(); // warm the thumb-cache LRU table once the DB handle exists
