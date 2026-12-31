@@ -20,6 +20,7 @@ Everything runs client-side. No admin access and no server are required.
 
 - Four-column virtualized grid of images, videos, and embeds, with **All**, **Image**, **Video**, and **Album** sub-tabs and live counts.
 - **Group** menu: `flat`, `post`, `page`, or `user`.
+- **Sort** menu (Default / Latest / Reactions) governs media and links. Latest walks pages newest → oldest: the background fetch and Resume load the newest pages first and arriving pages append below the existing grid rows instead of shifting them; switching to Latest mid-fetch restarts the remaining pages newest-first.
 - **Search media or user…** box plus **User** and **Host** filter menus; filters also apply to bulk downloads.
 - Selection checkboxes, Shift-click ranges, and a fullscreen viewer with filmstrip.
 - Preview thumbnails are fetched once, downscaled, and cached (memory LRU + IndexedDB LRU) with a loading gate and broken/stalled item handling.
@@ -55,7 +56,7 @@ Everything runs client-side. No admin access and no server are required.
 
 - IndexedDB cache has a configurable byte cap (100 MB default), accurate post/thumbnail usage accounting, and an Advanced settings row showing `Cache: … (posts … · thumbs …)` with a two-step **Clear cache** / **Confirm clear** action.
 - Stale cache records from an older extraction version are discarded and refetched automatically.
-- Settings has **Auto-fetch page limit (0 = all)**: `0` keeps the full background fetch; a positive value limits automatic background fetching to pages `1..N`, leaves the thread marked partial with a limit notice, and does not loop on reopen. **Resume** and the sort path fetch the remaining pages without the limit.
+- Settings has **Auto-fetch page limit (0 = all)**: `0` keeps the full background fetch; a positive value limits automatic background fetching to the first `N` pages in the active sort's fetch order (`1..N` for Default/Reactions, the newest `N` pages for Latest), leaves the thread marked partial with a limit notice, and does not loop on reopen. **Resume** and the sort path fetch the remaining pages without the limit.
 - Hide-bbcode sites always stay on page 1 regardless of the auto-fetch limit.
 
 ## Install
@@ -81,12 +82,12 @@ Settings are one JSON object stored in Tampermonkey key `xfThreadTools:settings`
 | `rowCap` | `500` | Panel rows rendered per step before "show more". |
 | `capBytes` | `104857600` | IndexedDB persistence cap in bytes; past it, new data stays in memory only. |
 | `autoFetch` | `1` | `1` = fetch the thread in background on page load; `0` = wait for panel/Sort/Refresh. |
-| `autoFetchMaxPages` | `0` | `0` = background auto-fetch may fetch all pages; `>0` caps auto-fetch at that page count. Resume and Sort always fetch the rest. Non-negative integer; invalid/negative values load as `0`. |
+| `autoFetchMaxPages` | `0` | `0` = background auto-fetch may fetch all pages; `>0` caps auto-fetch at that page count (the newest pages when `mediaOrder` is `latest`). Resume and Sort always fetch the rest. Non-negative integer; invalid/negative values load as `0`. |
 | `sukebeiSearch` | `1` | `1` = show the per-post torrent-search bar on posts carrying media codes; `0` = off. |
 | `basePath` | `""` | Thread-route subpath override (`"/forum"` style) for exotic mounts; blank auto-detects from the current URL. |
 | `forceAnimations` | `0` | `1` = run UI animations even under `prefers-reduced-motion`. |
 | `mediaGroup` | `"flat"` | Media grid grouping: `flat` \| `post` \| `page` \| `user`. |
-| `mediaOrder` | `"default"` | One ordering control for media and links: `default` (stream) \| `latest` (newest page/position first) \| `react` (reaction count). |
+| `mediaOrder` | `"default"` | One ordering control for media and links: `default` (stream) \| `latest` (newest page/position first, fetch/Resume newest page first) \| `react` (reaction count). |
 | `albumHosts` | `["gofile.io"]` | Hosts whose `/d/<id>` links are treated as albums. Blank/absent adopts the shipped default; `none` opts out. |
 | `gofileSalt` | `""` | Optional website-token salt override for the gofile-family album adapter; blank uses the baked, verified constant. |
 | `selectors` | `{}` | Per-site selector overrides merged over `BASE_SEL` (below). |
@@ -162,7 +163,7 @@ Never edit `xf-thread-tools.user.js` directly — edit `src/` and run `npm run b
 
 `tests/*-headless.mjs` are local fixture probes (Chrome `--headless=new` + fresh profile + CDP; not part of `npm test`). Each needs the built bundle and prints PASS/FAIL lines. Grouped by focus:
 
-- **Thread data, sorting, cache**: `live-headless.mjs`, `order-headless.mjs`, `sorter-headless.mjs`, `subpath-headless.mjs`, `cache-headless.mjs`, `autofetch-headless.mjs`.
+- **Thread data, sorting, cache**: `live-headless.mjs`, `order-headless.mjs`, `latest-headless.mjs`, `sorter-headless.mjs`, `subpath-headless.mjs`, `cache-headless.mjs`, `autofetch-headless.mjs`.
 - **Media, thumbs, posters, embeds, albums**: `perf-headless.mjs`, `thumbs-headless.mjs`, `poster-headless.mjs`, `links-headless.mjs`, `media-filter-headless.mjs`, `links-export-headless.mjs`, `albums-headless.mjs`.
 - **Downloads**: `dl-split-headless.mjs`, `dl-retry-headless.mjs`.
 - **Reaction gates, replies, torrent search**: `hideunlock-headless.mjs`, `replies-headless.mjs`, `sukebei-headless.mjs`.

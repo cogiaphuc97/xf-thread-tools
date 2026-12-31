@@ -407,9 +407,9 @@
         const autoLimit = settings.autoFetchMaxPages || 0;
         let needsAuto = autoLimit === 0;
         if (autoLimit > 0) {
-          const autoEnd = autoFetchPageLimit(hub.meta.pageCount, autoLimit);
-          for (let n = 1; n <= autoEnd; n++) if (!hub.pagesDone.has(n)) { needsAuto = true; break; }
+          const autoPages = fetchPageList(hub.meta.pageCount, autoLimit, settings.mediaOrder === 'latest');
+          for (const n of autoPages) if (!hub.pagesDone.has(n)) { needsAuto = true; break; }
         }
-        if (needsAuto) currentRun = runFetch(false, settings.autoFetchMaxPages).catch(() => {}).then(() => { currentRun = null; });
+        if (needsAuto) startFetchRun(false, settings.autoFetchMaxPages);
       }
     })();

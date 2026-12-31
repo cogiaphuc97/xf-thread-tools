@@ -14,14 +14,23 @@
     // download list must match the grid exactly — one source of truth.
     function panelData() {
       const ordered = orderedRecords();
-      // while a fetch runs, media renders strictly page 1 → last: the live
-      // page is seeded instantly but must NOT appear until every earlier
-      // page has landed (jump to page 20 → grid fills 1,2,3… in order)
+      // while a fetch runs, media renders a contiguous page frontier from
+      // the direction the sort displays: Default fills 1,2,3… from the top
+      // (the live page is seeded instantly but must NOT appear until every
+      // earlier page has landed); Sort: Latest fills newest → oldest from
+      // the top, so arriving pages append BELOW instead of shifting rows
       let orderedShown = ordered;
       if (hub.fetchRunning) {
-        let f = 0;
-        while (hub.pagesDone.has(f + 1)) f += 1;
-        orderedShown = ordered.filter((r) => r.pageN <= f);
+        const total = hub.meta.pageCount || 0;
+        if (settings.mediaOrder === 'latest') {
+          let f = total;
+          while (f >= 1 && hub.pagesDone.has(f)) f -= 1;
+          orderedShown = ordered.filter((r) => r.pageN > f);
+        } else {
+          let f = 0;
+          while (hub.pagesDone.has(f + 1)) f += 1;
+          orderedShown = ordered.filter((r) => r.pageN <= f);
+        }
       }
       // hide-bbcode sites: panel content (media, links, downloads) comes from
       // the original post only — comments stay cached for the sorter

@@ -247,3 +247,16 @@ export function autoFetchPageLimit(pageCount, maxPages) {
   if (max <= 0 || pc <= 0) return pc;
   return Math.min(pc, max);
 }
+
+// Page numbers a fetch run walks, in display-stable order (pure): default
+// order ascends 1..limit; newestFirst (Sort: Latest) walks the newest `limit`
+// pages downward (pageCount..pageCount-limit+1), skipping nothing — the
+// runtime skips cached pages. Invalid/empty counts yield [].
+export function fetchPageList(pageCount, maxPages, newestFirst) {
+  const pc = typeof pageCount === 'number' && isFinite(pageCount) ? Math.floor(pageCount) : 0;
+  if (pc <= 0) return [];
+  const limit = autoFetchPageLimit(pc, maxPages);
+  const out = [];
+  for (let i = 0; i < limit; i++) out.push(newestFirst ? pc - i : i + 1);
+  return out;
+}

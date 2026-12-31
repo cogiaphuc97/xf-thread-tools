@@ -6,6 +6,8 @@
       meta: { threadKey: threadKey, pageCount: getPageCount(), extractVersion: EXTRACT_VERSION, postIds: [], fetchedAt: 0, complete: false },
       progress: { done: 0, total: 0 },
       fetchRunning: false,
+      fetchNewestFirst: false,       // active run's page walk direction (Sort: Latest)
+      orderRestart: false,           // sort flipped mid-run: resume in the new order
       abortRef: null,                // { aborted: boolean }
       pagesDone: new Set(),          // fetched page numbers (resume support)
       capNotice: false,

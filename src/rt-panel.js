@@ -192,7 +192,7 @@
       const title = uiText({ className: 'xft-title', value: 'xf-thread-tools' });
       progressSpinEl = uiSpinner({ hidden: true });
       progressEl = uiEl({ tag: 'span', className: 'xft-progress', children: [progressSpinEl, progressTextEl = uiText({ value: '–' })] });
-      const cancelBtn = uiButton({ label: 'Stop', icon: 'square', onClick: () => { if (hub.abortRef) hub.abortRef.aborted = true; } });
+      const cancelBtn = uiButton({ label: 'Stop', icon: 'square', onClick: () => { hub.orderRestart = false; if (hub.abortRef) hub.abortRef.aborted = true; } });
       const refreshBtn = uiButton({ label: 'Refresh', onClick: () => {
         // Refresh = re-check EVERYTHING. Session failure state (broken marks,
         // HQ stage memory, burned retries) is what made "reload the page" the
@@ -235,6 +235,7 @@
           saveViewScroll();
           settings.mediaOrder = v;
           saveSettings();
+          restartFetchForOrder(); // newest-first switch mid-fetch resumes newest-first
           clearSelection(); // a re-ordered list redefines every Shift+click range
           paintSelection();
           clearVRows(); // resets lastPanelSignature — the re-render fires even on identical data

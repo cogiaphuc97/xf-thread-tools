@@ -1,7 +1,7 @@
 // Unit tests for the parse module (src/parse.mjs). Regrouped to mirror the src/ split.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyLinkFilters, applyMediaFilters, autoFetchPageLimit, estimateSize, extractDomain, filterLinks, groupLinkItems, hostKey, orderItems, parseReactionCount, partitionLinks, sortPosts, usagePut, usageRemove } from '../src/parse.mjs';
+import { applyLinkFilters, applyMediaFilters, autoFetchPageLimit, estimateSize, extractDomain, fetchPageList, filterLinks, groupLinkItems, hostKey, orderItems, parseReactionCount, partitionLinks, sortPosts, usagePut, usageRemove } from '../src/parse.mjs';
 
 
 // ---- parseReactionCount (AC6, live-observed forms) ----
@@ -325,4 +325,16 @@ test('autoFetchPageLimit: 0/negative means full thread; positive caps at min(pag
   assert.equal(autoFetchPageLimit(2, 5), 2);
   assert.equal(autoFetchPageLimit(1, 1), 1);
   assert.equal(autoFetchPageLimit(1, 0), 1);
+});
+
+// ---- 0.52.2: newest-first page walk for Sort: Latest ----
+test('fetchPageList: default walks 1..limit; newestFirst walks the newest limit pages downward', () => {
+  assert.deepEqual(fetchPageList(5, 0, false), [1, 2, 3, 4, 5]);
+  assert.deepEqual(fetchPageList(5, 2, false), [1, 2]);
+  assert.deepEqual(fetchPageList(5, 0, true), [5, 4, 3, 2, 1]);
+  assert.deepEqual(fetchPageList(5, 2, true), [5, 4]);
+  assert.deepEqual(fetchPageList(5, 9, true), [5, 4, 3, 2, 1]);
+  assert.deepEqual(fetchPageList(1, 0, true), [1]);
+  assert.deepEqual(fetchPageList(0, 3, true), []);
+  assert.deepEqual(fetchPageList(-1, 3, false), []);
 });

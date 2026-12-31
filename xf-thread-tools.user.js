@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.52.1
+// @version      0.52.2
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -889,6 +889,19 @@
     const max = typeof maxPages === 'number' && isFinite(maxPages) ? maxPages : 0;
     if (max <= 0 || pc <= 0) return pc;
     return Math.min(pc, max);
+  }
+  
+  // Page numbers a fetch run walks, in display-stable order (pure): default
+  // order ascends 1..limit; newestFirst (Sort: Latest) walks the newest `limit`
+  // pages downward (pageCount..pageCount-limit+1), skipping nothing — the
+  // runtime skips cached pages. Invalid/empty counts yield [].
+  function fetchPageList(pageCount, maxPages, newestFirst) {
+    const pc = typeof pageCount === 'number' && isFinite(pageCount) ? Math.floor(pageCount) : 0;
+    if (pc <= 0) return [];
+    const limit = autoFetchPageLimit(pc, maxPages);
+    const out = [];
+    for (let i = 0; i < limit; i++) out.push(newestFirst ? pc - i : i + 1);
+    return out;
   }
   /* ==== pure module: embed ==== */
   // embed: Pure video-host carriers: embed poster parse, sign-endpoint URL/response shapes, view-API parse, video file-page carrier parse, /v/ /f/ /d/ URL shapes, gif-host media-API parse. (split from the single-file userscript; see scripts/modules.json)
@@ -4487,6 +4500,8 @@
         meta: { threadKey: threadKey, pageCount: getPageCount(), extractVersion: EXTRACT_VERSION, postIds: [], fetchedAt: 0, complete: false },
         progress: { done: 0, total: 0 },
         fetchRunning: false,
+        fetchNewestFirst: false,       // active run's page walk direction (Sort: Latest)
+        orderRestart: false,           // sort flipped mid-run: resume in the new order
         abortRef: null,                // { aborted: boolean }
         pagesDone: new Set(),          // fetched page numbers (resume support)
         capNotice: false,
@@ -5349,7 +5364,10 @@
       }
       async function runFetch(force, maxPages) {
         hub.fetchRunning = true;
+        hub.fetchNewestFirst = settings.mediaOrder === 'latest';
+        hub.orderRestart = false;
         hub.abortRef = { aborted: false };
+        hub.meta.complete = false;
         // paint the busy state AT START (spinner + Stop enabled): waiting for
         // the first page's notify left Stop disabled through a whole page
         updateProgressText();
@@ -5380,14 +5398,18 @@
           await hideLiveUnlockStart(!!force);
           // hide-bbcode sites: only page 1 holds the original post — stop after it
           const total = hideSiteOpOnly(document) ? 1 : hub.meta.pageCount;
-          const fetchEnd = autoFetchPageLimit(total, maxPages);
+          // Sort: Latest walks the newest pages downward (pageCount → 1) so
+          // arriving pages land BELOW the ones already on screen; default
+          // ascends 1 → pageCount as before. fetchPageList carries the limit.
+          const pages = fetchPageList(total, maxPages, hub.fetchNewestFirst);
+          const fetchEnd = pages.length;
           hub.meta.pageCount = total;
           hub.progress = { done: 0, total: total };
           // all pages in this run's range already cached: skip the loop/net
           // (a limited auto-fetch kick on a paused thread must not re-notify)
           if (!force) {
             let allCached = true;
-            for (let n = 1; n <= fetchEnd; n++) if (!hub.pagesDone.has(n)) { allCached = false; break; }
+            for (const n of pages) if (!hub.pagesDone.has(n)) { allCached = false; break; }
             if (allCached) {
               hub.progress.done = fetchEnd;
               if (fetchEnd < total) {
@@ -5408,10 +5430,11 @@
             }
           }
           notify();
-          for (let n = 1; n <= fetchEnd; n++) {
+          for (let i = 0; i < pages.length; i++) {
+            const n = pages[i];
             if (hub.abortRef.aborted) break;
-            if (n === seededPage) { hub.progress.done = n; notify(); continue; }
-            if (!force && hub.pagesDone.has(n)) { hub.progress.done = n; notify(); continue; } // resume: page already cached
+            if (n === seededPage) { hub.progress.done = i + 1; notify(); continue; }
+            if (!force && hub.pagesDone.has(n)) { hub.progress.done = i + 1; notify(); continue; } // resume: page already cached
             let html = null;
             // transient challenges (403/429/5xx, network blips) mid-run used
             // to end the fetch PARTIAL ("Fetch stopped early") — retry with
@@ -5443,9 +5466,9 @@
             recordsVersion += 1;
             cachePutPosts(recs);
             hub.pagesDone.add(n);
-            hub.progress.done = n;
+            hub.progress.done = i + 1;
             notify();
-            if (n < fetchEnd && !hub.abortRef.aborted && settings.delayMs > 0) await sleep(settings.delayMs);
+            if (i < pages.length - 1 && !hub.abortRef.aborted && settings.delayMs > 0) await sleep(settings.delayMs);
           }
           const reachedEnd = fetchEnd >= total;
           const complete =
@@ -5469,6 +5492,31 @@
         }
       }
 
+      // Single launch path: the finishing run clears currentRun and, when the
+      // sort flipped mid-walk, resumes the remaining pages in the new order.
+      function startFetchRun(force, maxPages) {
+        if (currentRun) return currentRun;
+        currentRun = runFetch(force, maxPages).catch(() => {}).then(() => {
+          currentRun = null;
+          if (hub.orderRestart) {
+            hub.orderRestart = false;
+            if (!hub.meta.complete) return startFetchRun(false);
+          }
+        });
+        return currentRun;
+      }
+
+      // Sort menu flip during a fetch: abort the current page walk and queue a
+      // resume so cached pages skip and the remaining ones arrive newest-first
+      // (or oldest-first when returning to Default/Reactions).
+      function restartFetchForOrder() {
+        if (!hub.fetchRunning || !hub.abortRef || hub.abortRef.aborted) return;
+        const newestFirst = settings.mediaOrder === 'latest';
+        if (!!hub.fetchNewestFirst === newestFirst) return;
+        hub.orderRestart = true;
+        hub.abortRef.aborted = true;
+      }
+
       function ensure(force) {
         if (currentRun) return currentRun;
         // Partial data is usable as-is for the PANEL: never auto-refetch after a
@@ -5482,8 +5530,7 @@
           notify();
           return Promise.resolve();
         }
-        currentRun = runFetch(force).catch(() => {}).then(() => { currentRun = null; });
-        return currentRun;
+        return startFetchRun(force);
       }
 
       // Continue an incomplete fetch WITHOUT clearing anything: pagesDone pages
@@ -5493,8 +5540,7 @@
       // user-stopped run on huge threads.
       function resumeFetch() {
         if (hub.fetchRunning || currentRun) return;
-        currentRun = runFetch(false).catch(() => {}).then(() => { currentRun = null; });
-        return currentRun;
+        return startFetchRun(false);
       }
 
       // Sort path: complete data or RESUME the fetch of missing pages (pagesDone
@@ -5502,8 +5548,7 @@
       function ensureForSort() {
         if (hub.meta.complete) return Promise.resolve();
         if (currentRun) return currentRun;
-        currentRun = runFetch(false).catch(() => {}).then(() => { currentRun = null; });
-        return currentRun;
+        return startFetchRun(false);
       }
       function notify() {
         updateProgressText();
@@ -9197,14 +9242,23 @@
       // download list must match the grid exactly — one source of truth.
       function panelData() {
         const ordered = orderedRecords();
-        // while a fetch runs, media renders strictly page 1 → last: the live
-        // page is seeded instantly but must NOT appear until every earlier
-        // page has landed (jump to page 20 → grid fills 1,2,3… in order)
+        // while a fetch runs, media renders a contiguous page frontier from
+        // the direction the sort displays: Default fills 1,2,3… from the top
+        // (the live page is seeded instantly but must NOT appear until every
+        // earlier page has landed); Sort: Latest fills newest → oldest from
+        // the top, so arriving pages append BELOW instead of shifting rows
         let orderedShown = ordered;
         if (hub.fetchRunning) {
-          let f = 0;
-          while (hub.pagesDone.has(f + 1)) f += 1;
-          orderedShown = ordered.filter((r) => r.pageN <= f);
+          const total = hub.meta.pageCount || 0;
+          if (settings.mediaOrder === 'latest') {
+            let f = total;
+            while (f >= 1 && hub.pagesDone.has(f)) f -= 1;
+            orderedShown = ordered.filter((r) => r.pageN > f);
+          } else {
+            let f = 0;
+            while (hub.pagesDone.has(f + 1)) f += 1;
+            orderedShown = ordered.filter((r) => r.pageN <= f);
+          }
         }
         // hide-bbcode sites: panel content (media, links, downloads) comes from
         // the original post only — comments stay cached for the sorter
@@ -10481,7 +10535,7 @@
         const title = uiText({ className: 'xft-title', value: 'xf-thread-tools' });
         progressSpinEl = uiSpinner({ hidden: true });
         progressEl = uiEl({ tag: 'span', className: 'xft-progress', children: [progressSpinEl, progressTextEl = uiText({ value: '–' })] });
-        const cancelBtn = uiButton({ label: 'Stop', icon: 'square', onClick: () => { if (hub.abortRef) hub.abortRef.aborted = true; } });
+        const cancelBtn = uiButton({ label: 'Stop', icon: 'square', onClick: () => { hub.orderRestart = false; if (hub.abortRef) hub.abortRef.aborted = true; } });
         const refreshBtn = uiButton({ label: 'Refresh', onClick: () => {
           // Refresh = re-check EVERYTHING. Session failure state (broken marks,
           // HQ stage memory, burned retries) is what made "reload the page" the
@@ -10524,6 +10578,7 @@
             saveViewScroll();
             settings.mediaOrder = v;
             saveSettings();
+            restartFetchForOrder(); // newest-first switch mid-fetch resumes newest-first
             clearSelection(); // a re-ordered list redefines every Shift+click range
             paintSelection();
             clearVRows(); // resets lastPanelSignature — the re-render fires even on identical data
@@ -11028,13 +11083,13 @@
           const autoLimit = settings.autoFetchMaxPages || 0;
           let needsAuto = autoLimit === 0;
           if (autoLimit > 0) {
-            const autoEnd = autoFetchPageLimit(hub.meta.pageCount, autoLimit);
-            for (let n = 1; n <= autoEnd; n++) if (!hub.pagesDone.has(n)) { needsAuto = true; break; }
+            const autoPages = fetchPageList(hub.meta.pageCount, autoLimit, settings.mediaOrder === 'latest');
+            for (const n of autoPages) if (!hub.pagesDone.has(n)) { needsAuto = true; break; }
           }
-          if (needsAuto) currentRun = runFetch(false, settings.autoFetchMaxPages).catch(() => {}).then(() => { currentRun = null; });
+          if (needsAuto) startFetchRun(false, settings.autoFetchMaxPages);
         }
       })();
   }
 // UMD export of the pure functions for node:test (no DOM / GM usage in them).
-  if (typeof module !== 'undefined' && module.exports) module.exports = { parseReactionCount, filterLinks, sortPosts, estimateSize, partitionLinks, extractDomain, groupLinkItems, applyLinkFilters, boilerplateUrls, isSmilieUrl, parseEmbedPoster, embedSignUrl, parseSignResponse, parseSignToken, parseVideoPage, isVideoPageUrl, isFileDPageUrl, embedViewApiUrl, parseViewApiResponse, isAlbumPageUrl, parseAlbumPage, parseAlbumApiResponse, hqCandidates, sanitizeFileSeg, siteTagFromHost, cleanThreadTitle, zipKindTag, zipFileName, imagePageHref, parseImagePage, parseImageApiResponse, dlBasename, buildDlJobs, dlChunkPlan, dlFailClass, crc32, zipStoreU8, layoutMetrics, windowRange, originBurstingFromHist, hostKey, dosDateTime, fmtSpeed, fmtEta, buildMediaLayout, htmlToText, buildAiTranscript, aiMessages, aiEndpoint, aiOllamaOrigin, aiNativeChatUrl, aiContextStats, aiNumCtx, aiTranscriptBudget, aiQueryTerms, aiScorePost, aiSearchPosts, parseAiModels, parseAiReply, mdInlineTokens, mdParse, aiSseParser, repliesSearchUrl, parseRepliesPage, pairUnfurlPosters, albumHostMatches, gofileApiOrigin, gofileAccountsUrl, gofileContentsUrl, parseGofileAccounts, parseGofileContents, parseCyberdropFileAnchors, parseCyberdropFileinfo, parseCyberdropAuth };
+  if (typeof module !== 'undefined' && module.exports) module.exports = { parseReactionCount, filterLinks, sortPosts, estimateSize, partitionLinks, extractDomain, groupLinkItems, applyLinkFilters, boilerplateUrls, isSmilieUrl, parseEmbedPoster, embedSignUrl, parseSignResponse, parseSignToken, parseVideoPage, isVideoPageUrl, isFileDPageUrl, embedViewApiUrl, parseViewApiResponse, isAlbumPageUrl, parseAlbumPage, parseAlbumApiResponse, hqCandidates, sanitizeFileSeg, siteTagFromHost, cleanThreadTitle, zipKindTag, zipFileName, imagePageHref, parseImagePage, parseImageApiResponse, dlBasename, buildDlJobs, dlChunkPlan, dlFailClass, crc32, zipStoreU8, layoutMetrics, windowRange, originBurstingFromHist, hostKey, dosDateTime, fmtSpeed, fmtEta, buildMediaLayout, htmlToText, buildAiTranscript, aiMessages, aiEndpoint, aiOllamaOrigin, aiNativeChatUrl, aiContextStats, aiNumCtx, aiTranscriptBudget, aiQueryTerms, aiScorePost, aiSearchPosts, parseAiModels, parseAiReply, mdInlineTokens, mdParse, aiSseParser, repliesSearchUrl, parseRepliesPage, pairUnfurlPosters, albumHostMatches, gofileApiOrigin, gofileAccountsUrl, gofileContentsUrl, parseGofileAccounts, parseGofileContents, parseCyberdropFileAnchors, parseCyberdropFileinfo, parseCyberdropAuth, fetchPageList };
 })();

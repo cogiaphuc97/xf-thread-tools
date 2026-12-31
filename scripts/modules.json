@@ -33,7 +33,8 @@
         "sortPosts",
         "estimateSize",
         "orderItems",
-        "autoFetchPageLimit"
+        "autoFetchPageLimit",
+        "fetchPageList"
       ]
     },
     {
