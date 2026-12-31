@@ -732,8 +732,8 @@
     // legacy class the stylesheet keys on: xft-cell, xft-vslot, xft-vthumb,
     // xft-embed-host), attrs (at creation: data-xft-url, title), children.
     // The state classes stay on the frame itself. The stalled / broken
-    // caption is a real uiText in an overlay (.xft-frame-note, styled by the
-    // .xft-cell rules only — a filmstrip thumb keeps its icon-only ::after)
+    // caption is a real uiText in an overlay (.xft-frame-note, styled for
+    // every frame host: xft-cell, xft-vslot, xft-vthumb, xft-embed-host)
     // that is CREATED on entering those states and REMOVED on leaving them,
     // so a healthy tile keeps exactly its child nodes (R15). Only the
     // frame's own classes are touched: xft-sel / xft-out / xft-album on a
@@ -806,7 +806,7 @@
           if (mode === 'iframe') return;
           mode = 'iframe';
           const f = uiEl({ tag: 'iframe', attrs: { src: url, allow: 'fullscreen', allowfullscreen: true } });
-          f.addEventListener('error', () => markMediaBroken(f));
+          f.addEventListener('error', () => { host.ui({ state: 'broken' }); markMediaBroken(f); });
           host.ui({ children: [f], state: 'ok' });
         };
         const mountVideo = (src) => {
@@ -1385,7 +1385,7 @@
     function uiComposer(props) {
       const p = props || {};
       const st = { placeholder: null, value: '', sendLabel: '', sendIcon: null, sendTitle: null, disabled: false, onSend: null, onStop: null };
-      const ta = uiTextArea({ rows: 2, placeholder: p.placeholder, value: p.value, onInput: () => { st.value = ta.value; }, onKeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); st.value = ta.value; if (st.onSend) st.onSend(); } } });
+      const ta = uiTextArea({ rows: 2, placeholder: p.placeholder, value: p.value, onInput: () => { st.value = ta.value; }, onKeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); st.value = ta.value; if (st.onSend) st.onSend(); } } });
       const btn = uiButton({ iconOnly: true, className: 'xft-btn xft-ai-send', onClick: () => { if (st.disabled) { if (st.onStop) st.onStop(); } else if (st.onSend) st.onSend(); } });
       const el = uiEl({ ui: false, tag: 'div', className: 'xft-ai-bar', children: [ta, btn] });
       el.ui = (patch) => {

@@ -742,8 +742,10 @@ async function phaseMain() {
       const ai = await d('AI'), links = await d('Links'), media = await d('Media');
       return ai === 'none' && links !== 'none' && media !== 'none' ? true : { ai, links, media };
     });
-    // ---------- US-002 (0.35.0): the eight dropdowns are ONE control ----------
-    await ac('AC-8', 'all eight dropdowns are uiMenu buttons with the same height, font and radius under the hostile host-font rule; no <select> in panel or viewer', async () => {
+    // ---------- US-002 (0.35.0): the dropdowns are ONE control ----------
+    // 10 menus today: 7 panel menus (sort, group, select, 2 media filters,
+    // 2 links filters) + 3 AI config menus (model, prompt language, context).
+    await ac('AC-8', 'all ten dropdowns are uiMenu buttons with the same height, font and radius under the hostile host-font rule; no <select> in panel or viewer', async () => {
       await ev(cdp, `(() => { const st = document.getElementById('hostfont'); if (!st) { const x = document.createElement('style'); x.id = 'hostfont'; x.textContent = 'button,select,input,textarea{font-family:Arial,sans-serif !important}'; document.head.append(x); } return true; })()`);
       await sleep(200);
       await ev(cdp, `window.__ui.tab('AI').click(); true`); await sleep(500); // the three AI menus live in the AI config strip
@@ -754,7 +756,7 @@ async function phaseMain() {
       })()`);
       const same = (k) => r.styles.every((s) => s[k] === r.styles[0][k]);
       await ev(cdp, `window.__ui.tab('Media').click(); true`); await sleep(400);
-      return r.n === 8 && r.allBtn && r.selects === 0 && same('h') && same('f') && same('r') && r.styles[0].h === '24px' && r.styles[0].r === '8px' && r.styles[0].f.includes('XFT Figtree') ? true : r;
+      return r.n === 10 && r.allBtn && r.selects === 0 && same('h') && same('f') && same('r') && r.styles[0].h === '24px' && r.styles[0].r === '8px' && r.styles[0].f.includes('XFT Figtree') ? true : r;
     });
     await ac('AC-9', 'exactly one document click listener serves all menus (counted through a wrapped addEventListener)', async () => {
       const before = await ev(cdp, `window.__docClickListeners`);
@@ -974,7 +976,7 @@ async function phaseMain() {
     await ac('AC-S4-1', 'buttons and selects keep the embedded font under a hostile `button,select,input{font-family}` host rule', async () => {
       await ev(cdp, `(() => { const st = document.createElement('style'); st.id = 'hostfont'; st.textContent = 'button,select,input,textarea{font-family:Arial,sans-serif !important}'; document.head.append(st); return true; })()`);
       await sleep(200);
-      const r = await ev(cdp, `(() => { const f = (sel) => getComputedStyle(document.querySelector(sel)).fontFamily; return { btn: f('#xft-panel .xft-head .xft-btn'), subtab: f('#xft-panel .xft-subtab'), ordsel: f('#xft-panel .xft-ordsel .xft-menu-btn'), gsel: f('#xft-panel .xft-gsel .xft-menu-btn'), sel: f('#xft-panel .xft-selwrap .xft-menu-btn'), search: f('#xft-panel .xft-linksbar input[type=search]') }; })()`);
+      const r = await ev(cdp, `(() => { const f = (sel) => getComputedStyle(document.querySelector(sel)).fontFamily; return { btn: f('#xft-panel .xft-head .xft-btn'), subtab: f('#xft-panel .xft-subtab'), ordsel: f('#xft-panel .xft-ordsel .xft-menu-btn'), gsel: f('#xft-panel .xft-gsel .xft-menu-btn'), sel: f('#xft-panel .xft-selwrap .xft-menu-btn'), search: f('#xft-panel .xft-linksbar:not(.xft-mediabar) input[type=search]') }; })()`);
       await ev(cdp, `document.getElementById('hostfont').remove(); true`);
       for (const k of Object.keys(r)) if (!r[k].includes('XFT Figtree')) return { k, got: r[k] };
       return true;
@@ -1085,7 +1087,7 @@ async function phaseMain() {
       const r = await ev(cdp, `(() => {
         const sel = document.querySelector('#xft-panel .xft-selwrap');
         const selDisp = getComputedStyle(sel).display;
-        const byLabel = (t) => [...document.querySelectorAll('#xft-panel .xft-linksbar .xft-filter')].find((m) => m.querySelector('.xft-menu-btn').textContent.trim() === t);
+        const byLabel = (t) => [...document.querySelectorAll('#xft-panel .xft-linksbar:not(.xft-mediabar) .xft-filter')].find((m) => m.querySelector('.xft-menu-btn').textContent.trim() === t);
         const user = byLabel('User'), dom = byLabel('Domain');
         const userBtn = user.querySelector('.xft-menu-btn');
         userBtn.click();
@@ -1116,8 +1118,8 @@ async function phaseMain() {
       return r.selDisp === 'none' && JSON.stringify(r.head) === '["All","None"]' && JSON.stringify(r.domHead) === '["All","None"]' && r.n > 1 && r.domBoxes >= 1 && r.allChecked && !r.activeBefore && r.activeAfter && r.rowsNow < r.rowsAll && !r.activeBack && r.rowsNone === 0 && r.rowsAll > 0 && r.twoOpen === false && r.selPopBefore === false ? true : r;
     });
     await ac('AC-12c', 'links search box keeps its placeholder and 150ms debounce; model, language and context menus save on change', async () => {
-      const ph = await ev(cdp, `document.querySelector('#xft-panel .xft-linksbar input[type=search]').getAttribute('placeholder')`);
-      const inp = `document.querySelector('#xft-panel .xft-linksbar input[type=search]')`;
+      const ph = await ev(cdp, `document.querySelector('#xft-panel .xft-linksbar:not(.xft-mediabar) input[type=search]').getAttribute('placeholder')`);
+      const inp = `document.querySelector('#xft-panel .xft-linksbar:not(.xft-mediabar) input[type=search]')`;
       const rows0 = await ev(cdp, `document.querySelectorAll('#xft-panel .xft-lrow').length`);
       // type a query: no render inside the debounce window, one render after it
       await ev(cdp, `(() => { ${inp}.value = 'ext.example/p1'; ${inp}.dispatchEvent(new Event('input')); window.__renderAt = null; window.__mo = new MutationObserver(() => { if (window.__renderAt === null) window.__renderAt = performance.now(); }); window.__mo.observe(document.querySelector('#xft-panel .xft-body'), { childList: true }); window.__t0 = performance.now(); return true; })()`);
@@ -1212,7 +1214,7 @@ async function phaseMain() {
     await ac('AC-17c', 'empty states read as at base: the Links filter miss and the AI tab', async () => {
       await ev(cdp, `window.__ui.tab('Links').click(); true`); await sleep(400);
       const rows0 = await ev(cdp, `document.querySelectorAll('#xft-panel .xft-lrow').length`);
-      const typeSearch = (v) => ev(cdp, `(() => { const i = document.querySelector('#xft-panel .xft-linksbar input[type=search]'); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
+      const typeSearch = (v) => ev(cdp, `(() => { const i = document.querySelector('#xft-panel .xft-linksbar:not(.xft-mediabar) input[type=search]'); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event('input', { bubbles: true })); return true; })()`);
       await typeSearch('zzzz-no-such-link');
       await sleep(500);
       const a = await ev(cdp, `(() => { const e = document.querySelector('#xft-panel .xft-body .xft-empty'); return e ? { text: e.textContent, own: [...e.childNodes].filter((n) => n.nodeType === 3).map((n) => n.nodeValue).join(''), cls: e.className, kids: e.childNodes.length, tag: e.tagName, span: e.firstChild.className } : null; })()`);
@@ -1304,6 +1306,121 @@ async function phaseMain() {
       await ev(cdp, `(() => { const c = [...document.querySelectorAll('#xft-panel .xft-cell[data-xft-url]')].find((x) => ${sel}.test(x.dataset.xftUrl)); c.ui({ state: 'ok' }); return true; })()`); await sleep(100);
       const back = await cellShape(cdp, sel);
       return b.text === 'broken link' && b.n === 5 && b.last && b.bg !== 'rgba(0, 0, 0, 0)' && back.n === 4 && back.cls === 'xft-cell xft-frame' ? true : { b, back };
+    });
+    // (SPEC-07) the stalled/broken frame note must be readable on every frame
+    // host, not only the grid tile: viewer slot, filmstrip thumb, embed host
+    const noteLook = (expr) => ev(cdp, `(() => {
+      const f = ${expr}; if (!f) return { missing: true };
+      const n = f.querySelector('.xft-frame-note');
+      if (!n) return { missingNote: true, cls: f.className, kids: f.childNodes.length };
+      const cs = getComputedStyle(n), fr = f.getBoundingClientRect(), nr = n.getBoundingClientRect();
+      const span = n.firstChild;
+      const ss = span ? getComputedStyle(span) : null;
+      return { text: n.textContent, disp: cs.display, pos: cs.position, z: cs.zIndex, bg: cs.backgroundColor, color: ss ? ss.color : cs.color, size: ss ? ss.fontSize : '', weight: ss ? ss.fontWeight : '', w: Math.round(nr.width), h: Math.round(nr.height), within: nr.width > 0 && nr.height > 0 && nr.left >= fr.left - 1 && nr.right <= fr.right + 1 && nr.top >= fr.top - 1 && nr.bottom <= fr.bottom + 1, dx: Math.round((nr.left + nr.width / 2) - (fr.left + fr.width / 2)), dy: Math.round((nr.top + nr.height / 2) - (fr.top + fr.height / 2)), fop: getComputedStyle(f).opacity, cls: f.className, kids: f.childNodes.length, last: f.lastChild === n };
+    })()`);
+    await ac('AC-21d', 'frame notes render readably inside viewer slot, filmstrip thumb and embed host (stalled / broken), and leave no node when healthy', async () => {
+      const bad = [];
+      const valid = (o, text, label) => {
+        if (!o || o.missing || o.missingNote) { bad.push(label + ' missing note ' + JSON.stringify(o)); return; }
+        if (o.text !== text) bad.push(label + ' text ' + o.text);
+        if (o.disp !== 'flex' || o.pos !== 'absolute') bad.push(label + ' layout ' + o.disp + '/' + o.pos);
+        if (!o.within || Math.abs(o.dx) > 1 || Math.abs(o.dy) > 1) bad.push(label + ' box ' + JSON.stringify({ within: o.within, dx: o.dx, dy: o.dy, w: o.w, h: o.h }));
+        if (o.bg === 'rgba(0, 0, 0, 0)') bad.push(label + ' transparent bg');
+        if (!o.last || o.kids < 1) bad.push(label + ' note not last ' + o.kids);
+        if (o.fop !== '1') bad.push(label + ' frame dimmed ' + o.fop);
+      };
+      await scrollBody(cdp, 0, 500);
+      await ev(cdp, `window.__ui.click(window.__ui.mediaCells()[0]); true`); await sleep(700);
+      const healthy = await ev(cdp, `(() => { const v = document.getElementById('xft-viewer'); const slot = v && v.querySelector('.xft-vslot'); const th = v && v.querySelector('.xft-vthumb'); return { viewer: !!v, slotKids: slot ? slot.childNodes.length : -1, thKids: th ? th.childNodes.length : -1, thumbs: v ? v.querySelectorAll('.xft-vthumb').length : 0, notes: v ? v.querySelectorAll('.xft-frame-note').length : -1 }; })()`);
+      if (!healthy.viewer || healthy.slotKids < 1 || healthy.thumbs < 1 || healthy.notes !== 0) bad.push('healthy viewer note state ' + JSON.stringify(healthy));
+      // filmstrip thumb: broken, stalled, then back to ok
+      await ev(cdp, `(() => { document.querySelector('#xft-viewer .xft-vthumb').ui({ state: 'broken' }); return true; })()`); await sleep(120);
+      valid(await noteLook(`document.querySelector('#xft-viewer .xft-vthumb')`), 'broken link', 'thumb broken');
+      await ev(cdp, `(() => { document.querySelector('#xft-viewer .xft-vthumb').ui({ state: 'stalled' }); return true; })()`); await sleep(120);
+      const thStalled = await noteLook(`document.querySelector('#xft-viewer .xft-vthumb')`);
+      valid(thStalled, 'retrying', 'thumb stalled');
+      await ev(cdp, `(() => { document.querySelector('#xft-viewer .xft-vthumb').ui({ state: 'ok' }); return true; })()`); await sleep(120);
+      const thBack = await ev(cdp, `(() => { const th = document.querySelector('#xft-viewer .xft-vthumb'); return { kids: th.childNodes.length, notes: th.querySelectorAll('.xft-frame-note').length, cls: th.className }; })()`);
+      if (thBack.kids !== healthy.thKids || thBack.notes !== 0 || /xft-(stalled|broken)/.test(thBack.cls)) bad.push('thumb recovery ' + JSON.stringify(thBack));
+      // viewer slot: broken, stalled, then back to ok
+      await ev(cdp, `(() => { document.querySelector('#xft-viewer .xft-vslot').ui({ state: 'broken' }); return true; })()`); await sleep(120);
+      valid(await noteLook(`document.querySelector('#xft-viewer .xft-vslot')`), 'broken link', 'slot broken');
+      await ev(cdp, `(() => { document.querySelector('#xft-viewer .xft-vslot').ui({ state: 'stalled' }); return true; })()`); await sleep(120);
+      valid(await noteLook(`document.querySelector('#xft-viewer .xft-vslot')`), 'retrying', 'slot stalled');
+      await ev(cdp, `(() => { document.querySelector('#xft-viewer .xft-vslot').ui({ state: 'ok' }); return true; })()`); await sleep(120);
+      const slBack = await ev(cdp, `(() => { const sl = document.querySelector('#xft-viewer .xft-vslot'); return { kids: sl.childNodes.length, notes: sl.querySelectorAll('.xft-frame-note').length, cls: sl.className }; })()`);
+      if (slBack.kids !== healthy.slotKids || slBack.notes !== 0 || /xft-(stalled|broken)/.test(slBack.cls)) bad.push('slot recovery ' + JSON.stringify(slBack));
+      // embed host: a frame in the viewer
+      await ev(cdp, `(() => { const U = window.__XFT_UI_FOR_TESTS; const em = U.uiMediaFrame({ className: 'xft-embed-host', state: 'stalled' }); window.__em = em; document.getElementById('xft-viewer').appendChild(em); return true; })()`); await sleep(120);
+      const emStalled = await noteLook(`window.__em`);
+      valid(emStalled, 'retrying', 'embed stalled');
+      await ev(cdp, `(() => { window.__em.ui({ state: 'broken' }); return true; })()`); await sleep(120);
+      const emBroken = await noteLook(`window.__em`);
+      valid(emBroken, 'broken link', 'embed broken');
+      if (emStalled.bg === emBroken.bg) bad.push('embed stalled/broken note tones equal');
+      await ev(cdp, `(() => { window.__em.ui({ state: 'ok' }); return true; })()`); await sleep(100);
+      const emBack = await ev(cdp, `(() => { const em = window.__em; const r = { kids: em.childNodes.length, notes: em.querySelectorAll('.xft-frame-note').length, cls: em.className }; em.remove(); return r; })()`);
+      if (emBack.kids !== 0 || emBack.notes !== 0 || /xft-(stalled|broken)/.test(emBack.cls)) bad.push('embed recovery ' + JSON.stringify(emBack));
+      await ev(cdp, `(() => { const bs = [...document.querySelectorAll('#xft-viewer .xft-viewer-bar button')]; bs[bs.length - 1].click(); return true; })()`); await sleep(450);
+      return bad.length ? bad : true;
+    });
+    await ac('AC-21e', 'viewer closes on backdrop, stage letterbox and slot background; image clicks close; video clicks keep controls; bar, thumb and Esc behave', async () => {
+      const bad = [];
+      const gone = async () => { await sleep(450); return !(await ev(cdp, `!!document.getElementById('xft-viewer')`)); };
+      const openImage = async () => { await ev(cdp, `window.__ui.click(window.__ui.mediaCells()[0]); true`); await sleep(600); };
+      await scrollBody(cdp, 0, 400);
+      // backdrop: a real point beside the bar (the viewer itself)
+      await openImage();
+      const bd = await ev(cdp, `(() => { const v = document.getElementById('xft-viewer'); const bar = v.querySelector('.xft-viewer-bar').getBoundingClientRect(); const el = document.elementFromPoint(Math.min(innerWidth - 5, bar.right + 40), bar.top + bar.height / 2); return { isViewer: el === v, cls: el ? el.className : null }; })()`);
+      if (!bd.isViewer) bad.push('backdrop probe ' + JSON.stringify(bd));
+      await ev(cdp, `(() => { const v = document.getElementById('xft-viewer'); const bar = v.querySelector('.xft-viewer-bar').getBoundingClientRect(); const el = document.elementFromPoint(Math.min(innerWidth - 5, bar.right + 40), bar.top + bar.height / 2); window.__ui.click(el); return true; })()`);
+      if (!(await gone())) bad.push('backdrop click did not close');
+      // stage letterbox: a real point inside the stage but outside the slot
+      await openImage();
+      const lb = await ev(cdp, `(() => { const v = document.getElementById('xft-viewer'); const stage = v.querySelector('.xft-vstage'); const slot = v.querySelector('.xft-vslot'); if (!stage || !slot) return { missing: true }; const sr = stage.getBoundingClientRect(), lr = slot.getBoundingClientRect(); const x = Math.max(1, lr.left - 12), y = sr.top + sr.height / 2; const el = document.elementFromPoint(x, y); return { isStage: el === stage, cls: el ? el.className : null, gap: Math.round(lr.left - sr.left) }; })()`);
+      if (!lb.isStage) bad.push('stage letterbox probe ' + JSON.stringify(lb));
+      await ev(cdp, `(() => { window.__ui.click(document.querySelector('#xft-viewer .xft-vstage')); return true; })()`);
+      if (!(await gone())) bad.push('stage letterbox click did not close');
+      // slot background (image viewer)
+      await openImage();
+      await ev(cdp, `(() => { window.__ui.click(document.querySelector('#xft-viewer .xft-vslot')); return true; })()`);
+      if (!(await gone())) bad.push('slot background click did not close');
+      // the image itself still closes
+      await openImage();
+      const imgOk = await ev(cdp, `(() => { const im = document.querySelector('#xft-viewer .xft-vslot img'); if (!im) return false; window.__ui.click(im); return true; })()`);
+      if (!imgOk || !(await gone())) bad.push('image click did not close');
+      // bar and filmstrip thumb clicks do not close
+      await openImage();
+      await ev(cdp, `(() => { window.__ui.click(document.querySelector('#xft-viewer .xft-viewer-bar')); return true; })()`); await sleep(350);
+      if (!(await ev(cdp, `!!document.getElementById('xft-viewer')`))) bad.push('bar click closed the viewer');
+      const thOk = await ev(cdp, `(() => { const th = document.querySelector('#xft-viewer .xft-vthumb-active'); if (!th) return false; window.__ui.click(th); return true; })()`); await sleep(500);
+      if (!thOk || !(await ev(cdp, `!!document.getElementById('xft-viewer')`))) bad.push('thumb click closed the viewer');
+      await ev(cdp, `(() => { const bs = [...document.querySelectorAll('#xft-viewer .xft-viewer-bar button')]; bs[bs.length - 1].click(); return true; })()`); await sleep(450);
+      // video: clicks on the <video> keep the viewer open (native controls); slot background closes
+      await scrollBody(cdp, 0, 400);
+      const vidOpen = await ev(cdp, `(() => { const c = [...document.querySelectorAll('#xft-panel .xft-cell[data-xft-url]')].find((x) => /clip1\\.mp4$/.test(x.dataset.xftUrl)); if (!c) return false; window.__ui.click(c); return true; })()`);
+      if (!vidOpen) bad.push('no video tile to open');
+      else {
+        await sleep(800);
+        const vs = await ev(cdp, `(() => { const v = document.getElementById('xft-viewer'); if (!v) return null; const vid = v.querySelector('.xft-vslot video'); return { video: !!vid, controls: !!(vid && vid.controls), slot: !!v.querySelector('.xft-vslot') }; })()`);
+        if (!vs || !vs.video || !vs.controls || !vs.slot) bad.push('video viewer shape ' + JSON.stringify(vs));
+        else {
+          await ev(cdp, `(() => { window.__ui.click(document.querySelector('#xft-viewer .xft-vslot video')); return true; })()`); await sleep(350);
+          if (!(await ev(cdp, `!!document.getElementById('xft-viewer')`))) bad.push('video click closed the viewer');
+          await ev(cdp, `(() => { window.__ui.click(document.querySelector('#xft-viewer .xft-vslot')); return true; })()`);
+          if (!(await gone())) bad.push('video slot background click did not close');
+        }
+      }
+      // Esc still closes
+      await openImage();
+      await ev(cdp, `document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); true`);
+      if (!(await gone())) bad.push('Esc did not close');
+      // opening the video item's viewer probes its page URL and marks the
+      // fixture item broken for the session; Refresh clears that state so the
+      // later hover/filter checks still see the video tile
+      await ev(cdp, `window.__ui.headBtn('Refresh').click(); true`);
+      await waitFetched(cdp, 600);
+      return bad.length ? bad : true;
     });
     await ac('AC-22b', 'link rows are uiLinkRow: the anchor, its tooltip and the favicon slot come from the row; only a post\'s first row carries the label cell', async () => {
       await ev(cdp, `window.__ui.tab('Links').click(); true`); await sleep(900);
@@ -1716,6 +1833,12 @@ async function phaseAi() {
     // Shift+Enter inserts a newline (not cancelled), Enter is cancelled = send
     await type('line one');
     const shiftPrevented = await key(true);
+    const ime = await ev(cdp, `(() => {
+      const ta = document.querySelector('#xft-panel .xft-ai-input');
+      const fire = (init, kc) => { const e = new KeyboardEvent('keydown', Object.assign({ key: 'Enter', bubbles: true, cancelable: true }, init)); if (kc) Object.defineProperty(e, 'keyCode', { value: kc }); ta.dispatchEvent(e); return e.defaultPrevented; };
+      return { composing: fire({ isComposing: true }), kc229: fire({}, 229), both: fire({ isComposing: true }, 229), val: ta.value };
+    })()`);
+    await sleep(300);
     const n0 = ai.reqs.length;
     // the observer records every log mutation: the pending text and the caret
     await ev(cdp, `(() => { window.__aiPaints = []; const log = document.querySelector('#xft-panel .xft-ai-log'); new MutationObserver(() => { const pend = log.querySelector('.xft-ai-pend'); window.__aiPaints.push({ t: performance.now(), pend: pend ? pend.textContent : null, caret: pend ? !!pend.querySelector('.xft-ai-caret') : null, userSame: !window.__aiUser || log.querySelector('.xft-ai-user') === window.__aiUser }); }).observe(log, { childList: true, subtree: true, characterData: true }); window.__aiT0 = performance.now(); return true; })()`);
@@ -1767,6 +1890,13 @@ async function phaseAi() {
       if (final.html) b2.push('raw html in the log');
       const src = readFileSync(new URL('../src/rt-aitab.js', import.meta.url), 'utf8');
       if (/document\.createElement|\.innerHTML\s*=/.test(src)) b2.push('rt-aitab.js still creates elements or writes innerHTML');
+      return b2.length ? b2 : true;
+    });
+    await ac('AC-28c', 'IME composition Enter (isComposing or keyCode 229) neither sends nor cancels; the draft survives until a plain Enter sends', async () => {
+      const b2 = [];
+      if (ime.composing !== false || ime.kc229 !== false || ime.both !== false) b2.push('composition Enter was cancelled ' + JSON.stringify(ime));
+      if (ime.val !== 'line one') b2.push('composition Enter changed the draft to ' + JSON.stringify(ime.val));
+      if (n0 !== 0) b2.push('a composition Enter sent ' + n0 + ' request(s)');
       return b2.length ? b2 : true;
     });
     await ac('AC-28b', 'the composer keeps its placeholder; Enter sends, Shift+Enter is a newline (not cancelled), the button sends, and Send / Stop flip with the request', async () => {
