@@ -40,7 +40,7 @@ Works on public TikTok web pages while logged out; no account is required and no
 - Images pick the largest/original URL candidates (never thumbnails); each carousel slide is its own download item.
 - Items whose only source is watermarked fail visibly as **no clean source**; nothing is silently skipped or substituted.
 - Zip names are clean and derived from the current view only: `@handle - <postId> - TikTok.zip` when both are known, `@handle - TikTok.zip` for a profile, `<postId> - TikTok.zip` for a post id alone, or `TikTok.zip` otherwise. Captions and host-derived site tags are never included.
-- Downloads use the TikTok engine with the same invariants as the XenForo downloader: the archive layout follows the current **Grid layout** mode at click time. **Flat** mode (default) creates exactly two top-level folders, `Videos/` and `Pics/`, with entries `Videos/post_<postId>_<NN>.mp4` and `Pics/post_<postId>_<NN>.jpg` (`NN` zero-padded) and no per-post folders. **Group by post** mode creates per-post folders with `post_<postId>/Videos/<NN>.mp4` and `post_<postId>/Pics/<NN>.jpg`. Both layouts keep the 1 GB split-part cap, 4 GB archive/entry ceilings and the same visible failure reasons. **Stop** cancels; **Retry failed** / **Retry remaining** resume after a stop or partial run.
+- Downloads use the TikTok engine with the same invariants as the XenForo downloader: the archive layout follows the current **Grid layout** mode at click time. **Flat** mode (default) writes top-level media-type folders as needed (`Videos/`, `Pics/`), with entries `Videos/post_<postId>_<NN>.mp4` and `Pics/post_<postId>_<NN>.jpg` (`NN` zero-padded) and no per-post folders. **Group by post** mode creates per-post folders with `post_<postId>/Videos/<NN>.mp4` and `post_<postId>/Pics/<NN>.jpg`. Both layouts keep the 1 GB split-part cap, 4 GB archive/entry ceilings and the same visible failure reasons. **Stop** cancels; **Retry failed** / **Retry remaining** resume after a stop or partial run.
 
 **TikTok settings** (GM storage key `xfThreadTools:tkSettings`, separate from the XenForo `xfThreadTools:settings` object):
 
@@ -113,6 +113,11 @@ Safety caps: `TK_SCAN_MAX_POSTS = 10000` posts, `TK_SCAN_MAX_ITEMS = 100000` ite
 
 - Cache and chat keys now include origin, effective base path, route prefix, and thread id. Old 0.52.x records live under legacy keys and are not mixed with the new namespace; threads are re-fetched once under the new keys.
 - Auto-detected base paths are runtime-only and never persisted. If 0.52.x saved a stale **Base path** override for you (older builds could persist the inferred value), clear the **Base path** field in Settings and leave it blank to auto-detect; explicit overrides still persist.
+
+### Upgrade notes (0.55.0)
+
+- **TikTok grid default is now flat**: all filtered media render in one grid without per-post headers. The toolbar **Grid layout** menu switches to **Group by post** (the 0.54.0 layout). Setting `groupByPost` (`0` flat default, `1` grouped) persists in `xfThreadTools:tkSettings`.
+- **Cleaner TikTok zip names and folders**: `[Tiktok] @handle - media.zip` is replaced by `@handle - TikTok.zip` (`@handle - <postId> - TikTok.zip` for a single post). Downloads follow the active grid mode: flat mode writes top-level `Videos/` and `Pics/` folders with `post_<postId>_<NN>.<ext>` files; Group by post mode writes `post_<postId>/Videos/` and `post_<postId>/Pics/`. XenForo behavior, caches and layout are unchanged.
 
 ### Upgrade notes (0.54.0)
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.54.0
+// @version      0.55.0
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links); TikTok web: profile/post media collect and download.
 // @author       xf-thread-tools
 // @match        *://*/threads/*
