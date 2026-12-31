@@ -185,11 +185,12 @@
           if (act) act.scrollIntoView({ inline: 'center', block: 'nearest' });
         });
       }
-      // close on any dead space: the backdrop AND the stage's letterbox — a
-      // contain-upscaled image fills the whole stage and leaves no backdrop
-      // to click. The image itself closes too; videos keep their native
-      // controls (click = play/pause, not close).
-      v.addEventListener('click', (e) => { if (e.target === v || e.target === stage) closeViewer(); });
+      // close on any dead space: the backdrop, the stage's letterbox and the
+      // slot's own background (mediaBox) — a contain-upscaled image fills the
+      // whole stage and leaves no backdrop to click. The image itself closes
+      // too; videos keep their native controls (click = play/pause, a click on
+      // the <video> element must not close the viewer).
+      v.addEventListener('click', (e) => { if (e.target === v || e.target === stage || e.target === mediaBox) closeViewer(); });
       if (it.kind === 'image') media.addEventListener('click', () => closeViewer());
       v.ui({ children: kids, open: !nav }); // animate only a fresh open
       document.body.appendChild(v);
