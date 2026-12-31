@@ -180,11 +180,22 @@
   // drop-marker(+dims) → drop-marker → the post URL itself.
   const HQ_IMG_RE = /^(.*\/)(.+)\.(md|th)\.(jpe?g|png|webp|gif)$/i;
   function hqCandidates(url) {
-    const m = String(url || '').match(HQ_IMG_RE);
+    const s = String(url || '');
+    // Match the marker chain on the URL PATHNAME only: a query string or hash
+    // (signed CDN URLs) is split off first and copied verbatim onto every
+    // derived candidate, so signature params survive and a `?x=.md.jpg` in a
+    // query never triggers the chain.
+    const q = s.search(/[?#]/);
+    const head = q < 0 ? s : s.slice(0, q);
+    const tail = q < 0 ? '' : s.slice(q);
+    const slash = head.lastIndexOf('/');
+    const dir = slash >= 0 ? head.slice(0, slash + 1) : '';
+    const file = slash >= 0 ? head.slice(slash + 1) : head;
+    const m = file.match(/^(.+)\.(md|th)\.(jpe?g|png|webp|gif)$/i);
     if (!m) return [url];
-    const d = m[2].match(/^(\d+x\d+)_(.+)$/);
-    const cands = [m[1] + (d ? d[2] : m[2]) + '.' + m[4]]; // drop marker (+ dims if present)
-    if (d) cands.push(m[1] + m[2] + '.' + m[4]);            // drop marker, keep dims
+    const d = m[1].match(/^(\d+x\d+)_(.+)$/);
+    const cands = [dir + (d ? d[2] : m[1]) + '.' + m[3] + tail]; // drop marker (+ dims if present)
+    if (d) cands.push(dir + m[1] + '.' + m[3] + tail);           // drop marker, keep dims
     cands.push(url);
     return cands;
   }
@@ -287,14 +298,93 @@
     return m[1].replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
   }
   
-  // Album group display name (pure): parsed page/API title, else the
-  // /a/<slug> identifier from the URL (user spec 0.21, Round 8).
+  // Album group display name (pure): parsed page/API title, else the last
+  // slug segment of the URL PATHNAME (query/hash stripped, trailing slash
+  // ignored). Never returns a raw URL as a label — '?' when no slug shape
+  // exists.
   function albumDisplayName(url, name) {
     const nm = String(name || '').trim();
     if (nm) return nm;
     const s = String(url || '');
-    const m = s.match(/\/a\/([A-Za-z0-9_.-]{3,64})$/);
-    return m ? m[1] : (s || '?');
+    if (!s) return '?';
+    let path = s;
+    try { path = new URL(s, 'https://x.invalid').pathname || ''; } catch (e) { path = s.split(/[?#]/)[0]; }
+    const segs = path.split('/').filter(Boolean);
+    const last = segs[segs.length - 1] || '';
+    return /^[A-Za-z0-9_.-]{3,64}$/.test(last) ? last : '?';
+  }
+  
+  // Scan a balanced JS array literal starting at the `[` index while
+  // respecting quoted strings (single/double/backtick) and escapes. Returns
+  // { inner, end } or null when unterminated.
+  function scanJsArray(src, start) {
+    if (String(src || '').charAt(start) !== '[') return null;
+    let depth = 0;
+    let quote = '';
+    for (let i = start; i < src.length; i++) {
+      const c = src.charAt(i);
+      if (quote) {
+        if (c === '\\') { i++; continue; }
+        if (c === quote) quote = '';
+        continue;
+      }
+      if (c === "'" || c === '"' || c === '`') { quote = c; continue; }
+      if (c === '[') { depth++; continue; }
+      if (c === ']') {
+        depth--;
+        if (depth === 0) return { inner: src.slice(start + 1, i), end: i + 1 };
+      }
+    }
+    return null;
+  }
+  
+  // Top-level `{ ... }` object literals inside an already-extracted array
+  // body, separator-agnostic (CRLF, compact `},{`, `}, {` all work) and
+  // quote-aware so braces inside strings never split an entry.
+  function splitJsObjects(body) {
+    const out = [];
+    const s = String(body || '');
+    let depth = 0, quote = '', start = -1;
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charAt(i);
+      if (quote) {
+        if (c === '\\') { i++; continue; }
+        if (c === quote) quote = '';
+        continue;
+      }
+      if (c === "'" || c === '"' || c === '`') { quote = c; continue; }
+      if (c === '{') { if (depth === 0) start = i; depth++; continue; }
+      if (c === '}') {
+        if (depth > 0) {
+          depth--;
+          if (depth === 0 && start >= 0) { out.push(s.slice(start, i + 1)); start = -1; }
+        }
+      }
+    }
+    return out;
+  }
+  
+  // Pure album result classification for the tile/callback contract:
+  // null = fetch failure (cooldown + Retry), [] = confirmed empty (empty
+  // state, never Retry), non-empty array = ok.
+  function albumResultState(children) {
+    if (children === null || children === undefined) return 'failed';
+    return Array.isArray(children) && children.length ? 'ok' : 'empty';
+  }
+  
+  // Bounded album walk helpers: cap ids and logical requests per album so a
+  // hostile/huge album page cannot trigger an unbounded sequential fetch
+  // chain. Every id costs at most two requests (info hop + auth hop).
+  const ALBUM_WALK_MAX_IDS = 200;
+  const ALBUM_WALK_MAX_REQUESTS = 400;
+  const ALBUM_WALK_MAX_PAGES = 10;
+  function boundAlbumWalk(ids, maxIds, maxRequests) {
+    const src = Array.isArray(ids) ? ids : [];
+    const maxI = Number.isFinite(maxIds) && maxIds >= 0 ? Math.floor(maxIds) : ALBUM_WALK_MAX_IDS;
+    const maxR = Number.isFinite(maxRequests) && maxRequests >= 0 ? Math.floor(maxRequests) : ALBUM_WALK_MAX_REQUESTS;
+    const byIds = src.slice(0, maxI);
+    const byReq = byIds.slice(0, Math.floor(maxR / 2));
+    return { ids: byReq, truncated: byReq.length < src.length };
   }
   
   // Server-rendered album page parser: each grid item block carries the
@@ -318,19 +408,41 @@
     // exactly-one-stray-match bug). Children point at the /f/<slug> file page
     // with thumb '' (styled tile + poster fetch at the cell; the /f/ resolver
     // carries the direct stream). Escaped \' inside names unescapes.
-    const af = h.match(/window\.albumFiles\s*=\s*\[([\s\S]*?)\][\s\S]*?<\/script>/);
-    if (af) {
-      const jsUnesc = (s) => s.replace(/\\'/g, "'").replace(/\\\\/g, '\\');
-      for (const b of af[1].split('\n},\n')) {
-        const om = b.match(/original:\s*'((?:\\.|[^'])*)'/);
-        const sm = b.match(/slug:\s*'([^']*)'/);
-        if (!om || !sm || !sm[1]) continue;
-        const name = jsUnesc(om[1]);
-        const kind = VID_EXT_RE.test(name) ? 'video' : (IMG_EXT_RE.test(name) ? 'image' : '');
-        if (!kind) continue; // archives / unknown — not grid media
-        let url = '';
-        try { url = new URL('/f/' + sm[1], baseUrl).href; } catch (e) { continue; }
-        out.push({ url: url, kind: kind, thumb: '', name: name });
+    const afStart = h.match(/window\.albumFiles\s*=\s*\[/);
+    if (afStart) {
+      // Brace-balanced array scan (quotes/escapes respected) so a `]` inside
+      // a name never truncates the list; object splitting is separator-agnostic
+      // (CRLF, compact `},{`, `}, {` all parse). A fallback line parser covers
+      // an array whose object literals are too odd for the brace scan.
+      const start = afStart.index + afStart[0].length - 1;
+      const arr = scanJsArray(h, start);
+      const jsUnesc = (s) => s.replace(/\\'/g, "'").replace(/\\"/g, '"').replace(/\\\//g, '/').replace(/\\\\/g, '\\');
+      const parseBlocks = (blocks) => {
+        for (const b of blocks) {
+          const om = b.match(/(?:^|[,{\s])['"]?original['"]?\s*:\s*'((?:\\.|[^'])*)'/)
+            || b.match(/(?:^|[,{\s])['"]?original['"]?\s*:\s*"((?:\\.|[^"])*)"/);
+          const sm = b.match(/(?:^|[,{\s])['"]?slug['"]?\s*:\s*'([^']*)'/)
+            || b.match(/(?:^|[,{\s])['"]?slug['"]?\s*:\s*"([^"]*)"/);
+          if (!om || !sm || !sm[1]) continue;
+          const name = jsUnesc(om[1]);
+          const kind = VID_EXT_RE.test(name) ? 'video' : (IMG_EXT_RE.test(name) ? 'image' : '');
+          if (!kind) continue; // archives / unknown — not grid media
+          let url = '';
+          try { url = new URL('/f/' + jsUnesc(sm[1]), baseUrl).href; } catch (e) { continue; }
+          out.push({ url: url, kind: kind, thumb: '', name: name });
+        }
+      };
+      if (arr) {
+        const blocks = splitJsObjects(arr.inner);
+        if (blocks.length) parseBlocks(blocks);
+        else {
+          const lines = arr.inner.split(/\r?\n/);
+          let acc = '';
+          for (const line of lines) {
+            acc += line + '\n';
+            if (/\bslug\s*:/.test(line)) { parseBlocks([acc]); acc = ''; }
+          }
+        }
       }
       if (out.length) return out;
     }
@@ -472,14 +584,31 @@
     return false;
   }
   
-  // pageUrl -> API origin: drop the first DNS label when the host has 3+
-  // (app host -> registrable domain), then prefix api. No port kept: the
-  // content API is a separate service, not the page origin.
+  // pageUrl -> API origin: keep the registrable domain (drop app subdomains)
+  // and prefix api. Multi-label public suffixes are handled with a small
+  // shape table: when the TLD is a 2-letter country code AND the label before
+  // it is a common second-level category (`co.uk`, `com.au`, …), the
+  // registrable domain keeps three labels (foo.co.uk, not api.co.uk). Anything
+  // else keeps the last two labels (app.example.io -> example.io). No port
+  // kept: the content API is a separate service, not the page origin.
+  const MULTI_LABEL_SUFFIXES = [
+    'ac', 'biz', 'co', 'com', 'edu', 'firm', 'gen', 'go', 'gov', 'id', 'in', 'ind',
+    'info', 'mil', 'ne', 'net', 'nom', 'or', 'org', 'sch', 'web'
+  ];
   function gofileApiOrigin(pageUrl) {
     try {
       const u = new URL(String(pageUrl || ''));
-      const parts = u.hostname.split('.');
-      const dom = parts.length > 2 ? parts.slice(-2).join('.') : u.hostname;
+      if (!/^https?:$/.test(u.protocol)) return '';
+      const parts = u.hostname.toLowerCase().split('.').filter(Boolean);
+      if (!parts.length) return '';
+      let keep = parts.length;
+      if (parts.length > 2) {
+        const last = parts[parts.length - 1];
+        const sld = parts[parts.length - 2];
+        if (last.length === 2 && MULTI_LABEL_SUFFIXES.indexOf(sld) !== -1) keep = 3;
+        else keep = 2;
+      }
+      const dom = parts.slice(-keep).join('.');
       return u.protocol + '//api.' + dom;
     } catch (e) { return ''; }
   }
@@ -1572,37 +1701,51 @@
   const STOP_PREFIXES = [
     'HD', 'FHD', 'UHD', 'SD', 'DVD', 'BT', 'MP4', 'CD', 'PART',
     'X264', 'H264', 'X265', 'H265', // quality, codec and container spellings
-    'EP', 'VOL', 'ID', 'NO' // ordinary words a number follows in post text
+    'EP', 'VOL', 'ID', 'NO', // ordinary words a number follows in post text
+    'PPV' // follows the FC2 product prefix, never a code on its own
   ];
   
   // prefix: 2-8 characters, a letter first, digits allowed after it (T28-123
   // matches); a digit-first prefix (300MIUM-001, 1PONDO-…) never matches — a
-  // known miss. id: 2-6 digits and an optional letter
+  // known miss. id: 2-6 digits and an optional letter. FC2 uses lookarounds
+  // on both sides so a slug/digit run cannot match a truncated id.
   const JAV_RE = /(^|[^A-Za-z0-9/])([A-Za-z][A-Za-z0-9]{1,7}-\d{2,6}[A-Za-z]?)(?=$|[^A-Za-z0-9])/g;
-  const FC2_RE = /FC2(?:[-_ ]?PPV)?[-_ ]?(\d{5,7})/gi;
+  const FC2_RE = /(?<![A-Za-z0-9/])FC2(?:[-_ ]?PPV)?[-_ ]?(\d{5,7})(?![A-Za-z0-9])/gi;
   
   // true when the position sits inside a URL: the whitespace-delimited word
-  // it belongs to starts with a scheme or "www." (link text and autolinks)
+  // it belongs to carries a scheme or "www." (leading punctuation like
+  // brackets/quotes before the scheme is tolerated; link text and autolinks)
   function inUrl(text, at) {
     let start = at;
     while (start > 0 && !/\s/.test(text.charAt(start - 1))) start--;
-    return /^(https?:\/\/|www\.)/i.test(text.slice(start));
+    const word = text.slice(start);
+    return /(?:^|[^A-Za-z0-9])(?:https?:\/\/|www\.)/i.test(word);
   }
   
   // Every code in `text`, first-appearance order, one per id. A kind is
-  // 'jav' ({ id: 'ABC-123' }) or 'fc2' ({ id: '1234567' }).
+  // 'jav' ({ id: 'ABC-123' }) or 'fc2' ({ id: '1234567' }). Both families
+  // skip matches inside URL words, and JAV matches overlapping an FC2 span
+  // (e.g. the PPV-123456 tail of FC2-PPV-123456) are dropped.
   function findCodes(text) {
     const s = String(text || '');
     const found = [];
     const push = (at, kind, id) => found.push({ at, kind, id });
+    const fc2Spans = [];
+    for (const m of s.matchAll(FC2_RE)) {
+      if (inUrl(s, m.index)) continue;
+      fc2Spans.push({ at: m.index, end: m.index + m[0].length });
+      push(m.index, 'fc2', m[1]);
+    }
     for (const m of s.matchAll(JAV_RE)) {
       const id = m[2].toUpperCase();
       const prefix = id.slice(0, id.indexOf('-'));
       if (STOP_PREFIXES.indexOf(prefix) !== -1) continue;
-      if (inUrl(s, m.index)) continue; // a hyphenated slug inside a link text
-      push(m.index + m[1].length, 'jav', id);
+      const at = m.index + m[1].length;
+      if (inUrl(s, at)) continue; // a hyphenated slug inside a link text / URL
+      const end = at + m[2].length;
+      if (fc2Spans.some((f) => at < f.end && end > f.at)) continue; // inside an FC2 code
+      push(at, 'jav', id);
     }
-    for (const m of s.matchAll(FC2_RE)) push(m.index, 'fc2', m[1]);
     found.sort((a, b) => a.at - b.at);
     const out = [];
     const seen = new Set();
@@ -6243,16 +6386,31 @@
           const spin = uiSpinner({ label: 'Loading album' });
           const fail = uiEl({ tag: 'div', className: 'xft-album-fail', attrs: { hidden: '' }, children: [
             uiText({ value: "Couldn't load" }),
-            uiButton({ label: 'Retry', icon: 'refresh-cw', variant: 'ghost', size: 'sm', title: 'Try this album again', onClick: (e) => { e.stopPropagation(); retryAlbum(url0); } })
+            uiButton({ label: 'Retry', icon: 'refresh-cw', variant: 'ghost', size: 'sm', title: 'Try this album again', onClick: (e) => {
+              e.stopPropagation();
+              paint('loading', 0);
+              retryAlbum(url0);
+              // re-register on the fresh inflight so a successful retry paints THIS tile
+              ensureAlbum(url0, apply);
+            } })
           ] });
-          const tile = uiEl({ tag: 'div', className: 'xft-vtile xft-album-tile', children: [chip, cnt, spin, fail] });
+          // resolved-empty is its own state: no error copy, no Retry button
+          const empty = uiEl({ tag: 'div', className: 'xft-album-empty', attrs: { hidden: '' }, children: [
+            uiText({ value: 'No files' })
+          ] });
+          const tile = uiEl({ tag: 'div', className: 'xft-vtile xft-album-tile', children: [chip, cnt, spin, fail, empty] });
           const label = uiText({ className: 'xft-cell-label', value: '#' + it.pos + ' ' + albumName });
           cell.append(tile, label);
-          const paint = (st, n) => { // 'loading' | 'ok' | 'failed'
+          const paint = (st, n) => { // 'loading' | 'ok' | 'failed' | 'empty'
             spin.ui({ hidden: st !== 'loading' });
             cnt.ui({ attrs: { hidden: st === 'ok' ? null : '' } });
             if (st === 'ok' && cntText.ui().value !== n + ' files') cntText.ui({ value: n + ' files' });
             fail.ui({ attrs: { hidden: st === 'failed' ? null : '' } });
+            empty.ui({ attrs: { hidden: st === 'empty' ? null : '' } });
+          };
+          const apply = (ch) => {
+            const st = albumResultState(ch);
+            paint(st, st === 'ok' ? ch.length : 0);
           };
           paint('loading');
           cell.addEventListener('click', () => { try { window.open(url0, '_blank', 'noopener'); } catch (e) {} });
@@ -6260,8 +6418,9 @@
           // synchronously; an expansion in flight queues it). No isConnected
           // guard: a cell is built BEFORE it is attached, so a synchronous
           // answer must paint a detached cell or it stays on the spinner for
-          // good (the 0.42.0 probe caught exactly that)
-          ensureAlbum(url0, (ch) => { paint(ch && ch.length ? 'ok' : 'failed', ch ? ch.length : 0); });
+          // good (the 0.42.0 probe caught exactly that). [] (resolved-empty)
+          // paints the empty state; null (failure) keeps "Couldn't load" + Retry.
+          ensureAlbum(url0, apply);
           return cell;
         }
         const isVideo = it.kind === 'video' || it.kind === 'embed';
@@ -7615,7 +7774,7 @@
       const albumInflight = new Map();
       const albumCooldown = new Map();
       const ALBUM_TTL_MS = 6 * 3600 * 1000;
-      const ALBUM_MAX_PAGES = 10;
+      const ALBUM_MAX_PAGES = ALBUM_WALK_MAX_PAGES;
       function saveAlbumStore() {
         const keys = Object.keys(albumStore);
         if (keys.length > 40) {
@@ -7655,7 +7814,8 @@
         // behind the scroll-idle gate: an expansion landing mid-scroll must
         // not yank the grid under the user
         if (panelIsOpen() && panelTab === 'media') { lastPanelSignature = ''; deferGridRebuild(); }
-        for (const fn of q) fn(children && children.length ? children : null);
+        // callback contract: [] = confirmed empty, null = fetch failure
+        for (const fn of q) fn(children === null || children === undefined ? null : children);
       }
       // Album API page fetch with STATUS split (0.26.1): 404/410 = the host
       // has no such API (permanent — caller resolves the album, [] children
@@ -7709,11 +7869,15 @@
       // are FETCH failures (cooldown); a valid folder with zero media is a
       // resolved-empty album (US-001 semantics apply).
       const gofileTokens = new Map(); // apiOrigin -> guest token
-      function expandGofileAlbum(url, onErr) {
+      function expandGofileAlbum(url) {
         const api = (typeof window !== 'undefined' && window.__XFT_GOFILE_API_FOR_TESTS) || gofileApiOrigin(url);
         let id = '';
         try { id = new URL(url).pathname.split('/').pop() || ''; } catch (e) {}
-        if (!api || !id) { onErr(); return; }
+        // every failure path drops the cached guest token (SPEC-05 error
+        // callback covers HTTP/network failures too), so the cooldown retry
+        // re-authenticates instead of replaying a dead token all session
+        const fail = () => { if (api) gofileTokens.delete(api); albumDone(url, null, true, ''); };
+        if (!api || !id) { fail(); return; }
         const salt = settings.gofileSalt || GOFILE_WT_SALT;
         // header auth (0.29): ?wt= died (error-token). X-Website-Token buckets
         // by 4h — recompute per request from the cached token so a session
@@ -7740,20 +7904,19 @@
               // parse failure -> cooldown; the token may be stale/rotated —
               // drop it so the post-cooldown retry re-authenticates instead
               // of cooldown-looping all session
-              gofileTokens.delete(api);
-              albumDone(url, null, true, '');
+              fail();
             } else if (p.error === 'error-notFound') albumDone(url, [], true, ''); // dead link: resolved-empty
-            else if (p.error) { gofileTokens.delete(api); albumDone(url, null, true, ''); } // error-token / notPremium / …: cooldown + fresh auth next round
+            else if (p.error) fail(); // error-token / notPremium / …: cooldown + fresh auth next round
             else albumDone(url, p.children, true, p.name);
-          }, onErr);
+          }, fail);
         };
         if (gofileTokens.has(api)) { walk(gofileTokens.get(api)); return; }
         gmPostJson(gofileAccountsUrl(api), {}, (t) => {
           const tok = parseGofileAccounts(t);
-          if (!tok) { albumDone(url, null, true, ''); return; }
+          if (!tok) { fail(); return; }
           gofileTokens.set(api, tok);
           walk(tok);
-        }, onErr);
+        }, fail);
       }
       // one JSON GET with status split + the 403 referer ladder (0.27): hot-
       // link-walled API families 403 the FORUM referer a page-context fetch
@@ -7810,20 +7973,35 @@
         try { origin = new URL(url).origin; } catch (e) {}
         if (!origin || !ids.length) { albumDone(url, null, true, ''); return; }
         const api = origin;
+        // bounded walk (M5): cap ids and logical requests; beyond the cap the
+        // partial result stays session-only (never persisted in the album store)
+        const bound = boundAlbumWalk(ids);
+        const list = bound.ids;
+        const maxReqs = ALBUM_WALK_MAX_REQUESTS;
+        let reqs = 0;
+        let stopped = false;
         const kids = [];
         const seen = new Set();
         let i = 0;
+        const finish = () => {
+          const partial = bound.truncated || stopped;
+          if (!kids.length) albumDone(url, null, true, '');
+          else albumDone(url, kids, !partial && kids.length === ids.length, title || '');
+        };
         const step = () => {
-          if (i >= ids.length) {
-            if (!kids.length) albumDone(url, null, true, '');
-            else albumDone(url, kids, kids.length === ids.length, title || '');
-            return;
-          }
-          const id = ids[i++];
+          if (stopped) return;
+          if (i >= list.length) { finish(); return; }
+          if (reqs >= maxReqs) { stopped = true; finish(); return; }
+          const id = list[i++];
+          reqs++;
           cyberJsonGet(api + '/api/file/info/' + encodeURIComponent(id), origin, (t) => {
+            if (stopped) return;
             const info = parseCyberdropFileinfo(t);
             if (!info) { step(); return; }
+            if (reqs >= maxReqs) { stopped = true; finish(); return; }
+            reqs++;
             cyberJsonGet(info.authUrl, origin, (t2) => {
+              if (stopped) return;
               const direct = parseCyberdropAuth(t2);
               if (direct && !seen.has(direct)) {
                 seen.add(direct);
@@ -7845,7 +8023,7 @@
           if (kids.length) { albumDone(url, kids, true, parseAlbumTitle(text)); return; }
           // gofile-shaped SPA shell: content API walk, not the /api/albums one
           if (isFileDPageUrl(url) && albumHostMatches(url, settings.albumHosts)) {
-            expandGofileAlbum(url, () => albumDone(url, null, true, ''));
+            expandGofileAlbum(url);
             return;
           }
           // cyberdrop-shaped server-rendered anchors: per-file info walk (the
@@ -7858,7 +8036,7 @@
           const seen = new Set();
           let nm = '';
           const step = (page) => {
-            if (page > ALBUM_MAX_PAGES) { albumDone(url, acc, true, nm); return; }
+            if (page > ALBUM_MAX_PAGES) { albumDone(url, acc, false, nm); return; } // page cap: partial stays session-only
             fetchAlbumApiPage(url, page, (t) => {
               const p = parseAlbumApiResponse(t);
               if (p) {
@@ -7874,7 +8052,7 @@
         }, () => {
           // page GET failed outright — gofile hosts still deserve the API try
           if (isFileDPageUrl(url) && albumHostMatches(url, settings.albumHosts)) {
-            expandGofileAlbum(url, () => albumDone(url, null, true, ''));
+            expandGofileAlbum(url);
             return;
           }
           fetchAlbumApiPage(url, 1, (t) => {
@@ -8192,6 +8370,15 @@
   }
 
   function sukPump() {
+    // a stop drains the WHOLE queue regardless of concurrency slots: queued
+    // strips move straight to 'limited' (callers render once after this)
+    if (sukIsStopped()) {
+      while (sukQueue.length) {
+        const job = sukQueue.shift();
+        if (job.st.state !== 'limited') job.st.state = 'limited';
+      }
+      return;
+    }
     while (sukInFlight < SUK_CONCURRENCY && sukQueue.length) {
       const job = sukQueue.shift();
       if (sukIsStopped()) { job.st.state = 'limited'; continue; }
@@ -8210,19 +8397,25 @@
           job.st.state = rows.length ? 'ok' : 'none';
           job.st.torrents = rows;
         } else job.st.state = 'error';
-        sukRenderOpen();
+        // drain the queue FIRST so the single render pass reflects every
+        // queued strip that a 429/503 just flipped to 'limited'
         sukPump();
+        sukRenderOpen();
       });
     }
   }
 
   // The state of one code, starting its search when it has none yet. A
-  // finished state (ok / none) is kept for the page; error and rate-limit
-  // states are retried on the next ask.
+  // finished state (ok / none) is kept for the page; error states retry on
+  // the next ask; a limited state sticks while the stop window is active and
+  // retries once it has elapsed.
   function sukLookup(code) {
     const k = codeKey(code);
     const cur = sukState.get(k);
-    if (cur && cur.state !== 'error' && cur.state !== 'limited') return cur;
+    if (cur && cur.state !== 'error') {
+      if (cur.state === 'limited' && !sukIsStopped()) { /* stop expired -> retry below */ }
+      else return cur;
+    }
     const cached = sukStore[k];
     if (cached && Array.isArray(cached.t)) {
       const ttl = cached.t.length ? SUK_HIT_TTL_MS : SUK_NONE_TTL_MS;
@@ -8231,6 +8424,11 @@
         sukState.set(k, hit);
         return hit;
       }
+    }
+    if (sukIsStopped()) {
+      const lim = { state: 'limited', torrents: [] };
+      sukState.set(k, lim);
+      return lim;
     }
     const st = { state: 'loading', torrents: [] };
     sukState.set(k, st);
@@ -8293,6 +8491,9 @@
     if (wrap) {
       const hidden = wrap.hasAttribute('hidden');
       wrap.ui({ attrs: { hidden: hidden ? null : '' } });
+      // reopening refreshes the strip from the state map: finished states stay
+      // put, and an elapsed rate-limit window retries on demand
+      if (hidden) sukRender(wrap, sukCodesOf.get(wrap) || codes);
       return;
     }
     wrap = uiEl({ tag: 'div', className: 'xft-rwrap xft-suk' });
