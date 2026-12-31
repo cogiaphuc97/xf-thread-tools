@@ -605,20 +605,59 @@ function jobsFixture() {
   ];
 }
 
-test('tkBuildDownloadJobs: every item becomes a job, deterministic dir/name/entry', () => {
+test('tkBuildDownloadJobs: flat default puts items under Videos/Pics with post id + index names', () => {
   const { jobs, total } = tkBuildDownloadJobs(jobsFixture());
   assert.equal(total, 5);
   assert.equal(jobs.length, 5);
   assert.deepEqual(jobs.map((j) => j.key), ['7000000000000000001:0', '7000000000000000002:0', '7000000000000000002:1', '7000000000000000002:2', '7000000000000000003:0']);
   assert.deepEqual(jobs.map((j) => j.kind), ['video', 'image', 'image', 'image', 'video']);
-  assert.deepEqual(jobs.map((j) => j.name), ['01.mp4', '01.jpg', '02.jpg', '03.jpg', '01.mp4']);
-  assert.deepEqual(jobs.map((j) => j.dir), ['post_7000000000000000001', 'post_7000000000000000002', 'post_7000000000000000002', 'post_7000000000000000002', 'post_7000000000000000003']);
+  assert.deepEqual(jobs.map((j) => j.name), [
+    'post_7000000000000000001_01.mp4',
+    'post_7000000000000000002_01.jpg',
+    'post_7000000000000000002_02.jpg',
+    'post_7000000000000000002_03.jpg',
+    'post_7000000000000000003_01.mp4'
+  ]);
+  assert.deepEqual(jobs.map((j) => j.dir), ['Videos', 'Pics', 'Pics', 'Pics', 'Videos']);
   assert.deepEqual(jobs.map((j) => j.entry), [
-    'post_7000000000000000001/01.mp4',
-    'post_7000000000000000002/01.jpg',
-    'post_7000000000000000002/02.jpg',
-    'post_7000000000000000002/03.jpg',
-    'post_7000000000000000003/01.mp4'
+    'Videos/post_7000000000000000001_01.mp4',
+    'Pics/post_7000000000000000002_01.jpg',
+    'Pics/post_7000000000000000002_02.jpg',
+    'Pics/post_7000000000000000002_03.jpg',
+    'Videos/post_7000000000000000003_01.mp4'
+  ]);
+  assert.equal(jobs.every((j) => j.entry === j.dir + '/' + j.name), true);
+  assert.equal(jobs.some((j) => /^post_/.test(j.dir)), false);
+  for (let i = 0; i < 4; i++) {
+    assert.equal(jobs[i].error, undefined);
+    assert.ok(jobs[i].candidates.length > 0);
+  }
+  assert.deepEqual(jobs[4].candidates, []);
+  assert.equal(jobs[4].error, 'no clean source');
+  const zero = tkBuildDownloadJobs(jobsFixture(), { groupByPost: 0 });
+  const off = tkBuildDownloadJobs(jobsFixture(), { groupByPost: false });
+  assert.deepEqual(zero.jobs.map((j) => j.entry), jobs.map((j) => j.entry));
+  assert.deepEqual(off.jobs.map((j) => j.entry), jobs.map((j) => j.entry));
+});
+
+test('tkBuildDownloadJobs: grouped mode creates post folders with Videos/Pics inside', () => {
+  const { jobs, total } = tkBuildDownloadJobs(jobsFixture(), { groupByPost: 1 });
+  assert.equal(total, 5);
+  assert.deepEqual(jobs.map((j) => j.key), ['7000000000000000001:0', '7000000000000000002:0', '7000000000000000002:1', '7000000000000000002:2', '7000000000000000003:0']);
+  assert.deepEqual(jobs.map((j) => j.name), ['01.mp4', '01.jpg', '02.jpg', '03.jpg', '01.mp4']);
+  assert.deepEqual(jobs.map((j) => j.dir), [
+    'post_7000000000000000001/Videos',
+    'post_7000000000000000002/Pics',
+    'post_7000000000000000002/Pics',
+    'post_7000000000000000002/Pics',
+    'post_7000000000000000003/Videos'
+  ]);
+  assert.deepEqual(jobs.map((j) => j.entry), [
+    'post_7000000000000000001/Videos/01.mp4',
+    'post_7000000000000000002/Pics/01.jpg',
+    'post_7000000000000000002/Pics/02.jpg',
+    'post_7000000000000000002/Pics/03.jpg',
+    'post_7000000000000000003/Videos/01.mp4'
   ]);
   for (let i = 0; i < 4; i++) {
     assert.equal(jobs[i].error, undefined);
@@ -626,46 +665,85 @@ test('tkBuildDownloadJobs: every item becomes a job, deterministic dir/name/entr
   }
   assert.deepEqual(jobs[4].candidates, []);
   assert.equal(jobs[4].error, 'no clean source');
+  const on = tkBuildDownloadJobs(jobsFixture(), { groupByPost: true });
+  assert.deepEqual(on.jobs.map((j) => j.entry), jobs.map((j) => j.entry));
 });
 
-test('tkBuildDownloadJobs: keys intersection and postId scope', () => {
+test('tkBuildDownloadJobs: keys intersection and postId scope work in both modes', () => {
   const posts = jobsFixture();
   const picked = tkBuildDownloadJobs(posts, { keys: ['7000000000000000002:2', '7000000000000000002:0'] });
   assert.equal(picked.total, 2);
   assert.deepEqual(picked.jobs.map((j) => j.key), ['7000000000000000002:0', '7000000000000000002:2']);
-  assert.deepEqual(picked.jobs.map((j) => j.name), ['01.jpg', '03.jpg']);
+  assert.deepEqual(picked.jobs.map((j) => j.name), ['post_7000000000000000002_01.jpg', 'post_7000000000000000002_03.jpg']);
+  assert.deepEqual(picked.jobs.map((j) => j.entry), ['Pics/post_7000000000000000002_01.jpg', 'Pics/post_7000000000000000002_03.jpg']);
+
+  const pickedGrouped = tkBuildDownloadJobs(posts, { keys: ['7000000000000000002:2', '7000000000000000002:0'], groupByPost: 1 });
+  assert.equal(pickedGrouped.total, 2);
+  assert.deepEqual(pickedGrouped.jobs.map((j) => j.key), ['7000000000000000002:0', '7000000000000000002:2']);
+  assert.deepEqual(pickedGrouped.jobs.map((j) => j.entry), ['post_7000000000000000002/Pics/01.jpg', 'post_7000000000000000002/Pics/03.jpg']);
 
   const scoped = tkBuildDownloadJobs(posts, { postId: '7000000000000000002' });
   assert.equal(scoped.total, 3);
   assert.deepEqual(scoped.jobs.map((j) => j.key), ['7000000000000000002:0', '7000000000000000002:1', '7000000000000000002:2']);
+  assert.deepEqual(scoped.jobs.map((j) => j.entry), [
+    'Pics/post_7000000000000000002_01.jpg',
+    'Pics/post_7000000000000000002_02.jpg',
+    'Pics/post_7000000000000000002_03.jpg'
+  ]);
 
   const none = tkBuildDownloadJobs(posts, { keys: [] });
   assert.deepEqual(none, { jobs: [], total: 0 });
 });
 
-test('tkBuildDownloadJobs: dedups keys, sanitizes post dir, keeps no-candidate job', () => {
+test('tkBuildDownloadJobs: dedups keys, sanitizes segments without traversal, keeps no-candidate job', () => {
   const item = { key: 'a/b:0', postId: 'a/b', index: 0, kind: 'image', candidates: [], playable: null, hasCleanSource: false };
   const posts = [
     { id: 'a/b', handle: 'u', createTime: 0, items: [item, item] },
     { id: 'a/b', handle: 'u', createTime: 0, items: [item] }
   ];
-  const { jobs, total } = tkBuildDownloadJobs(posts);
-  assert.equal(total, 1);
-  assert.equal(jobs[0].dir, 'post_a_b');
-  assert.equal(jobs[0].entry, 'post_a_b/01.jpg');
-  assert.equal(jobs[0].error, 'no clean source');
-  assert.deepEqual(jobs[0].candidates, []);
+  const flat = tkBuildDownloadJobs(posts);
+  assert.equal(flat.total, 1);
+  assert.equal(flat.jobs[0].dir, 'Pics');
+  assert.equal(flat.jobs[0].name, 'post_a_b_01.jpg');
+  assert.equal(flat.jobs[0].entry, 'Pics/post_a_b_01.jpg');
+  assert.equal(flat.jobs[0].error, 'no clean source');
+  assert.deepEqual(flat.jobs[0].candidates, []);
+
+  const grouped = tkBuildDownloadJobs(posts, { groupByPost: 1 });
+  assert.equal(grouped.total, 1);
+  assert.equal(grouped.jobs[0].dir, 'post_a_b/Pics');
+  assert.equal(grouped.jobs[0].name, '01.jpg');
+  assert.equal(grouped.jobs[0].entry, 'post_a_b/Pics/01.jpg');
+  assert.equal(grouped.jobs[0].error, 'no clean source');
+  assert.deepEqual(grouped.jobs[0].candidates, []);
+
+  const evil = { key: '../evil:0', postId: '../evil/x', index: 0, kind: 'video', candidates: [] };
+  const evilPosts = [{ id: '../evil/x', handle: 'u', createTime: 0, items: [evil] }];
+  const evilFlat = tkBuildDownloadJobs(evilPosts);
+  const evilGrouped = tkBuildDownloadJobs(evilPosts, { groupByPost: 1 });
+  assert.equal(evilFlat.jobs[0].entry, 'Videos/post_evil_x_01.mp4');
+  assert.equal(evilGrouped.jobs[0].entry, 'post_evil_x/Videos/01.mp4');
+  for (const j of [evilFlat.jobs[0], evilGrouped.jobs[0]]) {
+    assert.ok(j.entry.split('/').every((s) => s && s !== '.' && s !== '..'));
+    assert.ok(j.entry.indexOf('..') < 0 && j.entry.indexOf('\\') < 0 && j.entry.charAt(0) !== '/');
+  }
 });
 
-test('tkZipName: safe outer filename from handle/postId/siteTag, no caption', () => {
-  assert.deepEqual(tkZipName({ handle: 'demo_user' }), { zipName: '[Site] @demo_user - media.zip' });
-  assert.deepEqual(tkZipName({ handle: 'demo_user', postId: '701' }), { zipName: '[Site] @demo_user - 701.zip' });
-  assert.deepEqual(tkZipName({ handle: 'demo_user', postId: '701', siteTag: 'Tok' }), { zipName: '[Tok] @demo_user - 701.zip' });
-  assert.deepEqual(tkZipName({ postId: '701' }), { zipName: '[Site] 701.zip' });
-  assert.deepEqual(tkZipName({}), { zipName: '[Site] media.zip' });
-  assert.deepEqual(tkZipName({ handle: '@demo_user', id: '88' }), { zipName: '[Site] @demo_user - 88.zip' });
-  assert.deepEqual(tkZipName({ handle: 'bad|name', siteTag: 'A/B' }), { zipName: '[AB] @badname - media.zip' });
+test('tkZipName: clean TikTok zip names from handle/postId, sanitized, no caption or site tag', () => {
+  assert.deepEqual(tkZipName({ handle: 'demo_user' }), { zipName: '@demo_user - TikTok.zip' });
+  assert.deepEqual(tkZipName({ handle: 'demo_user', postId: '701' }), { zipName: '@demo_user - 701 - TikTok.zip' });
+  assert.deepEqual(tkZipName({ handle: 'demo_user', postId: '701', siteTag: 'Tok' }), { zipName: '@demo_user - 701 - TikTok.zip' });
+  assert.deepEqual(tkZipName({ postId: '701' }), { zipName: '701 - TikTok.zip' });
+  assert.deepEqual(tkZipName({}), { zipName: 'TikTok.zip' });
+  assert.deepEqual(tkZipName({ siteTag: 'Tok' }), { zipName: 'TikTok.zip' });
+  assert.deepEqual(tkZipName({ handle: '   ', postId: '  ' }), { zipName: 'TikTok.zip' });
+  assert.deepEqual(tkZipName({ handle: '@demo_user', id: '88' }), { zipName: '@demo_user - 88 - TikTok.zip' });
+  assert.deepEqual(tkZipName({ handle: 'bad|name', postId: 'a/b', siteTag: 'A/B' }), { zipName: '@badname - ab - TikTok.zip' });
+  assert.deepEqual(tkZipName({ handle: '[tag]demo', postId: '70 1' }), { zipName: '@demo - 70 1 - TikTok.zip' });
   const withCaption = tkZipName({ handle: 'u', caption: 'secret caption', desc: 'hidden' });
+  assert.deepEqual(withCaption, { zipName: '@u - TikTok.zip' });
   assert.equal(withCaption.zipName.includes('secret'), false);
-  assert.equal(withCaption.zipName.endsWith('.zip'), true);
+  assert.equal(withCaption.zipName.includes('hidden'), false);
+  assert.equal(withCaption.zipName.includes('[Site]'), false);
+  assert.equal(withCaption.zipName.includes(' - media'), false);
 });

@@ -346,13 +346,6 @@ function tkUiBuildEntries() {
   return { entries: entries, items: items };
 }
 
-function tkUiSiteTag() {
-  try {
-    if (typeof siteTagFromHost === 'function' && typeof location !== 'undefined') return siteTagFromHost(location.hostname);
-  } catch (e) { /* ignore */ }
-  return 'Site';
-}
-
 function tkUiDetailUrl(it) {
   if (!it) return '';
   if (it.kind === 'video') {
@@ -832,9 +825,9 @@ function tkUiDownload(scope) {
   const route = tkHub.route || {};
   const handle = (tkHub.profile && tkHub.profile.handle) || route.handle || '';
   const postId = (route.kind === 'post' || route.kind === 'embed') ? (route.postId || '') : '';
-  const siteTag = tkUiSiteTag();
-  const plan = tkBuildDownloadJobs(tkUiHubPosts(), { keys: keys, handle: handle, siteTag: siteTag });
-  const z = tkZipName({ handle: handle, postId: postId, siteTag: siteTag });
+  const groupByPost = tkUiSettings().groupByPost;
+  const plan = tkBuildDownloadJobs(tkUiHubPosts(), { keys: keys, handle: handle, groupByPost: groupByPost });
+  const z = tkZipName({ handle: handle, postId: postId });
   const zipName = z && z.zipName ? z.zipName : 'media.zip';
   let called = false;
   let engine = '';

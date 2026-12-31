@@ -39,7 +39,8 @@ Works on public TikTok web pages while logged out; no account is required and no
 - Videos use **clean playback streams only** (`bitrateInfo`/`playAddr` shapes); the watermarked download field is never a candidate and never a fallback. The best resolution/bitrate wins with H.264 preferred for playback; alternative clean candidates remain as a fallback ladder.
 - Images pick the largest/original URL candidates (never thumbnails); each carousel slide is its own download item.
 - Items whose only source is watermarked fail visibly as **no clean source**; nothing is silently skipped or substituted.
-- Downloads use the TikTok engine with the same invariants as the XenForo downloader: zip entries are `post_<id>/<NN>.<ext>` (`NN` zero-padded, `.mp4` for videos and `.jpg` for images), with the 1 GB split-part cap, 4 GB archive/entry ceilings and the same visible failure reasons. **Stop** cancels; **Retry failed** / **Retry remaining** resume after a stop or partial run.
+- Zip names are clean and derived from the current view only: `@handle - <postId> - TikTok.zip` when both are known, `@handle - TikTok.zip` for a profile, `<postId> - TikTok.zip` for a post id alone, or `TikTok.zip` otherwise. Captions and host-derived site tags are never included.
+- Downloads use the TikTok engine with the same invariants as the XenForo downloader: the archive layout follows the current **Grid layout** mode at click time. **Flat** mode (default) creates exactly two top-level folders, `Videos/` and `Pics/`, with entries `Videos/post_<postId>_<NN>.mp4` and `Pics/post_<postId>_<NN>.jpg` (`NN` zero-padded) and no per-post folders. **Group by post** mode creates per-post folders with `post_<postId>/Videos/<NN>.mp4` and `post_<postId>/Pics/<NN>.jpg`. Both layouts keep the 1 GB split-part cap, 4 GB archive/entry ceilings and the same visible failure reasons. **Stop** cancels; **Retry failed** / **Retry remaining** resume after a stop or partial run.
 
 **TikTok settings** (GM storage key `xfThreadTools:tkSettings`, separate from the XenForo `xfThreadTools:settings` object):
 
@@ -48,7 +49,7 @@ Works on public TikTok web pages while logged out; no account is required and no
 | `dismissLoginWall` | `1` | `1` = dismiss login-wall overlays on public pages; `0` = leave the page untouched. Never bypasses login/private/challenge/region gates. |
 | `autoScan` | `1` | `1` = start the profile scan on the first panel open; `0` = wait for **Scan**. Never scans on page load. |
 | `maxPosts` | `0` | Per-scan post cap; `0` = scan until the safety caps. Clamped to `0..TK_SCAN_MAX_POSTS`. |
-| `groupByPost` | `0` | Grid display mode: `0` = flat grid across all posts (default); `1` = group by post with post headers and counts. Also switchable from the toolbar **Grid layout** menu. |
+| `groupByPost` | `0` | Grid display mode: `0` = flat grid across all posts (default); `1` = group by post with post headers and counts. Also controls bulk-download folder layout (`Videos/` + `Pics/` in flat mode, `post_<id>/Videos/` and `post_<id>/Pics/` in grouped mode) and is switchable from the toolbar **Grid layout** menu. |
 
 Safety caps: `TK_SCAN_MAX_POSTS = 10000` posts, `TK_SCAN_MAX_ITEMS = 100000` items, `TK_SCAN_MAX_ITEMS_PER_POST = 100` items per post. Media and scan results are session-only; only the settings above persist in GM storage.
 

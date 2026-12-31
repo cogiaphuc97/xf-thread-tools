@@ -729,14 +729,50 @@ async function main() {
       const vd = vidDl.lastDownload;
       const sd = selDl.lastDownload;
       const stubUsed = !!(ad && ad.engine === 'stub');
-      check('5 filters + download: Download all/selected build jobs over current filtered/selected items, zip name, no hidden jobs, stub receives them',
-        done.ok && !!ad && ad.total === 12 && ad.jobs.length === 12 && /\.zip$/.test(ad.zipName) && /@demo_user/.test(ad.zipName)
-          && !!vd && vd.total === 3 && vd.jobs.length === 3 && vd.jobs.every((j) => j.kind === 'video' && !/watermark|download/i.test(JSON.stringify(j.candidates)))
-          && !!sd && sd.total === 2 && sd.jobs.length === 2 && sd.jobs.every((j) => j.kind === 'image' && selS.selected.indexOf(j.key) >= 0)
-          && (!stubUsed || (stub1.length === 1 && stub2.length === 2 && stub3.length === 3 && stub2[1].jobs.length === 3 && stub3[2].jobs.length === 2 && !!stub3[2].opts.zipName))
+      const flatEntries = ad ? ad.jobs.map((j) => j.entry) : [];
+      const flatOk = !!ad && ad.jobs.length === 12
+        && ad.jobs.every((j) => /^(Videos|Pics)\/post_\d+_\d{2}\.(mp4|jpg)$/.test(j.entry)
+          && j.dir === (j.kind === 'video' ? 'Videos' : 'Pics')
+          && j.name === 'post_' + j.postId + '_' + String(j.index + 1).padStart(2, '0') + (j.kind === 'video' ? '.mp4' : '.jpg')
+          && j.entry === j.dir + '/' + j.name)
+        && ad.jobs.filter((j) => j.kind === 'video').length === 3
+        && ad.jobs.filter((j) => j.kind === 'image').length === 9
+        && new Set(flatEntries).size === 12;
+      check('5 filters + download: Download all/selected build jobs over current filtered/selected items, clean zip name, flat Videos/Pics entries, no hidden jobs, stub receives them',
+        done.ok && !!ad && ad.total === 12 && ad.jobs.length === 12 && ad.zipName === '@demo_user - TikTok.zip' && flatOk
+          && !!vd && vd.total === 3 && vd.jobs.length === 3 && vd.zipName === '@demo_user - TikTok.zip' && vd.jobs.every((j) => j.kind === 'video' && j.entry === 'Videos/' + j.name && !/watermark|download/i.test(JSON.stringify(j.candidates)))
+          && !!sd && sd.total === 2 && sd.jobs.length === 2 && sd.zipName === '@demo_user - TikTok.zip' && sd.jobs.every((j) => j.kind === 'image' && j.entry === 'Pics/' + j.name && selS.selected.indexOf(j.key) >= 0)
+          && (!stubUsed || (stub1.length === 1 && stub2.length === 2 && stub3.length === 3 && stub2[1].jobs.length === 3 && stub3[2].jobs.length === 2 && stub1[0].opts.zipName === '@demo_user - TikTok.zip' && stub3[2].opts.zipName === '@demo_user - TikTok.zip'))
           && selBtns.selHidden === false && hiddenSelBtns.selDisabled === true
           && hiddenRes === null && callsAfter === callsBefore,
-        { done: done.ok, all: ad && { total: ad.total, zip: ad.zipName, engine: ad.engine }, vid: vd && { total: vd.total, keys: vd.keys }, sel: sd && { total: sd.total, keys: sd.keys, sel: selS.selected }, stubUsed, stubLens: [stub1.length, stub2.length, stub3.length], selBtns, hiddenSelBtns, hiddenRes, calls: [callsBefore, callsAfter] });
+        { done: done.ok, all: ad && { total: ad.total, zip: ad.zipName, engine: ad.engine, flatOk }, vid: vd && { total: vd.total, keys: vd.keys, zip: vd.zipName }, sel: sd && { total: sd.total, keys: sd.keys, zip: sd.zipName, sel: selS.selected }, stubUsed, stubLens: [stub1.length, stub2.length, stub3.length], selBtns, hiddenSelBtns, hiddenRes, calls: [callsBefore, callsAfter] });
+      // Switch grid mode to Group by post via toolbar, then download all: nested post folders with Pics/Videos
+      await ev(cdp, '([...document.querySelectorAll("#xft-panel .xft-subtab")].find(b => b.textContent.startsWith("All"))).click()');
+      await sleep(120);
+      await ev(cdp, 'document.querySelector("#xft-panel .xft-tk-toolbar .xft-menu-btn").click()');
+      await sleep(60);
+      await ev(cdp, '([...document.querySelectorAll("#xft-panel .xft-tk-toolbar .xft-fpop button")].find(b => /^Group by post$/.test(b.textContent.trim()))).click()');
+      await sleep(160);
+      const groupState = await ui();
+      await ev(cdp, '([...document.querySelectorAll("#xft-panel .xft-tk-toolbar button")].find(b => /Download all/.test(b.textContent))).click()');
+      await sleep(80);
+      const groupDl = await ui();
+      const stub4 = await ev(cdp, 'window.__XFT_TK_DL_STUB_FOR_TESTS.calls.slice()');
+      const gd = groupDl.lastDownload;
+      const groupEntries = gd ? gd.jobs.map((j) => j.entry) : [];
+      const groupOk = !!gd && gd.total === 12 && gd.jobs.length === 12 && gd.zipName === '@demo_user - TikTok.zip'
+        && gd.jobs.every((j) => /^post_\d+\/(Videos|Pics)\/\d{2}\.(mp4|jpg)$/.test(j.entry)
+          && j.dir === 'post_' + j.postId + '/' + (j.kind === 'video' ? 'Videos' : 'Pics')
+          && j.name === String(j.index + 1).padStart(2, '0') + (j.kind === 'video' ? '.mp4' : '.jpg')
+          && j.entry === j.dir + '/' + j.name)
+        && gd.jobs.filter((j) => j.kind === 'video').length === 3
+        && gd.jobs.filter((j) => j.kind === 'image').length === 9
+        && new Set(groupEntries).size === 12
+        && selS.selected.length === 2 && selS.selected.every((k) => groupState.selected.indexOf(k) >= 0);
+      check('5c grouped download: toolbar Group by post passes current mode; entries are post_<id>/Videos|Pics/<NN>; selection unchanged',
+        groupState && groupState.settings && groupState.settings.groupByPost === 1 && groupOk
+          && (!stubUsed || (stub4.length === 4 && stub4[3].jobs.length === 12 && stub4[3].opts.zipName === '@demo_user - TikTok.zip')),
+        { groupByPost: groupState && groupState.settings && groupState.settings.groupByPost, gd: gd && { total: gd.total, zip: gd.zipName, first: groupEntries[0] }, groupEntries: groupEntries.slice(0, 4), selected: groupState && groupState.selected, selKeys: selS.selected, stubLen: stub4.length });
       await recordConsole('5');
     }
 
