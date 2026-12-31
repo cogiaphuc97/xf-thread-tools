@@ -357,7 +357,7 @@
     function dlRunJob(job, origin) {
       job.state = 'run';
       job.loaded = 0; job.total = 0; job.spd = 0; job.badge = ''; job.errWhy = ''; job.noChunk = false; job._lastP = 0;
-      job.movedPage = false; job.xftNoRef = false;
+      job.movedPage = false; job._movedSrc = null; job.xftNoRef = false;
       const runSeq = dlRunSeq;
       updateDlDash();
       // per-job context: idempotent release, abortable handles, and an
@@ -402,9 +402,9 @@
     function dlAttempt(job, ci, tryN, release, ctx) {
       const seq = dlRunSeq;
       if (!dlIsCurrent(ctx, seq)) { release(); return; }
-      if (tryN === 0) job.xftNoRef = false; // per-candidate referer policy starts fresh
+      if (tryN === 0) { job.xftNoRef = false; job.movedPage = false; job._movedSrc = null; } // per-candidate state starts fresh
       job.loaded = 0; job.total = 0; job._lastP = 0;
-      dlSlotOriginSet(job, dlURLOrigin(job.cands[ci] || ''));
+      dlSlotOriginSet(job, dlURLOrigin(job._movedSrc || job.cands[ci] || ''));
       const failWith = (why, status, retryAfter, clsOverride) => {
         if (!dlIsCurrent(ctx, seq)) { release(); return; }
         const cls = clsOverride || dlFailClass(status);
@@ -425,6 +425,7 @@
           job.noChunk = false;
           job.xftNoRef = false;
           job.movedPage = false;
+          job._movedSrc = null;
           dlAttempt(job, ci + 1, 0, release, ctx);
           return;
         }
@@ -453,8 +454,12 @@
                   if (!dlIsCurrent(ctx, seq)) { release(); return; }
                   job.badge = '';
                   // unresolved/HTML-again is permanent for this candidate —
-                  // retrying the same URL just loops through the move again
+                  // retrying the same URL just loops through the move again.
+                  // A resolved URL keeps the remaining retry budget: a
+                  // transient failure on the resolved stream retries it, not
+                  // the original HTML page.
                   if (!src) { failWith('moved page unresolved', 0, 0, 'perm'); return; }
+                  job._movedSrc = src;
                   stream(src);
                 });
                 return;
@@ -515,6 +520,12 @@
           failWith(r.why || 'failed', r.status | 0, r.retryAfter | 0, r.cls);
         });
       };
+      if (job._movedSrc) {
+        // retry the resolved stream URL directly instead of re-hitting the
+        // original candidate (which answers HTML and would re-resolve/loop)
+        stream(job._movedSrc);
+        return;
+      }
       if (job.page) {
         // landing-page HQ: resolve the original, fall back to the embedded
         job.badge = '…';
@@ -1078,6 +1089,7 @@
         j.state = 'queue';
         j.xftNoRef = false;
         j.movedPage = false;
+        j._movedSrc = null;
         if (o.dirOf) j.dir = o.dirOf(j);
       }
       dlRunSeq++;

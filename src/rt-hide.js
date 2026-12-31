@@ -128,7 +128,7 @@
     // check-hide in XF.ajax GET shape returns {status:'ok', html:{content,css,js}};
     // accept that, a JSON string html, or raw HTML. Retries once on an empty /
     // non-post body (transient challenge or render hiccup).
-    async function hideFetchUnlocked(ctl, postId) {
+    async function hideFetchUnlocked(ctl, postId, halt) {
       const baseUrl = hideCheckHideUrl(ctl, postId);
       const tok = hideCsrfToken();
       const qs = new URLSearchParams();
@@ -137,14 +137,30 @@
       qs.set('_xfRequestUri', location.pathname + location.search);
       if (tok) qs.set('_xfToken', tok);
       const url = baseUrl + '&' + qs.toString();
+      const isHalted = () => !!(halt && halt());
+      const haltRef = { get aborted() { return isHalted(); } };
       for (let attempt = 0; attempt < 3; attempt++) {
+        if (isHalted()) return null;
+        const actl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        let watch = 0;
+        if (actl && halt) {
+          watch = setInterval(() => {
+            if (!isHalted()) return;
+            clearInterval(watch);
+            watch = 0;
+            try { actl.abort(); } catch (e) {}
+          }, 25);
+        }
         try {
           const res = await fetch(url, {
             credentials: 'include',
-            headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+            headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+            signal: actl ? actl.signal : undefined
           });
+          if (isHalted()) return null;
           if (res.ok) {
             const txt = await res.text();
+            if (isHalted()) return null;
             let html = '';
             if (/^\s*\{/.test(txt)) {
               try {
@@ -165,8 +181,9 @@
               }
             }
           }
-        } catch (e) { /* retry once */ }
-        if (attempt < 2) await sleep(attempt === 0 ? 400 : 1200);
+        } catch (e) { /* retry once */ } finally { if (watch) clearInterval(watch); }
+        if (isHalted()) return null;
+        if (attempt < 2) await sleepAbortable(attempt === 0 ? 400 : 1200, haltRef);
       }
       return null;
     }
@@ -214,11 +231,30 @@
     // back to it; when it had none, the site forbids removal, so the last
     // unlocked reaction stays active and the live DOM adopts that state.
     async function hideUnlockPostInner(art, pageN, seq, base, shouldStop, token, extStale, postId) {
-      const stale = () => hideUnlockStale(token) || !!(extStale && extStale());
-      if (stale()) return null;
+      const superseded = () => hideUnlockStale(token) || !!(extStale && extStale());
+      const aborted = () => !!(shouldStop && shouldStop());
+      const stale = () => superseded() || aborted();
+      const haltRef = { get aborted() { return stale(); } };
+      if (superseded()) return null;
       const ctl = hideReactionCtl(art);
       if (!ctl || !hideCsrfToken() || !hideLockedBlocks(art).length) return null;
       const original = hideOriginalReaction(art);
+      // Stop before a new cycle starts: do not run new switches, but a cycle
+      // that a Refresh already superseded may have left a reaction active —
+      // restore it (or let the caller surface the left-active note).
+      if (aborted()) {
+        const carried = hideSupersededActive.get(postId);
+        if (carried == null) return null;
+        hideSupersededActive.delete(postId);
+        let restored = false;
+        if (original != null) {
+          if (String(carried) === String(original)) restored = true;
+          else {
+            try { const back = await hideReactPost(ctl, original); restored = !!(back && back.ok); } catch (e) {}
+          }
+        }
+        return { rec: null, art: null, cur: carried, original: original, changed: true, restored: restored, unlockedRids: [] };
+      }
       const prior = base && base.hideUnlocked;
       if (prior && hideUnlockedFresh(prior, Date.now()) && hiddenBlocksCovered(hideBlockReqLists(art), prior.rids)) return null;
       // a superseded cycle may have switched the server to a reaction before
@@ -256,9 +292,9 @@
           if (stale()) break;
           if (!res || !res.ok) break;
           doneRids.push(rid);
-          if (settings.delayMs > 0) await sleep(settings.delayMs);
+          if (settings.delayMs > 0) await sleepAbortable(settings.delayMs, haltRef);
           if (stale()) break;
-          const next = await hideFetchUnlocked(ctl, postId);
+          const next = await hideFetchUnlocked(ctl, postId, stale);
           if (stale()) break;
           if (!next) break;
           artNow = next.art;
@@ -268,8 +304,8 @@
         }
         // a reaction switch without any unlocked fragment yet: one recovery
         // read while the required reaction is still active (before restore)
-        if (changed && !finalArt && !(shouldStop && shouldStop()) && !stale()) {
-          const rec2 = await hideFetchUnlocked(ctl, postId);
+        if (changed && !finalArt && !stale()) {
+          const rec2 = await hideFetchUnlocked(ctl, postId, stale);
           if (rec2 && !stale()) {
             finalArt = rec2.art;
             artNow = rec2.art;
@@ -283,13 +319,13 @@
         // cycle can continue/restore from the real server state, and let the
         // generation owner take over.
         if (changed && original != null && cur !== original) {
-          if (stale()) {
+          if (superseded()) {
             if (cur != null) hideSupersededActive.set(postId, cur);
           } else {
             try {
               const back = await hideReactPost(ctl, original);
               restoreOk = !!(back && back.ok);
-              if (stale()) {
+              if (superseded()) {
                 if (restoreOk) hideSupersededActive.delete(postId);
                 else if (cur != null) hideSupersededActive.set(postId, cur);
               }
@@ -297,9 +333,9 @@
           }
         } else if (changed && original != null && cur === original) {
           restoreOk = true;
-        } else if (stale() && changed && cur != null) {
+        } else if (superseded() && changed && cur != null) {
           hideSupersededActive.set(postId, cur);
-        } else if (stale() && !changed && carriedInit != null) {
+        } else if (superseded() && !changed && carriedInit != null) {
           hideSupersededActive.set(postId, carriedInit);
         }
       }
@@ -335,15 +371,17 @@
         if (!base) continue;
         try {
           const res = await hideUnlockPost(art, pageN, base.seq || 0, base, shouldStop, token);
-          if ((shouldStop && shouldStop()) || hideUnlockStale(token)) break;
+          if (hideUnlockStale(token)) break; // superseded generation: no writes
+          // same user-visible note as the live path: a fetched-page unlock that
+          // left a required reaction active because none existed before — set
+          // it even when Stop interrupts the cycle before the page lands
+          if (res && hideUnlockLeavesReaction(res)) hub.hideReactionNote = true;
+          if (shouldStop && shouldStop()) break; // stopped: keep note parity, no rec write
           if (res && res.rec) {
             const i = recs.indexOf(base);
             if (i >= 0) recs[i] = res.rec;
             byId.set(pid, res.rec);
           }
-          // same user-visible note as the live path: a fetched-page unlock that
-          // left a required reaction active because none existed before
-          if (hideUnlockLeavesReaction(res)) hub.hideReactionNote = true;
         } catch (e) { /* an unlock failure never fails the page fetch */ }
       }
     }
@@ -367,7 +405,9 @@
       // A forced runFetch sets a new abortRef synchronously BEFORE its clear
       // await; an unclaimed live cycle from the previous generation is stale
       // then too, closing the gap before hideLiveUnlockStart(true) runs.
-      const stale = () => hideUnlockStale(token) || (!run.claimed && !!(hub.abortRef && hub.abortRef !== startAbortRef));
+      const superseded = () => hideUnlockStale(token) || (!run.claimed && !!(hub.abortRef && hub.abortRef !== startAbortRef));
+      const stopped = () => !!(hub.abortRef && hub.abortRef.aborted);
+      const stale = () => superseded() || stopped();
       run.promise = (async () => {
         const page = getCurrentPage();
         const opOnly = hideSiteOpOnly(document);
@@ -382,17 +422,15 @@
           const base = hub.records.get(pid);
           if (!base) continue;
           try {
-            const res = await hideUnlockPost(art, page, base.seq || 0, base, null, token, stale);
-            if (stale()) break;
+            const res = await hideUnlockPost(art, page, base.seq || 0, base, stopped, token, superseded);
+            if (superseded()) break;
+            if (res && hideUnlockLeavesReaction(res)) hub.hideReactionNote = true;
+            if (stopped()) break; // stopped: keep note/restore parity, no stale writes
             if (res && res.rec) {
-              // re-check right before the async writes (the await above may
-              // have outlived a Refresh generation)
-              if (stale()) break;
               hub.records.set(pid, res.rec);
               cachePutPosts([res.rec]);
               changed = true;
             }
-            if (hideUnlockLeavesReaction(res)) hub.hideReactionNote = true;
             if (stale()) break;
             // server keeps an unlocked reaction when none existed before (or
             // the restore failed): mirror that real state onto the live post
@@ -428,7 +466,7 @@
             }
           } catch (e) { /* single-post failure is non-fatal */ }
         }
-        if (changed && !stale()) {
+        if (changed && !superseded()) {
           recordsVersion += 1;
           notify();
         }
