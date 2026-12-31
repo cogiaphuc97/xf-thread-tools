@@ -27,7 +27,7 @@ Works on public TikTok web pages while logged out; no account is required and no
 - The profile scan starts on the first panel open when **Auto-scan profile when panel opens** is on (default), or when you press **Scan**; opening a page alone does not scan.
 - Capture rides the native logged-out public page as you scroll: page `fetch`/XHR JSON responses are observed and passed through untouched, and initial embedded page data is parsed without evaluating page scripts.
 - Collects **every post** and **every item of every post**: a video post contributes 1 item; a photo/carousel post contributes every slide, not just the cover.
-- The grid is grouped by post with item counts, virtualized, and offers All / Videos / Photos filters, selection, and a fullscreen viewer with filmstrip.
+- The grid defaults to a **Flat grid** (one 4-column virtualized grid of all filtered items across posts, no post headers). The toolbar **Grid layout** menu switches to **Group by post**, which recreates the per-post headers (`#postId · N items`) and rows. Both modes offer All / Videos / Photos filters, selection, and a fullscreen viewer with filmstrip.
 - The store is session-only. Reloading rescans; media URLs expire and are never persisted.
 
 **Viewing and login wall:**
@@ -48,6 +48,7 @@ Works on public TikTok web pages while logged out; no account is required and no
 | `dismissLoginWall` | `1` | `1` = dismiss login-wall overlays on public pages; `0` = leave the page untouched. Never bypasses login/private/challenge/region gates. |
 | `autoScan` | `1` | `1` = start the profile scan on the first panel open; `0` = wait for **Scan**. Never scans on page load. |
 | `maxPosts` | `0` | Per-scan post cap; `0` = scan until the safety caps. Clamped to `0..TK_SCAN_MAX_POSTS`. |
+| `groupByPost` | `0` | Grid display mode: `0` = flat grid across all posts (default); `1` = group by post with post headers and counts. Also switchable from the toolbar **Grid layout** menu. |
 
 Safety caps: `TK_SCAN_MAX_POSTS = 10000` posts, `TK_SCAN_MAX_ITEMS = 100000` items, `TK_SCAN_MAX_ITEMS_PER_POST = 100` items per post. Media and scan results are session-only; only the settings above persist in GM storage.
 

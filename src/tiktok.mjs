@@ -6,7 +6,7 @@ export const TK_SETTINGS_KEY = 'xfThreadTools:tkSettings';
 export const TK_SCAN_MAX_POSTS = 10000;
 export const TK_SCAN_MAX_ITEMS = 100000;
 export const TK_SCAN_MAX_ITEMS_PER_POST = 100;
-export const TK_DEFAULT_SETTINGS = { dismissLoginWall: 1, autoScan: 1, maxPosts: 0 };
+export const TK_DEFAULT_SETTINGS = { dismissLoginWall: 1, autoScan: 1, maxPosts: 0, groupByPost: 0 };
 
 function isObj(v) { return v !== null && typeof v === 'object' && !Array.isArray(v); }
 function asArray(v) { return Array.isArray(v) ? v : []; }
@@ -36,7 +36,8 @@ export function tkSettings(raw) {
   return {
     dismissLoginWall: bin(o.dismissLoginWall, TK_DEFAULT_SETTINGS.dismissLoginWall),
     autoScan: bin(o.autoScan, TK_DEFAULT_SETTINGS.autoScan),
-    maxPosts
+    maxPosts,
+    groupByPost: bin(o.groupByPost, TK_DEFAULT_SETTINGS.groupByPost)
   };
 }
 

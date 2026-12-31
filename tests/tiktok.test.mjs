@@ -72,7 +72,7 @@ test('exports match the SPEC-T1 list exactly and constants have exact values', (
   assert.equal(TK_SCAN_MAX_POSTS, 10000);
   assert.equal(TK_SCAN_MAX_ITEMS, 100000);
   assert.equal(TK_SCAN_MAX_ITEMS_PER_POST, 100);
-  assert.deepEqual(TK_DEFAULT_SETTINGS, { dismissLoginWall: 1, autoScan: 1, maxPosts: 0 });
+  assert.deepEqual(TK_DEFAULT_SETTINGS, { dismissLoginWall: 1, autoScan: 1, maxPosts: 0, groupByPost: 0 });
   for (const n of expected.slice(5)) assert.equal(typeof tk[n], 'function', n + ' is exported function');
 });
 
@@ -91,9 +91,22 @@ test('tkSettings: defaults for missing/invalid input', () => {
 });
 
 test('tkSettings: booleans and 0/1 numbers', () => {
-  assert.deepEqual(tkSettings({ dismissLoginWall: false, autoScan: true }), { dismissLoginWall: 0, autoScan: 1, maxPosts: 0 });
-  assert.deepEqual(tkSettings({ dismissLoginWall: 1, autoScan: 0 }), { dismissLoginWall: 1, autoScan: 0, maxPosts: 0 });
-  assert.deepEqual(tkSettings(JSON.stringify({ autoScan: false, maxPosts: 7 })), { dismissLoginWall: 1, autoScan: 0, maxPosts: 7 });
+  assert.deepEqual(tkSettings({ dismissLoginWall: false, autoScan: true }), { dismissLoginWall: 0, autoScan: 1, maxPosts: 0, groupByPost: 0 });
+  assert.deepEqual(tkSettings({ dismissLoginWall: 1, autoScan: 0 }), { dismissLoginWall: 1, autoScan: 0, maxPosts: 0, groupByPost: 0 });
+  assert.deepEqual(tkSettings(JSON.stringify({ autoScan: false, maxPosts: 7 })), { dismissLoginWall: 1, autoScan: 0, maxPosts: 7, groupByPost: 0 });
+});
+
+test('tkSettings: groupByPost accepts 0/1/booleans, invalid or absent falls back to 0', () => {
+  assert.equal(tkSettings({ groupByPost: 0 }).groupByPost, 0);
+  assert.equal(tkSettings({ groupByPost: 1 }).groupByPost, 1);
+  assert.equal(tkSettings({ groupByPost: true }).groupByPost, 1);
+  assert.equal(tkSettings({ groupByPost: false }).groupByPost, 0);
+  assert.equal(tkSettings({ groupByPost: '1' }).groupByPost, 0);
+  assert.equal(tkSettings({ groupByPost: 'true' }).groupByPost, 0);
+  assert.equal(tkSettings({ groupByPost: -1 }).groupByPost, 0);
+  assert.equal(tkSettings({ groupByPost: 2 }).groupByPost, 0);
+  assert.equal(tkSettings({ groupByPost: null }).groupByPost, 0);
+  assert.equal(tkSettings({}).groupByPost, 0);
 });
 
 test('tkSettings: maxPosts integer floor, negative default, clamp to hard cap', () => {

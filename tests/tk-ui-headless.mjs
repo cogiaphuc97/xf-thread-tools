@@ -253,7 +253,11 @@ async function main() {
         const tabs = [...document.querySelectorAll('#xft-panel .xft-subtab')].map((b) => b.textContent);
         const note = document.querySelector('#xft-panel > .xft-note');
         const count = document.querySelector('#xft-panel .xft-tk-count');
-        return { cells: cells.length, kinds, tabs, note: note ? note.textContent : '', noteDisp: note ? getComputedStyle(note).display : '', count: count ? count.textContent : '' };
+        const grid = document.querySelector('#xft-panel .xft-tk-grid');
+        return { cells: cells.length, kinds, tabs, note: note ? note.textContent : '', noteDisp: note ? getComputedStyle(note).display : '', count: count ? count.textContent : '',
+          hdrs: grid ? grid.querySelectorAll('.xft-tk-hdr').length : -1,
+          rows: grid ? grid.querySelectorAll('.xft-tk-row').length : -1,
+          menu: (document.querySelector('#xft-panel .xft-tk-toolbar .xft-menu-btn') || {}).textContent || '' };
       })()`);
       // filter Videos then Photos then back to All
       await ev(cdp, '([...document.querySelectorAll("#xft-panel .xft-subtab")].find(b => b.textContent.startsWith("Videos"))).click()');
@@ -276,8 +280,9 @@ async function main() {
           && /6 posts · 12 items/.test(dom.count)
           && sV.visibleCount === 3 && vCells.length === 3 && vCells.every((k) => k === 'video')
           && sP.visibleCount === 9 && pKinds.length === 1 && pKinds[0] === 'image'
-          && sA.visibleCount === 12,
-        { opened, early: { open: sEarly && sEarly.panelOpen, scanning: sEarly && sEarly.scanning, note: noteEarly }, inc: { ok: inc.ok, items: inc.value && inc.value.itemCount }, done: done.ok, state: s && { posts: s.postCount, items: s.itemCount, counts: s.counts, scan: s.scan.state }, dom: { cells: dom.cells, kinds: dom.kinds, tabs: dom.tabs, count: dom.count, note: dom.note, noteDisp: dom.noteDisp }, filters: { v: sV.visibleCount, vCells: vCells.length, p: sP.visibleCount, pKinds, a: sA.visibleCount } });
+          && sA.visibleCount === 12
+          && dom.hdrs === 0 && dom.rows === 3 && /^Flat$/.test(dom.menu.trim()),
+        { opened, early: { open: sEarly && sEarly.panelOpen, scanning: sEarly && sEarly.scanning, note: noteEarly }, inc: { ok: inc.ok, items: inc.value && inc.value.itemCount }, done: done.ok, state: s && { posts: s.postCount, items: s.itemCount, counts: s.counts, scan: s.scan.state }, dom: { cells: dom.cells, kinds: dom.kinds, tabs: dom.tabs, count: dom.count, note: dom.note, noteDisp: dom.noteDisp, hdrs: dom.hdrs, rows: dom.rows, menu: dom.menu }, filters: { v: sV.visibleCount, vCells: vCells.length, p: sP.visibleCount, pKinds, a: sA.visibleCount } });
       await recordConsole('2');
     }
 
@@ -341,7 +346,7 @@ async function main() {
       await recordConsole('3');
     }
 
-    // ---------------- 3b) Grid metrics + scroll stability ----------------
+    // ---------------- 3b) Grid metrics + scroll stability (flat default) ----------------
     {
       await prepare(origin + '/@' + handle, { settings: { autoScan: 0, dismissLoginWall: 1, maxPosts: 0 } });
       await ev(cdp, 'window.__XFT_TK_UI_FOR_TESTS.open()');
@@ -353,55 +358,48 @@ async function main() {
         const body = document.querySelector('#xft-panel .xft-tk-body');
         const grid = document.querySelector('#xft-panel .xft-tk-grid');
         const row0 = grid.querySelector('.xft-tk-row');
-        const hdr0 = grid.querySelector('.xft-tk-hdr');
-        if (!body || !grid || !row0 || !hdr0) return { error: 'missing grid parts' };
+        if (!body || !grid || !row0) return { error: 'missing grid parts' };
         const rowH = row0.getBoundingClientRect().height;
-        const hdrH = hdr0.getBoundingClientRect().height;
         const gap = parseFloat(getComputedStyle(row0).marginBottom) || 6;
-        const posts = 50;
-        const postBlock = hdrH + 3 * rowH + 4 * gap;
-        const entryTop = function (p, sub) {
-          return p * postBlock + (sub === 0 ? 0 : (hdrH + gap) + (sub - 1) * (rowH + gap));
-        };
+        const perPost = 12;
+        const totalRows = Math.ceil(50 * perPost / 4);
+        const rowBlock = rowH + gap;
+        const entryTop = function (r) { return r * rowBlock; };
         const gridOffset = grid.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop;
         const maxScroll = Math.max(0, body.scrollHeight - body.clientHeight);
         function expectedFor(gridY) {
-          if (gridY <= 0) return { p: 0, sub: 0 };
-          let p = Math.floor(gridY / postBlock);
-          if (p >= posts) return { p: posts - 1, sub: 3 };
-          let within = gridY - p * postBlock;
-          const tops = [0, hdrH + gap, hdrH + gap + (rowH + gap), hdrH + gap + 2 * (rowH + gap)];
-          const hs = [hdrH, rowH, rowH, rowH];
-          for (let sub = 0; sub < 4; sub++) {
-            if (within < tops[sub] + hs[sub]) return { p: p, sub: sub };
-          }
-          p += 1;
-          if (p >= posts) return { p: posts - 1, sub: 3 };
-          return { p: p, sub: 0 };
+          if (gridY <= 0) return 0;
+          const r = Math.floor(gridY / rowBlock);
+          return Math.min(totalRows - 1, Math.max(0, r));
+        }
+        function keyForRow(r) {
+          const idx = r * 4;
+          return 'seedp' + Math.floor(idx / perPost) + ':' + (idx % perPost);
         }
         function audit() {
           const scrollTop = body.scrollTop;
           const gridY = scrollTop - gridOffset;
-          const exp = expectedFor(gridY);
-          const tileSub = exp.sub === 0 ? 1 : exp.sub;
-          const key = 'seedp' + exp.p + ':' + ((tileSub - 1) * 4);
+          const rExp = expectedFor(gridY);
+          const key = keyForRow(rExp);
           const cell = grid.querySelector('[data-tk-key="' + key + '"]');
-          if (!cell) return { ok: false, why: 'missing expected tile', key: key, scrollTop: scrollTop, gridY: gridY, exp: exp };
+          if (!cell) return { ok: false, why: 'missing expected tile', key: key, scrollTop: scrollTop, gridY: gridY, r: rExp };
           const row = cell.closest('.xft-tk-row');
           const actualTop = row.getBoundingClientRect().top - grid.getBoundingClientRect().top;
-          const wantTop = entryTop(exp.p, tileSub);
+          const wantTop = entryTop(rExp);
           if (Math.abs(actualTop - wantTop) > 1.5) return { ok: false, why: 'row top mismatch', key: key, actualTop: actualTop, wantTop: wantTop, scrollTop: scrollTop, gridY: gridY };
+          if (grid.querySelectorAll('.xft-tk-hdr').length) return { ok: false, why: 'unexpected grouped header in flat mode' };
           const rows = Array.from(grid.querySelectorAll('.xft-tk-row'));
-          for (const r of rows) {
-            const c = r.querySelector('.xft-tk-cell');
+          for (const rr of rows) {
+            const cells = rr.querySelectorAll('.xft-tk-cell');
+            if (cells.length > 4) return { ok: false, why: 'row wider than 4 cells' };
+            const c = cells[0];
             const k = c ? (c.getAttribute('data-tk-key') || '') : '';
             const m = /^seedp(\d+):(\d+)$/.exec(k);
             if (!m) continue;
-            const rp = Number(m[1]);
-            const ri = Number(m[2]);
-            const rs = 1 + Math.floor(ri / 4);
-            const at = r.getBoundingClientRect().top - grid.getBoundingClientRect().top;
-            const wt = entryTop(rp, rs);
+            const flatIdx = Number(m[1]) * perPost + Number(m[2]);
+            const rowIdx = Math.floor(flatIdx / 4);
+            const at = rr.getBoundingClientRect().top - grid.getBoundingClientRect().top;
+            const wt = entryTop(rowIdx);
             if (Math.abs(at - wt) > 1.5) return { ok: false, why: 'rendered row mismatch', key: k, at: at, wt: wt, scrollTop: scrollTop, gridY: gridY };
           }
           return { ok: true, key: key, scrollTop: scrollTop, gridY: gridY, top: actualTop, wantTop: wantTop };
@@ -426,16 +424,91 @@ async function main() {
         const fixedAfter = body.scrollTop;
         const fixedAudit = audit();
         if (!fixedAudit.ok || Math.abs(fixedAfter - fixedScroll) > 0.5) { ok = false; bad = { fixed: true, fixedScroll: fixedScroll, fixedAfter: fixedAfter, audit: fixedAudit }; }
-        return { ok: ok, bad: bad, samples: samples, fixed: { scrollTop: fixedAfter, audit: fixedAudit }, rowH: rowH, hdrH: hdrH, gap: gap, gridOffset: gridOffset, maxScroll: maxScroll, scrollH: body.scrollHeight };
+        return { ok: ok, bad: bad, samples: samples, fixed: { scrollTop: fixedAfter, audit: fixedAudit }, rowH: rowH, gap: gap, totalRows: totalRows, gridOffset: gridOffset, maxScroll: maxScroll, scrollH: body.scrollHeight };
       })()`);
       const s = await ui();
-      check('3b grid metrics: row entries use row height; rendered rows/spacers align; tile key matches expected item index at fixed and incremental scrolls (600 seeded items)',
-        geom && geom.ok === true && geom.rowH > 20 && Math.abs(geom.rowH - geom.hdrH) > 0.5
+      check('3b grid metrics (flat): row entries use row height; no headers; rendered rows/spacers align; tile keys pack 4 across post boundaries at fixed and incremental scrolls (600 seeded items)',
+        geom && geom.ok === true && geom.rowH > 20 && geom.totalRows === 150
           && geom.fixed && geom.fixed.audit && geom.fixed.audit.ok === true && geom.fixed.audit.key.indexOf('seedp') === 0
           && geom.samples && geom.samples.length >= 8 && geom.samples.every((x) => x.ok === true)
           && s && s.itemCount === 600 && s.scrollH === undefined,
         geom);
       await recordConsole('3b');
+    }
+
+    // ---------------- 3c) Grid display mode: flat default <-> group by post ----------------
+    {
+      await prepare(origin + '/@' + handle, { settings: { autoScan: 0, dismissLoginWall: 1, maxPosts: 0 } });
+      await ev(cdp, 'window.__XFT_TK_UI_FOR_TESTS.open()');
+      await sleep(120);
+      const seed = buildSeedPosts(origin, 3, 3, {});
+      await ev(cdp, 'window.__XFT_TK_UI_FOR_TESTS.seed(' + JSON.stringify(seed) + ')');
+      await sleep(160);
+      const gridInfo = () => ev(cdp, `(() => {
+        const grid = document.querySelector('#xft-panel .xft-tk-grid');
+        const hdrs = grid ? [...grid.querySelectorAll('.xft-tk-hdr')] : [];
+        const btn = document.querySelector('#xft-panel .xft-tk-toolbar .xft-menu-btn');
+        return {
+          hdrs: hdrs.length,
+          hdrText: hdrs.map((h) => h.textContent),
+          cells: grid ? grid.querySelectorAll('.xft-tk-cell').length : -1,
+          rows: grid ? grid.querySelectorAll('.xft-tk-row').length : -1,
+          menu: btn ? btn.textContent.trim() : '',
+          menuTitle: btn ? (btn.getAttribute('title') || '') : '',
+          gm: JSON.parse(localStorage.getItem('xft_xfThreadTools:tkSettings') || 'null')
+        };
+      })()`);
+      const flat0 = await gridInfo();
+      const menuOpts = await ev(cdp, `(() => {
+        document.querySelector('#xft-panel .xft-tk-toolbar .xft-menu-btn').click();
+        return [...document.querySelectorAll('#xft-panel .xft-tk-toolbar .xft-fpop button')].map((b) => b.textContent.trim());
+      })()`);
+      await ev(cdp, '([...document.querySelectorAll("#xft-panel .xft-tk-toolbar .xft-fpop button")].find(b => /Group by post/.test(b.textContent))).click()');
+      await sleep(160);
+      const grouped = await gridInfo();
+      // selection + viewer still work in grouped mode; settings toggle preserves mode
+      await ev(cdp, '(() => { const cb = document.querySelector("#xft-panel [data-tk-key=\\"seedp0:0\\"] .xft-selbox"); if (cb) cb.click(); })()');
+      await sleep(60);
+      const selGrouped = await ui();
+      await ev(cdp, 'document.querySelector("#xft-panel [data-tk-key=\\"seedp0:0\\"]").click()');
+      await sleep(100);
+      const viewerGrouped = await ev(cdp, `(() => { const s = window.__XFT_TK_UI_FOR_TESTS.state(); const open = s.viewer.open && s.viewer.key === 'seedp0:0'; document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); return { open: open, total: s.viewer.total }; })()`);
+      await sleep(220);
+      await ev(cdp, 'document.querySelector("#xft-panel .xft-head button[title=\\"Settings\\"]").click()');
+      await sleep(120);
+      await ev(cdp, '([...document.querySelectorAll("#xft-panel .xft-settings input[type=checkbox]")][0]).click()');
+      await sleep(100);
+      const afterSettings = await gridInfo();
+      await ev(cdp, 'document.querySelector("#xft-panel .xft-head button[title=\\"Settings\\"]").click()');
+      await sleep(100);
+      // switch back via toolbar menu
+      await ev(cdp, 'document.querySelector("#xft-panel .xft-tk-toolbar .xft-menu-btn").click()');
+      await sleep(60);
+      await ev(cdp, '([...document.querySelectorAll("#xft-panel .xft-tk-toolbar .xft-fpop button")].find(b => /^Flat$/.test(b.textContent.trim()))).click()');
+      await sleep(160);
+      const flat1 = await gridInfo();
+      // hook setSetting syncs toolbar menu + grid immediately
+      const hookG = await ev(cdp, 'window.__XFT_TK_UI_FOR_TESTS.setSetting({ groupByPost: 1 })');
+      await sleep(120);
+      const hookGrouped = await gridInfo();
+      const hookF = await ev(cdp, 'window.__XFT_TK_UI_FOR_TESTS.setSetting({ groupByPost: 0 })');
+      await sleep(120);
+      const hookFlat = await gridInfo();
+      const hdrText = grouped.hdrText.join('|');
+      check('3c grid mode: default flat has no headers and toolbar shows Flat; Group by post adds #postId headers with counts and keeps all cells; persists to GM; settings toggle + hook setSetting keep menu/grid synced; switch back removes headers',
+        flat0.hdrs === 0 && flat0.cells === 9 && flat0.rows === 3 && flat0.menu === 'Flat' && flat0.menuTitle === 'Grid layout'
+          && menuOpts.length === 2 && /Flat/.test(menuOpts[0]) && /Group by post/.test(menuOpts[1])
+          && grouped.hdrs === 3 && grouped.cells === 9 && grouped.rows === 3 && grouped.menu === 'Group by post'
+          && /#seedp0/.test(hdrText) && /#seedp1/.test(hdrText) && /#seedp2/.test(hdrText) && /3 items/.test(hdrText)
+          && grouped.gm && grouped.gm.groupByPost === 1
+          && selGrouped.selected.indexOf('seedp0:0') >= 0
+          && viewerGrouped.open === true && viewerGrouped.total === 9
+          && afterSettings.hdrs === 3 && afterSettings.menu === 'Group by post' && afterSettings.gm && afterSettings.gm.groupByPost === 1 && afterSettings.gm.dismissLoginWall === 0
+          && flat1.hdrs === 0 && flat1.cells === 9 && flat1.rows === 3 && flat1.menu === 'Flat' && flat1.gm && flat1.gm.groupByPost === 0
+          && hookG.groupByPost === 1 && hookGrouped.hdrs === 3 && hookGrouped.menu === 'Group by post'
+          && hookF.groupByPost === 0 && hookFlat.hdrs === 0 && hookFlat.menu === 'Flat',
+        { flat0, menuOpts, grouped, selGrouped: selGrouped && selGrouped.selected, viewerGrouped, afterSettings, flat1, hookG, hookGrouped, hookF, hookFlat });
+      await recordConsole('3c');
     }
 
     // ---------------- 4) Viewer ----------------

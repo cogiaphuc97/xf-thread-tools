@@ -40,6 +40,7 @@ let tkUiCloseBtn = null;
 let tkUiDlAllBtn = null;
 let tkUiDlSelBtn = null;
 let tkUiDlHostEl = null;
+let tkUiGroupMenu = null;
 let tkUiSetDismissEl = null;
 let tkUiSetAutoEl = null;
 let tkUiSetMaxEl = null;
@@ -87,6 +88,20 @@ function tkUiSyncSettingControls(st) {
   if (tkUiSetDismissEl) tkUiSetDismissEl.ui({ checked: s.dismissLoginWall === 1 });
   if (tkUiSetAutoEl) tkUiSetAutoEl.ui({ checked: s.autoScan === 1 });
   if (tkUiSetMaxEl) tkUiSetMaxEl.ui({ value: String(s.maxPosts) });
+  if (tkUiGroupMenu) tkUiGroupMenu.ui({ value: s.groupByPost === 1 ? 'group' : 'flat' });
+}
+
+function tkUiApplyGridMode() {
+  if (tkUiBody) tkUiBody.scrollTop = 0;
+  tkUiGridSig = '';
+  if (tkUiHasOpened) tkUiRender();
+}
+
+function tkUiSetGridMode(v) {
+  const next = tkSettings(Object.assign({}, tkUiSettings(), { groupByPost: v ? 1 : 0 }));
+  writeStore(TK_SETTINGS_KEY, next);
+  tkUiSyncSettingControls(next);
+  tkUiApplyGridMode();
 }
 
 function tkUiOnSettingChange() {
@@ -108,6 +123,7 @@ function tkUiSetSetting(obj) {
   writeStore(TK_SETTINGS_KEY, next);
   tkUiSyncSettingControls(next);
   applyLoginWallSetting();
+  if (next.groupByPost !== cur.groupByPost) tkUiApplyGridMode();
   return next;
 }
 
@@ -292,6 +308,7 @@ function tkUiBuildEntries() {
   const entries = [];
   const items = [];
   const posts = tkUiHubPosts();
+  const grouped = tkUiSettings().groupByPost === 1;
   for (let i = 0; i < posts.length; i++) {
     const p = posts[i];
     const list = tkUiSortedItems(p);
@@ -300,14 +317,29 @@ function tkUiBuildEntries() {
       if (tkUiFilterMatch(list[j])) shown.push(list[j]);
     }
     if (!shown.length) continue;
-    entries.push({ hdr: 'main', postId: String(p.id), count: shown.length });
-    for (let j = 0; j < shown.length; j += 4) {
-      const chunk = shown.slice(j, j + 4);
-      const idxs = [];
-      for (let k = 0; k < chunk.length; k++) {
-        idxs.push(items.length);
-        items.push(chunk[k]);
+    if (grouped) entries.push({ hdr: 'main', postId: String(p.id), count: shown.length });
+    for (let j = 0; j < shown.length; j++) {
+      if (grouped) {
+        // grouped mode: one post's items never share a row with the next post
+        if ((j % 4) === 0) {
+          const chunk = shown.slice(j, j + 4);
+          const idxs = [];
+          for (let k = 0; k < chunk.length; k++) {
+            idxs.push(items.length);
+            items.push(chunk[k]);
+          }
+          entries.push({ row: chunk, idxs: idxs });
+        }
+      } else {
+        items.push(shown[j]);
       }
+    }
+  }
+  if (!grouped) {
+    for (let j = 0; j < items.length; j += 4) {
+      const chunk = items.slice(j, j + 4);
+      const idxs = [];
+      for (let k = 0; k < chunk.length; k++) idxs.push(j + k);
       entries.push({ row: chunk, idxs: idxs });
     }
   }
@@ -1073,10 +1105,20 @@ function tkUiInit() {
     disabled: true,
     onClick: function () { tkUiDownload('selected'); }
   });
+  const curSet = tkUiSettings();
+  tkUiGroupMenu = uiMenu({
+    mode: 'select',
+    prefix: '',
+    value: curSet.groupByPost === 1 ? 'group' : 'flat',
+    className: 'xft-tk-group',
+    title: 'Grid layout',
+    options: [{ value: 'flat', label: 'Flat' }, { value: 'group', label: 'Group by post' }],
+    onChange: function (v) { tkUiSetGridMode(v === 'group' ? 1 : 0); }
+  });
   const toolbar = uiEl({
     tag: 'div',
     className: 'xft-linksbar xft-tk-toolbar',
-    children: [tkUiDlAllBtn, tkUiDlSelBtn]
+    children: [tkUiGroupMenu, tkUiDlAllBtn, tkUiDlSelBtn]
   });
 
   tkUiDlHostEl = uiEl({ tag: 'div', className: 'xft-tk-dl', attrs: { id: 'xft-tk-dl' } });
