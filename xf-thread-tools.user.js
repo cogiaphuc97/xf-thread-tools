@@ -1248,14 +1248,49 @@
   function zipEocd(count, cdSize, cdOffset) {
     return concatU8([u32le(0x06054b50), u16le(0), u16le(0), u16le(count), u16le(count), u32le(cdSize), u32le(cdOffset), u16le(0)]);
   }
+  // Zip format safety limits (no zip64): the 16-bit EOCD entry count and the
+  // 32-bit local-header offsets/sizes both wrap silently past their bounds, so
+  // every archive is validated before a single byte is written. The headroom
+  // leaves room for local headers, the central directory and the EOCD around a
+  // single maximum-size file.
+  const ZIP_MAX_ENTRIES = 0xFFFF;       // <= 65535 entries per archive
+  const ZIP_MAX_ARCHIVE = 0xFFFFFFFF;   // 32-bit offsets/sizes ceiling
+  const ZIP_HEADROOM = 65536;           // header/central-dir/EOCD safety margin
+  const ZIP_MAX_FILE_BYTES = ZIP_MAX_ARCHIVE - ZIP_HEADROOM;
+  // Exact single-entry ceiling: local header + name + bytes + central entry + EOCD.
+  function zipMaxEntrySize(name) {
+    const nl = new TextEncoder().encode(String(name || '')).length;
+    return Math.max(0, ZIP_MAX_ARCHIVE - 22 - 30 - 46 - 2 * nl);
+  }
+  // Validate an archive plan before writing. entries: [{ name, size }] (or a
+  // name string / size number each). Returns a clear error string or null.
+  function zipLimitError(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    if (list.length > ZIP_MAX_ENTRIES) return 'zip entry limit exceeded (' + list.length + ' entries; max ' + ZIP_MAX_ENTRIES + ', no zip64)';
+    const enc = new TextEncoder();
+    let total = 22; // EOCD
+    for (const f of list) {
+      const name = typeof f === 'string' ? f : String(f && f.name != null ? f.name : '');
+      const size = typeof f === 'number' ? f : Number(f && f.size) || 0;
+      if (!(size >= 0) || size > ZIP_MAX_ARCHIVE) return 'entry "' + name + '" exceeds the 4 GB zip limit';
+      const nl = enc.encode(name).length;
+      if (nl > 0xFFFF) return 'entry name exceeds the 65535-byte zip limit';
+      total += 30 + nl + size + 46 + nl;
+    }
+    if (total > ZIP_MAX_ARCHIVE) return 'zip exceeds the 4 GB offset limit (' + total + ' bytes; no zip64)';
+    return null;
+  }
   // files: [{ name, data: Uint8Array }] -> Uint8Array of the whole zip.
   function zipStoreU8(files) {
+    const list = Array.isArray(files) ? files : [];
+    const bad = zipLimitError(list.map((f) => ({ name: f.name, size: f.data ? f.data.length : 0 })));
+    if (bad) throw new Error(bad);
     const enc = new TextEncoder();
     const dt = dosDateTime(new Date());
     const parts = [];
     const cds = [];
     let off = 0;
-    for (const f of files) {
+    for (const f of list) {
       const nameU8 = enc.encode(f.name);
       const crc = crc32(f.data);
       const lh = zipLocalHeader(nameU8, crc, f.data.length, dt);
@@ -1264,7 +1299,7 @@
       off += lh.length + f.data.length;
     }
     const cd = concatU8(cds);
-    return concatU8(parts.concat([cd, zipEocd(files.length, cd.length, off)]));
+    return concatU8(parts.concat([cd, zipEocd(list.length, cd.length, off)]));
   }
   
   // Visible-links export filename: thread title + ' links.txt'.
@@ -1338,6 +1373,7 @@
     out.errWhy = '';
     out.noChunk = false;
     out.movedPage = false;
+    out.xftNoRef = false;
     return out;
   }
   
@@ -8314,6 +8350,7 @@
       let dlPartNo = 0;                 // parts sealed so far
       let dlSealQ = [];                 // sealed parts waiting on the zip builder
       let dlSealing = false;            // one buildZipBlob at a time (peak memory)
+      let dlZipSeq = -1;                // run whose single-zip finish build is pending/in flight
       let dlRunOver = false;            // fetch loop done; drain the seal queue
       let dlSpeedWin = []; // [{t, b}] byte deltas — rolling 3s window for the speed readout
       let dlDashAt = 0;    // dash repaint throttle stamp
@@ -8501,11 +8538,27 @@
       function dlURLOrigin(url) {
         try { return new URL(url).origin; } catch (e) { return '*'; }
       }
+      // Run-identity guard: true only for the live, uncancelled run whose ctx
+      // still owns the current sequence. Every callback after an await/timer
+      // re-checks this before touching shared counters, parts or pools.
+      function dlIsCurrent(ctx, seq) {
+        return !!ctx && !dlRun.cancel && seq === dlRunSeq && ctx.runId === seq && !ctx.killed && !ctx.released;
+      }
+      // Charge the per-origin file slot to the origin actually being attempted
+      // (candidate switches and resolved stream URLs can change hosts).
+      function dlSlotOriginSet(job, origin) {
+        if (!job || !origin || job._slotRun !== dlRunSeq || job._slotOrigin === origin) return;
+        const old = job._slotOrigin || dlJobOrigin(job);
+        if (old && old !== origin) dlOriginFiles.set(old, Math.max(0, (dlOriginFiles.get(old) || 0) - 1));
+        dlOriginFiles.set(origin, (dlOriginFiles.get(origin) || 0) + 1);
+        job._slotOrigin = origin;
+      }
       function dlSlotRelease(job) {
         // a release from a stopped run must not touch the new run's counters
-        if (job && job._slotRun != null && job._slotRun !== dlRunSeq) return;
+        if (!job || job._slotRun !== dlRunSeq) return;
+        job._slotRun = -1;
         dlNet.active = Math.max(0, dlNet.active - 1);
-        const o = dlJobOrigin(job);
+        const o = job._slotOrigin || dlJobOrigin(job);
         dlOriginFiles.set(o, Math.max(0, (dlOriginFiles.get(o) || 0) - 1));
         dlPump();
       }
@@ -8513,45 +8566,49 @@
       // global connection budgets; a part that cannot start yet parks in
       // dlConnWaiters and drains as connections free ----
       function dlConnAcquire(ctx, origin, run) {
-        if (ctx.released || ctx.killed) return;
+        if (!dlIsCurrent(ctx, ctx.runId)) return;
         if (dlNet.conns < DL_CONN_MAX && (dlOriginConns.get(origin) || 0) < DL_PER_ORIGIN_CONNS) {
           dlNet.conns++;
           dlOriginConns.set(origin, (dlOriginConns.get(origin) || 0) + 1);
-          run();
+          run({ run: dlRunSeq, origin: origin, released: false });
           return;
         }
         const w = { ctx: ctx, origin: origin, run: run };
         ctx.waits.push(w);
         dlConnWaiters.push(w);
       }
-      function dlConnRelease(ctx, origin) {
+      function dlConnRelease(tok) {
+        // connection tokens are run-scoped: an abort/callback from a stopped
+        // run (or a double settle) is a no-op against the current pool
+        if (!tok || tok.released || tok.run !== dlRunSeq) return;
+        tok.released = true;
         dlNet.conns = Math.max(0, dlNet.conns - 1);
-        dlOriginConns.set(origin, Math.max(0, (dlOriginConns.get(origin) || 0) - 1));
+        dlOriginConns.set(tok.origin, Math.max(0, (dlOriginConns.get(tok.origin) || 0) - 1));
         dlConnDrain();
       }
       function dlConnDrain() {
         for (let i = 0; i < dlConnWaiters.length; ) {
           const w = dlConnWaiters[i];
-          if (w.ctx.released || w.ctx.killed) { dlConnWaiters.splice(i, 1); continue; }
+          if (w.ctx.released || w.ctx.killed || w.ctx.runId !== dlRunSeq) { dlConnWaiters.splice(i, 1); continue; }
           if (dlNet.conns >= DL_CONN_MAX || (dlOriginConns.get(w.origin) || 0) >= DL_PER_ORIGIN_CONNS) { i++; continue; }
           dlConnWaiters.splice(i, 1);
           const k = w.ctx.waits.indexOf(w);
           if (k >= 0) w.ctx.waits.splice(k, 1);
           dlNet.conns++;
           dlOriginConns.set(w.origin, (dlOriginConns.get(w.origin) || 0) + 1);
-          w.run();
+          w.run({ run: dlRunSeq, origin: w.origin, released: false });
         }
       }
       function dlConnFetch(ctx, origin, url, opts, cb) {
-        dlConnAcquire(ctx, origin, () => {
-          if (ctx.released || ctx.killed || (opts.isDead && opts.isDead())) {
-            dlConnRelease(ctx, origin);
+        dlConnAcquire(ctx, origin, (tok) => {
+          if (ctx.released || ctx.killed || ctx.runId !== dlRunSeq || (opts.isDead && opts.isDead())) {
+            dlConnRelease(tok);
             cb({ why: 'cancel', status: 0, cls: 'trans' });
             return;
           }
           let h = null;
           h = dlFetchX(url, opts, (r) => {
-            dlConnRelease(ctx, origin);
+            dlConnRelease(tok);
             if (h) ctx.handles.delete(h);
             cb(r);
           });
@@ -8560,6 +8617,7 @@
       }
       function dlCtxAbort(ctx) {
         ctx.waits.length = 0;
+        dlConnWaiters = dlConnWaiters.filter((w) => w.ctx !== ctx);
         for (const h of Array.from(ctx.handles)) { try { h.abort(); } catch (e) {} }
         ctx.handles.clear();
       }
@@ -8574,8 +8632,9 @@
           if (idx < 0) return; // every queued job's origin is saturated — releases re-pump
           const job = dlNet.queue.splice(idx, 1)[0];
           job._slotRun = dlRunSeq;
+          job._slotOrigin = dlJobOrigin(job);
           dlNet.active++;
-          const origin = dlJobOrigin(job);
+          const origin = job._slotOrigin;
           dlOriginFiles.set(origin, (dlOriginFiles.get(origin) || 0) + 1);
           const now = Date.now();
           const wait = Math.max(0, dlNet.last + DL_NET_GAP - now);
@@ -8594,13 +8653,15 @@
       function dlRunJob(job, origin) {
         job.state = 'run';
         job.loaded = 0; job.total = 0; job.spd = 0; job.badge = ''; job.errWhy = ''; job.noChunk = false; job._lastP = 0;
+        job.movedPage = false; job.xftNoRef = false;
+        const runSeq = dlRunSeq;
         updateDlDash();
         // per-job context: idempotent release, abortable handles, and an
         // ABSOLUTE watchdog — any path that never settles must fail the job
         // and free the slot (0.8.3 contract; retries run INSIDE the watch-
         // dog). ctx.runId: a stale watchdog from a stopped run must not
         // poison the next one.
-        const ctx = { released: false, killed: false, runId: dlRunSeq, origin: origin, waits: [], handles: new Set() };
+        const ctx = { released: false, killed: false, runId: dlRunSeq, origin: origin, waits: [], handles: new Set(), cancelRun: null };
         job._ctx = ctx;
         const rel = () => {
           if (ctx.released) return;
@@ -8609,8 +8670,9 @@
           dlCtxAbort(ctx);
           dlSlotRelease(job);
         };
+        ctx.cancelRun = rel;
         const wd = setTimeout(() => {
-          if (ctx.released || ctx.runId !== dlRunSeq) return;
+          if (ctx.released || ctx.killed || ctx.runId !== dlRunSeq || runSeq !== dlRunSeq) return;
           ctx.killed = true;
           job.state = 'fail';
           job.errWhy = 'watchdog';
@@ -8634,10 +8696,13 @@
       // backoff 2s→6s, Retry-After honored up to 30s), perm failures burn the
       // URL and walk to the next candidate.
       function dlAttempt(job, ci, tryN, release, ctx) {
-        if (dlRun.cancel || ctx.killed || ctx.released) { release(); return; }
+        const seq = dlRunSeq;
+        if (!dlIsCurrent(ctx, seq)) { release(); return; }
+        if (tryN === 0) job.xftNoRef = false; // per-candidate referer policy starts fresh
         job.loaded = 0; job.total = 0; job._lastP = 0;
+        dlSlotOriginSet(job, dlURLOrigin(job.cands[ci] || ''));
         const failWith = (why, status, retryAfter, clsOverride) => {
-          if (dlRun.cancel || ctx.killed || ctx.released) { release(); return; }
+          if (!dlIsCurrent(ctx, seq)) { release(); return; }
           const cls = clsOverride || dlFailClass(status);
           if (cls === 'trans' && tryN < DL_RETRY_MAX) {
             const wait = retryAfter > 0 ? Math.min(30000, retryAfter * 1000) : (tryN === 0 ? 2000 : 6000);
@@ -8645,7 +8710,7 @@
             job.errWhy = why;
             updateDlDash();
             setTimeout(() => {
-              if (dlRun.cancel || ctx.killed || ctx.released) { release(); return; }
+              if (!dlIsCurrent(ctx, seq)) { release(); return; }
               job.badge = '';
               dlAttempt(job, ci, tryN + 1, release, ctx);
             }, wait);
@@ -8654,6 +8719,8 @@
           if (ci + 1 < job.cands.length) {
             job.badge = '';
             job.noChunk = false;
+            job.xftNoRef = false;
+            job.movedPage = false;
             dlAttempt(job, ci + 1, 0, release, ctx);
             return;
           }
@@ -8665,31 +8732,36 @@
           dlAfter(release);
         };
         const stream = (url) => {
+          if (!dlIsCurrent(ctx, seq)) { release(); return; }
+          dlSlotOriginSet(job, dlURLOrigin(url));
           dlStream(job, ctx, url, (r) => {
-            if (dlRun.cancel || ctx.killed || ctx.released) { release(); return; }
+            if (!dlIsCurrent(ctx, seq)) { release(); return; }
             if (r.blob) {
               // a "file" that is really an HTML page (direct URL 301'd to a
               // landing page, e.g. bunkr cdn -> /f/): re-resolve through the
               // page carrier ONCE instead of zipping HTML as media
               dlSniffHtml(r.blob).then(async (isHtml) => {
-                if (dlRun.cancel || ctx.killed || ctx.released) { release(); return; }
+                if (!dlIsCurrent(ctx, seq)) { release(); return; }
                 if (isHtml && !job.movedPage) {
                   job.movedPage = true;
                   job.badge = '…';
                   resolveEmbedStream(job.cands[ci], (src) => {
+                    if (!dlIsCurrent(ctx, seq)) { release(); return; }
                     job.badge = '';
-                    if (dlRun.cancel || ctx.killed || ctx.released) { release(); return; }
-                    if (!src) { failWith('moved page unresolved', 0, 0, 'trans'); return; }
+                    // unresolved/HTML-again is permanent for this candidate —
+                    // retrying the same URL just loops through the move again
+                    if (!src) { failWith('moved page unresolved', 0, 0, 'perm'); return; }
                     stream(src);
                   });
                   return;
                 }
-                if (isHtml) { failWith('moved page unresolved', 0, 0, 'trans'); return; }
-                // a single file beyond the 32-bit zip size limit would wrap
-                // its header sizes and corrupt the part silently — fail it
-                // with a reason instead (0.20.0 at least said "size cap
-                // reached"; per-part splitting cannot help one huge file)
-                if (r.blob.size > 0xFFFFFFF0) { failWith('file exceeds the 4 GB zip limit', 0, 0, 'perm'); return; }
+                if (isHtml) { failWith('moved page unresolved', 0, 0, 'perm'); return; }
+                // a single file beyond the 32-bit zip size limit (with header/
+                // central-directory headroom) would wrap its sizes and corrupt
+                // the part silently — fail it with a reason instead (0.20.0 at
+                // least said "size cap reached"; per-part splitting cannot help
+                // one huge file)
+                if (r.blob.size > ZIP_MAX_FILE_BYTES) { failWith('file exceeds the 4 GB zip limit', 0, 0, 'perm'); return; }
                 // 0.26.4: snapshot the bytes NOW. GM-bridged blobs (MV3
                 // responseType blob) can go UNREADABLE minutes later when
                 // their backing store is dropped — the seal-time
@@ -8697,14 +8769,26 @@
                 // requested file could not be read...") and kills the whole
                 // part. A heap Uint8Array cannot be invalidated. dlSniffHtml
                 // already read this blob while it was young.
-                const u8 = new Uint8Array(await r.blob.arrayBuffer());
+                let u8;
+                try {
+                  u8 = new Uint8Array(await r.blob.arrayBuffer());
+                } catch (e) {
+                  if (!dlIsCurrent(ctx, seq)) { release(); return; }
+                  failWith('blob read failed', 0, 0, 'trans');
+                  return;
+                }
+                // the await can span a stop/restart — a stale job must never
+                // touch the new run's counters, parts or save path
+                if (!dlIsCurrent(ctx, seq)) { release(); return; }
                 job.state = 'done';
                 job.badge = '';
                 dlRun.done++;
                 dlRun.bytes += u8.length;
                 job.blob = u8;
-                // assign to the part being filled; a full part seals+saves+
-                // frees immediately so memory never grows with list size
+                // assign to the part being filled; a full part (or the 16-bit
+                // entry limit) seals+saves+frees immediately so memory never
+                // grows with list size
+                if (dlPartJobs.length >= ZIP_MAX_ENTRIES) dlSealPart();
                 dlPartJobs.push(job);
                 dlPartBytes += u8.length;
                 if (dlPartBytes >= dlPartCap()) dlSealPart();
@@ -8731,7 +8815,7 @@
           // landing-page HQ: resolve the original, fall back to the embedded
           job.badge = '…';
           resolveImagePage(job.page, job.cands[ci], (full) => {
-            if (dlRun.cancel || ctx.killed || ctx.released) { release(); return; }
+            if (!dlIsCurrent(ctx, seq)) { release(); return; }
             job.badge = '';
             stream(full || job.cands[ci]);
           }, true); // user-initiated single — force past any failure cooldown
@@ -8744,7 +8828,7 @@
           // sign hits. Raw page URLs would download landing-page HTML.
           job.badge = '…';
           resolveEmbedStream(job.cands[ci], (src) => {
-            if (dlRun.cancel || ctx.killed || ctx.released) { release(); return; }
+            if (!dlIsCurrent(ctx, seq)) { release(); return; }
             job.badge = '';
             if (!src) { failWith('embed unresolved', 0, 0, 'trans'); return; }
             stream(src);
@@ -8767,11 +8851,14 @@
       // ignored Range and the response is already the whole file. The fetch
       // fallback never chunks — Range is CORS-unsafe there.
       function dlStream(job, ctx, url, cb) {
+        const seq = dlRunSeq;
         const origin = dlURLOrigin(url);
         const canChunk = !job.noChunk && typeof GM_xmlhttpRequest === 'function';
+        const noRefMode = !!job.xftNoRef;
         const mkProg = () => {
           let last = 0;
           return (loaded, total) => {
+            if (!dlIsCurrent(ctx, seq)) return;
             if (total > 0 && !job.total) job.total = total;
             if (loaded > last) {
               const d = loaded - last;
@@ -8786,8 +8873,8 @@
             }
           };
         };
-        dlConnFetch(ctx, origin, url, { range: canChunk ? [0, DL_CHUNK_MIN - 1] : null, onProg: mkProg(), noRef: !!job.xftNoRef }, (r) => {
-          if (ctx.killed || ctx.released || dlRun.cancel) { cb({ why: 'cancel', cls: 'trans' }); return; }
+        dlConnFetch(ctx, origin, url, { range: canChunk ? [0, DL_CHUNK_MIN - 1] : null, onProg: mkProg(), noRef: noRefMode }, (r) => {
+          if (!dlIsCurrent(ctx, seq)) { cb({ why: 'cancel', cls: 'trans' }); return; }
           if (!r.blob) { cb(r); return; }
           if (r.status === 206 && !r.total) {
             // 206 without Content-Range: the body may be partial — never save
@@ -8811,29 +8898,36 @@
           const blobs = [r.blob];
           let left = spans.length;
           let dead = false;
+          let finished = false;
           const finishParts = (res) => {
+            if (finished) return;
+            finished = true;
             dead = true;
             job.badge = '';
             cb(res);
           };
           const killSiblings = () => {
+            dead = true;
             for (const h of Array.from(ctx.handles)) { try { h.abort(); } catch (e) {} }
           };
           const runPart = (i, tryN) => {
-            if (dead || ctx.killed || ctx.released || dlRun.cancel) return;
+            if (dead || !dlIsCurrent(ctx, seq)) return;
             const s = spans[i][0];
             const e = spans[i][1];
             dlConnFetch(ctx, origin, url, {
               range: [s, e],
               onProg: mkProg(),
+              noRef: noRefMode,
               isDead: () => dead
             }, (rr) => {
               if (dead) return;
+              if (!dlIsCurrent(ctx, seq)) { dead = true; return; }
               if (rr.blob) {
                 if (rr.blob.size !== e - s + 1) {
                   // server ignored Range mid-run (challenge page, HTML
                   // error) — assembling would corrupt the file; restart
-                  // the attempt single-stream
+                  // the attempt single-stream (dead first stops sync abort
+                  // callbacks from re-entering)
                   job.noChunk = true;
                   killSiblings();
                   finishParts({ why: 'part size mismatch', status: 0, cls: 'trans' });
@@ -8845,7 +8939,10 @@
               }
               if (dlFailClass(rr.status | 0) === 'trans' && tryN < DL_RETRY_MAX) {
                 const wait = rr.retryAfter > 0 ? Math.min(30000, rr.retryAfter * 1000) : (tryN === 0 ? 2000 : 6000);
-                setTimeout(() => runPart(i, tryN + 1), wait);
+                setTimeout(() => {
+                  if (dead || !dlIsCurrent(ctx, seq)) return;
+                  runPart(i, tryN + 1);
+                }, wait);
                 return;
               }
               killSiblings();
@@ -8864,21 +8961,33 @@
         let ttfbT = 0;
         let stallT = 0;
         let leash = 0;
-        const finish = (r) => {
-          if (settled) return;
-          settled = true;
+        let abortRq = null;
+        const clearTimers = () => {
           clearTimeout(ttfbT);
           clearTimeout(stallT);
           clearTimeout(leash);
+        };
+        const finish = (r) => {
+          if (settled) return;
+          settled = true;
+          clearTimers();
+          cb(r);
+        };
+        const failAbort = (r) => {
+          if (settled) return;
+          settled = true;
+          clearTimers();
+          if (abortRq) { try { abortRq(); } catch (e) {} }
           cb(r);
         };
         const prog = (loaded, total) => {
+          if (settled) return;
           if (!firstByte) {
             firstByte = true;
             clearTimeout(ttfbT);
           }
           clearTimeout(stallT);
-          stallT = setTimeout(() => finish({ why: 'stalled', status: 0, cls: 'trans' }), DL_STALL);
+          stallT = setTimeout(() => failAbort({ why: 'stalled', status: 0, cls: 'trans' }), DL_STALL);
           if (opts.onProg) opts.onProg(loaded, total);
         };
         const retryAfterOf = (hs) => {
@@ -8887,7 +8996,7 @@
         };
         // a stream that never opens must not hold a connection (GM's own
         // timeout only governs after the request is underway)
-        ttfbT = setTimeout(() => { if (!firstByte) finish({ why: 'no first byte', status: 0, cls: 'trans' }); }, DL_TTFB);
+        ttfbT = setTimeout(() => { if (!settled && !firstByte) failAbort({ why: 'no first byte', status: 0, cls: 'trans' }); }, DL_TTFB);
         if (typeof GM_xmlhttpRequest === 'function') {
           try {
             // cross-host media CDNs split on referers: the 2026-11 cuckcapital
@@ -8920,16 +9029,20 @@
                 finish({ why: 'HTTP ' + st, status: st, retryAfter: r ? retryAfterOf(r.responseHeaders) : 0 });
               },
               onerror: () => finish({ why: 'network', status: 0, cls: 'trans' }),
-              ontimeout: () => finish({ why: 'read timeout', status: 0, cls: 'trans' })
+              ontimeout: () => failAbort({ why: 'read timeout', status: 0, cls: 'trans' })
             });
-            return { abort: () => { try { if (gmRq && gmRq.abort) gmRq.abort(); } catch (e) {} } };
+            // timeout/stall paths must abort the orphan GM handle too — a
+            // settled callback alone leaves the socket/request alive
+            abortRq = () => { try { if (gmRq && gmRq.abort) gmRq.abort(); } catch (e) {} };
+            return { abort: abortRq };
           } catch (e) {
             // TM throws SYNCHRONOUSLY on URLs it cannot parse (0.8.3) — fall
             // through to fetch, which fails cleanly instead of leaking the slot.
           }
         }
         const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-        leash = ctl ? setTimeout(() => { try { ctl.abort(); } catch (e) {} }, DL_READ) : 0;
+        abortRq = () => { try { if (ctl) ctl.abort(); } catch (e) {} };
+        leash = ctl ? setTimeout(() => failAbort({ why: 'read timeout', status: 0, cls: 'trans' }), DL_READ) : 0;
         // fetch cannot set the Referer header, but the spec-legal `referrer`
         // init option sends the forum origin — the policy cuckcapital requires.
         // noRef uses referrerPolicy, NOT the 'no-referrer' referrer TOKEN:
@@ -8939,6 +9052,7 @@
         fetch(url, Object.assign({ signal: ctl ? ctl.signal : undefined },
           opts.noRef ? { referrerPolicy: 'no-referrer' } : { referrer: location.origin + '/' }))
           .then(async (r) => {
+            if (settled) return;
             if (!r.ok) {
               const ra = parseInt(r.headers.get('retry-after') || '0', 10) || 0;
               finish({ why: 'HTTP ' + r.status, status: r.status, retryAfter: ra });
@@ -8950,6 +9064,7 @@
             let loaded = 0;
             for (;;) {
               const st = await reader.read();
+              if (settled) return;
               if (st.done) break;
               chunks.push(st.value);
               loaded += st.value.length;
@@ -8958,11 +9073,16 @@
             finish({ blob: new Blob(chunks), status: r.status, total: 0 });
           })
           .catch(() => finish({ why: 'fetch failed', status: 0, cls: 'trans' }));
-        return { abort: () => { try { if (ctl) ctl.abort(); } catch (e) {} } };
+        return { abort: abortRq };
       }
       async function buildZipBlob(files) { // files: [{ name, blob }] — blob is a Uint8Array (bytes snapshotted at arrival, 0.26.4); a Blob still works for stray callers
         const enc = new TextEncoder();
         const dt = dosDateTime(new Date());
+        const limitErr = zipLimitError(files.map((f) => ({
+          name: f.name,
+          size: f.blob instanceof Uint8Array ? f.blob.length : ((f.blob && f.blob.size) || 0)
+        })));
+        if (limitErr) throw new Error(limitErr);
         const parts = [];
         const cds = [];
         let off = 0;
@@ -9026,6 +9146,14 @@
         L.held = dlJobs.filter((j) => j.blob).length;
         if ((heldBefore | 0) > (L.peak | 0)) L.peak = heldBefore | 0;
       }
+      function dlFreeAll() {
+        for (const j of dlJobs) j.blob = null;
+        for (const part of dlSealQ) for (const j of part) j.blob = null;
+        dlSealQ.length = 0;
+        for (const j of dlPartJobs) j.blob = null;
+        dlPartJobs = [];
+        dlPartBytes = 0;
+      }
       function dlSealPart() {
         if (!dlPartJobs.length) return;
         dlSealQ.push(dlPartJobs);
@@ -9073,6 +9201,7 @@
           })
           .catch((e) => {
             if (seq !== dlRunSeq) return;
+            for (const j of jobs) j.blob = null;
             dlRun.lastErr = 'zip failed: ' + (e && e.message ? e.message : e);
             dlSealing = false;
             dlRun.phase = 'error';
@@ -9081,6 +9210,7 @@
       }
       function dlSealMaybeDone() {
         if (dlRunOver && !dlSealing && !dlSealQ.length && !dlPartJobs.length && dlRun.phase !== 'done' && dlRun.phase !== 'error') {
+          dlFreeAll(); // the last part's blobs were freed on seal; drop any stragglers
           dlRun.phase = 'done';
           updateDlDash();
         }
@@ -9089,6 +9219,7 @@
         dlRun.running = false;
         updateDlBtn();
         if (dlRun.cancel || !dlRun.done) {
+          dlFreeAll();
           dlRun.phase = 'done';
           updateDlDash();
           return;
@@ -9116,16 +9247,41 @@
         }
         const kind = zipKindTag(hImg, hVid);
         // zip assembly needs the main thread free for arrayBuffer reads — defer
-        // a tick so the final stats paint first
+        // a tick so the final stats paint first. The build is run-scoped: a
+        // stale then/catch can neither save nor overwrite another run's state.
         dlRun.phase = 'zip';
         updateDlDash();
+        const seq = dlRunSeq;
+        dlZipSeq = seq;
         setTimeout(() => {
+          if (seq !== dlRunSeq || dlRun.cancel || dlZipSeq !== seq) {
+            if (dlZipSeq === seq) dlZipSeq = -1;
+            return;
+          }
           buildZipBlob(keep.map((j) => ({
             name: dlEntryName(j, kind),
             blob: j.blob
           })))
-            .then((z) => { dlSaveBlobAs(z, dlZipNameFor(kind)); dlRun.phase = 'done'; updateDlDash(); })
+            .then((z) => {
+              if (seq !== dlRunSeq) {
+                if (dlZipSeq === seq) dlZipSeq = -1;
+                for (const j of keep) j.blob = null;
+                return;
+              }
+              if (dlZipSeq === seq) dlZipSeq = -1;
+              dlSaveBlobAs(z, dlZipNameFor(kind));
+              dlFreeAll();
+              dlRun.phase = 'done';
+              updateDlDash();
+            })
             .catch((e) => {
+              if (seq !== dlRunSeq) {
+                if (dlZipSeq === seq) dlZipSeq = -1;
+                for (const j of keep) j.blob = null;
+                return;
+              }
+              if (dlZipSeq === seq) dlZipSeq = -1;
+              dlFreeAll();
               dlRun.lastErr = 'zip failed: ' + (e && e.message ? e.message : e);
               dlRun.phase = 'error';
               updateDlDash();
@@ -9144,16 +9300,19 @@
         dlBegin(retried, dlLastOpts || null);
       }
       function startBulkDownload() {
+        if (dlRun.phase === 'zip') return; // zip build owns the run until it settles
         if (dlRun.running) { // second click = stop affordance
           dlRun.cancel = true;
           dlRun.running = false;
           dlNet.queue.length = 0;
           dlRunSeq++; // stale watchdogs/timers from this run must not touch the next
           for (const j of dlJobs) {
-            if (j._ctx && !j._ctx.released) {
-              j._ctx.killed = true;
-              j._ctx.runId = -1;
-              dlCtxAbort(j._ctx);
+            const c = j._ctx;
+            if (c && !c.released) {
+              c.killed = true;
+              c.runId = -1;
+              if (c.cancelRun) c.cancelRun();
+              else dlCtxAbort(c);
             }
           }
           dlConnWaiters.length = 0;
@@ -9161,7 +9320,9 @@
           dlNet.active = 0;
           dlOriginFiles.clear();
           dlOriginConns.clear();
-          dlSealQ.length = 0; // stop = stop: queued-but-unbuilt parts are dropped (parts already on disk stay)
+          dlSealing = false;
+          dlZipSeq = -1;
+          dlFreeAll(); // stop = stop: queued-but-unbuilt parts and blobs are dropped
           dlFinish();
           return;
         }
@@ -9172,15 +9333,16 @@
         const filteredItems = applyCurrentMediaFilters(col.items);
         // a non-empty selection narrows the job list (list order kept, stale
         // URLs drop out by construction); an empty selection downloads the
-        // whole active (filtered) list
+        // whole active (filtered) list. The selection is intersected with
+        // the CALLING tab's list on every branch (never the All-tab stream).
         const pick = (list) => selectedUrls.size
-          ? filteredAll.filter((it) => selectedUrls.has(it.url) && it.kind !== 'album')
+          ? list.filter((it) => selectedUrls.has(it.url) && it.kind !== 'album')
           : list;
         if (panelSubTab === 'album') {
           // Album-tab main download (user spec 0.21): ONE archive with a
           // folder per album, Pics/ + Videos/ inside each — never the flat
           // thread plan the All/Image/Video tabs use
-          const items = pick(filteredAll.filter((it) => it.album && it.kind !== 'album'));
+          const items = pick(filteredItems.filter((it) => it.album && it.kind !== 'album'));
           if (!items.length) return; // a selection made elsewhere can leave nothing on this tab
           dlBegin(buildDlJobs(items).jobs, {
             entryPlan: 'albums',
@@ -9205,10 +9367,13 @@
         });
       }
       function dlBegin(jobs, opts) {
+        if (dlRun.running || dlRun.phase === 'zip') return; // a zip build still owns the run
         const o = opts || {};
         dlJobs = jobs;
         for (const j of dlJobs) {
           j.state = 'queue';
+          j.xftNoRef = false;
+          j.movedPage = false;
           if (o.dirOf) j.dir = o.dirOf(j);
         }
         dlRunSeq++;
@@ -9229,6 +9394,7 @@
         dlPartNo = 0;
         dlSealQ = [];
         dlSealing = false;
+        dlZipSeq = -1;
         dlRunOver = false;
         dlConnWaiters = [];
         dlNet.active = 0;
@@ -9274,6 +9440,53 @@
         updateDlBtn();
         updateDlDash();
         dlPump();
+      }
+      // localhost test hook (IMG_PAGE_GAP convention): read-at-call-time
+      // snapshot of the run/pool/buffer state for the download state probe
+      if (/^(localhost|127\.)/.test(location.hostname)) {
+        window.__XFT_DL_FOR_TESTS = {
+          // steering for the state probe: establish a cross-tab selection
+          // (the engine must intersect it with the calling tab's list)
+          select: (urls) => {
+            if (typeof clearSelection === 'function') clearSelection();
+            for (const u of (urls || [])) selectedUrls.add(u);
+            if (typeof paintSelection === 'function') paintSelection();
+            updateDlBtn();
+          },
+          selected: () => Array.from(selectedUrls),
+          state: () => ({
+            phase: dlRun.phase,
+            running: dlRun.running,
+            cancel: dlRun.cancel,
+            total: dlRun.total,
+            done: dlRun.done,
+            fail: dlRun.fail,
+            bytes: dlRun.bytes,
+            lastErr: dlRun.lastErr,
+            seq: dlRunSeq,
+            zipBusy: dlZipSeq === dlRunSeq,
+            netActive: dlNet.active,
+            netConns: dlNet.conns,
+            netQueue: dlNet.queue.length,
+            originFiles: Array.from(dlOriginFiles.entries()),
+            originConns: Array.from(dlOriginConns.entries()),
+            partJobs: dlPartJobs.length,
+            partBytes: dlPartBytes,
+            partNo: dlPartNo,
+            sealQ: dlSealQ.length,
+            queuedBlobs: dlSealQ.reduce((n, part) => n + part.filter((j) => j.blob).length, 0),
+            sealing: dlSealing,
+            jobs: dlJobs.map((j) => ({
+              name: j.name,
+              state: j.state,
+              hasBlob: !!j.blob,
+              bytes: j.blob ? (j.blob.length || j.blob.size || 0) : 0,
+              movedPage: !!j.movedPage,
+              xftNoRef: !!j.xftNoRef,
+              errWhy: j.errWhy || ''
+            }))
+          })
+        };
       }
       // shared sticker-gate check for every media lane (thumb-cache cells,
       // direct fallback, viewer): 2..140px both axes = smilie/sticker (no URL
