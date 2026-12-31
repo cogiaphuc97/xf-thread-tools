@@ -17,6 +17,15 @@ const CHROME = '/opt/google/chrome/chrome';
 const TMP = '/tmp/xf-poster-' + process.pid;
 const PORT = 9427;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+async function waitFor(cond, timeoutMs = 8000, stepMs = 100) {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    const v = await cond();
+    if (v) return v;
+    if (Date.now() >= end) return null;
+    await sleep(stepMs);
+  }
+}
 
 const results = [];
 function check(name, ok, detail) {
@@ -59,7 +68,7 @@ function startNetTestServer() {
   const png1 = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
   const pngOk = tinyPng();
   const gif = animGif();
-  const hits = { ok: 0, gif403: 0, gif200: 0, gifNoRef: 0, gifWithRef: 0, block: 0, wallRef: 0, wallNoRef: 0, wallCached: 0, slow: 0, sign: 0, poster: 0, imgApi403: 0, imgPage403: 0, imgApi500: 0, imgPage500: 0, imgErrHtml: 0, imgGood: 0 };
+  const hits = { ok: 0, gif403: 0, gif200: 0, gifNoRef: 0, gifWithRef: 0, block: 0, wallRef: 0, wallNoRef: 0, wallCached: 0, slow: 0, sign: 0, poster: 0, imgApi403: 0, imgPage403: 0, imgApi500: 0, imgPage500: 0, imgErrHtml: 0, imgGood: 0, imgTitleOk: 0 };
   const sockets = new Set();
   let port = 0;
   const srv = http.createServer((req, res) => {
@@ -113,6 +122,12 @@ function startNetTestServer() {
       hits.imgGood++;
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ image: { original_url: 'http://127.0.0.1:' + port + '/media/good.png' } }));
+      return;
+    }
+    if (u.pathname === '/img/title-ok') {
+      hits.imgTitleOk++;
+      html('<html><head><title>Error handling tips - Example</title></head>' +
+        '<body><img src="http://127.0.0.1:' + port + '/media/fake.jpg"></body></html>');
       return;
     }
     if (u.pathname.startsWith('/media/')) { res.setHeader('content-type', 'image/png'); res.end(pngOk); return; }
@@ -317,6 +332,8 @@ async function main() {
       out.cHtml = N.imgPageHas(${JSON.stringify(B + '/img/htmlerr')});
       out.good = await call(${JSON.stringify(B + '/img/goodpage')}, true);
       out.cGood = N.imgPageHas(${JSON.stringify(B + '/img/goodpage')});
+      out.titleOk = await call(${JSON.stringify(B + '/img/title-ok')}, true);
+      out.cTitleOk = N.imgPageHas(${JSON.stringify(B + '/img/title-ok')});
       res(out);
     })`);
     check('resolveImagePage rejects 403/500/HTML-error bodies, caches only success',
@@ -324,6 +341,9 @@ async function main() {
       && imgCacheRes.pHtml === '' && imgCacheRes.cHtml === false
       && imgCacheRes.good === B + '/media/good.png' && imgCacheRes.cGood === true,
       JSON.stringify(imgCacheRes));
+    check('resolveImagePage accepts benign keyword title ("Error handling tips") as a landing page',
+      imgCacheRes.titleOk === B + '/media/fake.jpg' && imgCacheRes.cTitleOk === true && net.hits.imgTitleOk === 1,
+      JSON.stringify({ titleOk: imgCacheRes.titleOk, cTitleOk: imgCacheRes.cTitleOk, hits: net.hits.imgTitleOk }));
 
     const embedFan = await ev(cdp, `new Promise((res) => {
       const N = window.__XFT_NET_FOR_TESTS, url = ${JSON.stringify(B + '/embed/fanout1')};
@@ -366,8 +386,12 @@ async function main() {
       N.enterStall(e2, ${JSON.stringify(wallUrl)});
       return true;
     })()`);
-    await sleep(4800);
-    const stallRes = await ev(cdp, `(() => { const N = window.__XFT_NET_FOR_TESTS; return { block: N.stallHas(${JSON.stringify(blockUrl)}), wall: N.stallHas(${JSON.stringify(wallUrl)}) }; })()`);
+    let stallRes = null;
+    await waitFor(async () => {
+      stallRes = await ev(cdp, `(() => { const N = window.__XFT_NET_FOR_TESTS; return { block: N.stallHas(${JSON.stringify(blockUrl)}), wall: N.stallHas(${JSON.stringify(wallUrl)}) }; })()`);
+      return stallRes.block === true && stallRes.wall === false
+        && net.hits.block >= 2 && net.hits.wallRef >= 1 && net.hits.wallNoRef >= 1 && net.hits.wallCached >= 1;
+    }, 12000, 100);
     check('stall probe treats 1px block pixel as failure (stays stalled)',
       stallRes.block === true && net.hits.block >= 2,
       JSON.stringify({ stallRes, block: net.hits.block }));

@@ -18,9 +18,10 @@
     }
 
     // sanitize cached post body markup before cloning into the live DOM:
-    // parse in an inert DOMParser document, drop script tags, event-handler
-    // (on*) attributes and javascript:/vbscript: URLs, keep safe markup/media
-    // and return a fragment built with importNode (never raw innerHTML)
+    // parse in an inert DOMParser document, drop script/active-content tags
+    // and event-handler (on*) attributes, and javascript:/vbscript:/data:
+    // URLs, keep safe markup/media and return a fragment built with
+    // importNode (never raw innerHTML)
     function safeBodyFragment(html) {
       const out = document.createDocumentFragment();
       const src = String(html || '');
@@ -30,8 +31,9 @@
       if (!root) return out;
       const badUrl = (v) => {
         const s = String(v || '').replace(/[\u0000-\u0020\u007f-\u009f]+/g, '').toLowerCase();
-        return s.indexOf('javascript:') === 0 || s.indexOf('vbscript:') === 0;
+        return s.indexOf('javascript:') === 0 || s.indexOf('vbscript:') === 0 || s.indexOf('data:') === 0;
       };
+      const dropTags = new Set(['script', 'iframe', 'object', 'embed', 'link', 'meta', 'style']);
       const urlAttrs = new Set(['href', 'src', 'xlink:href', 'action', 'formaction', 'poster', 'background', 'data', 'cite', 'srcset']);
       const cleanEl = (el) => {
         for (const attr of Array.from(el.attributes)) {
@@ -50,7 +52,7 @@
       const walk = (el) => {
         for (const child of Array.from(el.children)) {
           const tag = (child.tagName || '').toLowerCase();
-          if (tag === 'script') { child.remove(); continue; }
+          if (dropTags.has(tag)) { child.remove(); continue; }
           cleanEl(child);
           walk(child);
         }

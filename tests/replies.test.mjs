@@ -1,7 +1,7 @@
 // Unit tests for the per-post replies lookup (src/replies.mjs, 0.25.0).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { repliesSearchUrl, parseRepliesPage, isRepliesResultPage } from '../src/replies.mjs';
+import { repliesSearchUrl, parseRepliesPage, isRepliesResultPage, looksLikeHtmlErrorPage } from '../src/replies.mjs';
 
 test('repliesSearchUrl builds the XF2 search shape', () => {
   assert.equal(
@@ -110,4 +110,64 @@ test('isRepliesResultPage: valid result shell ok, HTML error/empty-garbage rejec
   assert.equal(isRepliesResultPage('<html><head><title>Just a moment...</title></head><body>block-container</body></html>'), false);
   assert.equal(isRepliesResultPage('{"error":"rate limited"}'), false);
   assert.equal(isRepliesResultPage(''), false);
+});
+
+test('looksLikeHtmlErrorPage: full status/challenge shapes only, benign titles pass', () => {
+  // real error/challenge pages reject
+  for (const html of [
+    '<html><head><title>400 Bad Request</title></head><body>x</body></html>',
+    '<html><head><title>401 Unauthorized</title></head><body>x</body></html>',
+    '<html><head><title>403 Forbidden</title></head><body>x</body></html>',
+    '<html><head><title>404 Not Found - Forum</title></head><body>x</body></html>',
+    '<html><head><title>500 Internal Server Error</title></head><body>err</body></html>',
+    '<html><head><title>503 Service Unavailable</title></head><body>x</body></html>',
+    '<html><head><title>502 Bad Gateway</title></head><body>x</body></html>',
+    '<html><head><title>Just a moment...</title></head><body>x</body></html>',
+    '<html><head><title>Attention Required! | Cloudflare</title></head><body>x</body></html>',
+    '<html><head><title>Site</title></head><body><h1>403 Forbidden</h1></body></html>',
+    '<html><head><title>Site</title></head><body><h1>Access denied</h1></body></html>',
+    '<html><body><div class="block-body">500 Internal Server Error</div></body></html>',
+    '<html><body>404 Not Found</body></html>'
+  ]) assert.equal(looksLikeHtmlErrorPage(html), true, html);
+
+  // valid landing/result titles that merely contain keywords must pass
+  for (const html of [
+    '<html><head><title>Error handling tips - Example</title></head><body><img src="https://example.net/a.png"></body></html>',
+    '<html><head><title>No results found</title></head><body>Search again</body></html>',
+    '<html><head><title>Challenge accepted - Example</title></head><body>x</body></html>',
+    '<html><head><title>Access denied: a history</title></head><body>x</body></html>',
+    '<html><head><title>500 Days of Summer</title></head><body>x</body></html>',
+    '<html><head><title>Site</title></head><body><h1>Error handling tips</h1></body></html>',
+    '<html><body><p>This page explains the 404 not found error and how to fix it.</p></body></html>',
+    '{"error":"rate limited"}'
+  ]) assert.equal(looksLikeHtmlErrorPage(html), false, html);
+});
+
+test('isRepliesResultPage: benign keyword titles and themed shells pass; errors still reject', () => {
+  const shell = '<div class="block-container"><ol class="block-body">';
+  // valid result page whose title contains a keyword still parses
+  assert.equal(isRepliesResultPage('<html><head><title>Error handling tips - Forum</title></head><body>' + shell +
+    '</ol></div></body></html>'), true);
+  assert.equal(isRepliesResultPage('<html><head><title>Challenge accepted</title></head><body>' + shell +
+    '</ol></div></body></html>'), true);
+  assert.equal(isRepliesResultPage('<html><head><title>Access denied: a history</title></head><body>' + shell +
+    '</ol></div></body></html>'), true);
+  // valid zero-result page ("No results found") without error language
+  assert.equal(isRepliesResultPage('<html><head><title>No results found</title></head><body>' + shell +
+    '</ol></div></body></html>'), true);
+  // themed markup with non-stock classes: template marker or post links count as shell
+  assert.equal(isRepliesResultPage('<html data-template="search_results"><head><title>Search</title></head>' +
+    '<body><div class="cards"></div></body></html>'), true);
+  assert.equal(isRepliesResultPage('<html><head><title>Search</title></head><body>' +
+    '<ol class="themed-list"><li class="themed-row"><a href="/threads/t.1/post-42/">reply</a></li></ol></body></html>'), true);
+  // real HTTP/challenge error pages reject even with layout chrome
+  for (const html of [
+    '<html><head><title>400 Bad Request</title></head><body>' + shell + '</ol></div></body></html>',
+    '<html><head><title>403 Forbidden</title></head><body>' + shell + '</ol></div></body></html>',
+    '<html><head><title>404 Not Found</title></head><body>' + shell + '</ol></div></body></html>',
+    '<html><head><title>500 Internal Server Error</title></head><body>' + shell + '</ol></div></body></html>',
+    '<html><head><title>Site</title></head><body><h1>Access denied</h1>' + shell + '</ol></div></body></html>',
+    '<html><head><title>Just a moment...</title></head><body>' + shell + '</ol></div></body></html>',
+    '<html><body><div class="block-body">500 Internal Server Error</div></body></html>'
+  ]) assert.equal(isRepliesResultPage(html), false, html);
 });

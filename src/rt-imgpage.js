@@ -142,22 +142,9 @@
           () => { try { onErr(); } catch (e) {} finally { imgNetPunish(url); release(); } });
       }, url, null);
     }
-    // Shape-based rejection of 200-status HTML error/challenge pages that
-    // would otherwise parse a logo <img> as an HQ candidate and poison the
-    // session cache.
-    function looksLikeHtmlErrorPage(text) {
-      const s = String(text || '');
-      if (!/^\s*</.test(s)) return false;
-      const pick = (re) => { const m = s.match(re); return m ? m[1].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase() : ''; };
-      const head = (pick(/<title[^>]*>([\s\S]*?)<\/title>/i) + ' ' + pick(/<h1[^>]*>([\s\S]*?)<\/h1>/i)).trim();
-      if (head) {
-        if (/(^|\b)(400|401|403|404|405|408|410|429|500|502|503|504)(\b|$)/.test(head)) return true;
-        if (/\b(forbidden|access denied|not found|error|internal server error|service unavailable|too many requests|bad gateway|gateway time-?out|just a moment|attention required|challenge|captcha)\b/.test(head)) return true;
-      }
-      const vis = s.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ')
-        .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 400);
-      return /\b(403 forbidden|404 not found|500 internal server error|access denied|just a moment|attention required|too many requests|service unavailable)\b/.test(vis);
-    }
+    // HTML error/challenge pages are rejected by the shared pure shape check
+    // (looksLikeHtmlErrorPage in replies.mjs) so a logo <img> never poisons
+    // the session cache.
     function resolveImagePage(pageUrl, embedded, cb, force) {
       const c = imgPageCache.get(pageUrl);
       if (c !== undefined) { try { cb(c && c !== embedded ? c : ''); } catch (e) {} return; }
