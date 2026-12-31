@@ -415,11 +415,28 @@
       noteEl.ui({ hidden: !notes.length, children: notes.join(' ') });
     }
 
+    // Invalidate any in-flight live hide-unlock cycle: bump the generation
+    // (rt-hide checks it before every POST/cache/DOM write) and drop the run
+    // handle so a new cycle can start cleanly after a reset.
+    function invalidateLiveHideUnlock() {
+      hideUnlockGen += 1;
+      liveHiddenRun = null;
+    }
+
     // Runtime-only reset used after a cache clear (SPEC-02): drop every
     // in-memory record/meta/notice, recycle the virtualized grid and scroll
     // state, allow the next drawer open to decide auto-fetch again, and
     // re-seed the live page so the panel immediately reflects the thread.
     function resetThreadRuntime() {
+      // in-flight side effects must not repopulate the just-cleared cache or
+      // race the fresh state: stop live hide-unlock + abort any active fetch
+      invalidateLiveHideUnlock();
+      if (hub.abortRef) {
+        try { hub.abortRef.aborted = true; } catch (e) {}
+      }
+      hub.abortRef = null;
+      hub.fetchRunning = false;
+      currentRun = null;
       hub.records.clear();
       const pageCount = hideSiteOpOnly(document) ? 1 : getPageCount();
       hub.meta = { threadKey: threadKey, pageCount: pageCount, extractVersion: EXTRACT_VERSION, postIds: [], fetchedAt: 0, complete: false };
@@ -431,8 +448,6 @@
       hub.capNotice = false;
       hub.orderRestart = false;
       hub.fetchNewestFirst = false;
-      hub.abortRef = null;
-      currentRun = null;
       recordsVersion += 1;
       posMap = null;
       posMapVersion = -1;

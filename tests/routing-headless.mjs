@@ -92,6 +92,8 @@ const ROUTES = {
   '/threads/777': { base: '', id: '777', postBase: 3000, pages: 2, perPage: 2, img: 'r' },
   '/forumA/threads/777': { base: '/forumA', id: '777', postBase: 1000, pages: 2, perPage: 2, img: 'a' },
   '/forumB/threads/777': { base: '/forumB', id: '777', postBase: 2000, pages: 2, perPage: 2, img: 'b' },
+  '/forumC/threads/777': { base: '/forumC', id: '777', postBase: 1500, pages: 2, perPage: 2, img: 'p' },
+  '/forumD/threads/777': { base: '/forumD', id: '777', postBase: 1500, pages: 2, perPage: 2, img: 'q' },
   '/albumtest/threads/555': { base: '/albumtest', id: '555', postBase: 6000, pages: 1, perPage: 1, img: '', link: ALBUM_URL },
   '/cleartest/threads/666': { base: '/cleartest', id: '666', postBase: 7000, pages: 3, perPage: 2, img: 'c' },
   '/settings/threads/999': { base: '/settings', id: '999', postBase: 9000, pages: 1, perPage: 0, img: '' },
@@ -340,7 +342,7 @@ async function main() {
     const cells = () => ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-cell')].map((c) => c.dataset.xftUrl || '')`);
     const storedSettings = () => ev(cdp, `JSON.parse(localStorage.getItem('xft_xfThreadTools:settings') || '{}')`);
     const idbDump = () => ev(cdp, `(async () => {
-      const db = await new Promise((res, rej) => { const r = indexedDB.open('xf-thread-tools', 2); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+      const db = await new Promise((res, rej) => { const r = indexedDB.open('xf-thread-tools'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
       const data = await new Promise((res) => {
         const names = ['posts', 'threads'];
         const tx = db.transaction(names, 'readonly');
@@ -432,6 +434,63 @@ async function main() {
         s.recordIds.join(',') === '1001,1002,1003,1004' && s.threadKey === keyA
           && urls.length === 4 && urls.every((u) => /\/img\/a-p[12]-[01]\.png$/.test(u)),
         JSON.stringify({ ids: s.recordIds, urls }));
+
+      // R1b: two same-origin subpath forums using IDENTICAL post ids must not
+      // overwrite, cross-load, or cross-clear each other's cache entries.
+      await goto(origin1 + '/forumC/threads/777/', Object.assign({}, base, { autoFetch: 1 }));
+      await openPanel();
+      let sc = await waitHub((x) => x.complete && !x.running && x.pagesDone.length === 2, 7000);
+      const keyC = sc.threadKey;
+      check('R1b forumC fetches identical-id posts under its own key',
+        sc.complete && sc.recordIds.join(',') === '1501,1502,1503,1504' && keyC.includes('/forumC'),
+        JSON.stringify({ ids: sc.recordIds, keyC }));
+
+      await goto(origin1 + '/forumD/threads/777/', Object.assign({}, base, { autoFetch: 1 }));
+      await openPanel();
+      let sd = await waitHub((x) => x.complete && !x.running && x.pagesDone.length === 2, 7000);
+      const keyD = sd.threadKey;
+      const dumpD = await idbDump();
+      const cPostsD = dumpD.posts.filter((p) => p.threadKey === keyC).map((p) => p.postId).sort();
+      const dPostsD = dumpD.posts.filter((p) => p.threadKey === keyD).map((p) => p.postId).sort();
+      const metaCD = dumpD.threads.filter((t) => t.threadKey === keyC || t.threadKey === keyD).map((t) => t.threadKey).sort();
+      check('R1b same post IDs in two subpath forums coexist in IDB without overwrite',
+        sd.complete && sd.recordIds.join(',') === '1501,1502,1503,1504'
+          && keyD.includes('/forumD') && keyD !== keyC
+          && cPostsD.join(',') === '1501,1502,1503,1504' && dPostsD.join(',') === '1501,1502,1503,1504'
+          && metaCD.length === 2,
+        JSON.stringify({ ids: sd.recordIds, keyC, keyD, cPostsD, dPostsD, metaCD }));
+
+      await goto(origin1 + '/forumC/threads/777/', Object.assign({}, base, { autoFetch: 1 }));
+      await openPanel();
+      await sleep(250);
+      sc = await waitHub((x) => x.recordIds.length === 4, 4000);
+      const urlsC = await cells();
+      check('R1b switching back to forumC loads its own identical-ID posts and media (no cross-load)',
+        sc.recordIds.join(',') === '1501,1502,1503,1504' && sc.threadKey === keyC
+          && sc.recordThreadKeys.length === 1 && sc.recordThreadKeys[0] === keyC
+          && urlsC.length === 4 && urlsC.every((u) => /\/img\/p-p[12]-[01]\.png$/.test(u)),
+        JSON.stringify({ ids: sc.recordIds, keyC, keys: sc.recordThreadKeys, urlsC }));
+
+      await ev(cdp, `window.__XFT_FETCH_FOR_TESTS.cache.clearThread(${JSON.stringify(keyC)})`);
+      await sleep(120);
+      const dumpE = await idbDump();
+      const cAfter = dumpE.posts.filter((p) => p.threadKey === keyC);
+      const dAfter = dumpE.posts.filter((p) => p.threadKey === keyD).map((p) => p.postId).sort();
+      check('R1b clearThread(forumC) removes only C records; identical-ID D records survive',
+        cAfter.length === 0 && dAfter.join(',') === '1501,1502,1503,1504'
+          && dumpE.threads.some((t) => t.threadKey === keyD),
+        JSON.stringify({ cAfter: cAfter.length, dAfter }));
+
+      await goto(origin1 + '/forumD/threads/777/', Object.assign({}, base, { autoFetch: 1 }));
+      await openPanel();
+      await sleep(250);
+      sd = await waitHub((x) => x.recordIds.length === 4, 4000);
+      const urlsD = await cells();
+      check('R1b forumD keeps its cached identical-ID posts after C clear (no cross-clear)',
+        sd.recordIds.join(',') === '1501,1502,1503,1504' && sd.threadKey === keyD
+          && sd.recordThreadKeys.length === 1 && sd.recordThreadKeys[0] === keyD
+          && urlsD.length === 4 && urlsD.every((u) => /\/img\/q-p[12]-[01]\.png$/.test(u)),
+        JSON.stringify({ ids: sd.recordIds, keyD, keys: sd.recordThreadKeys, urlsD }));
     }
 
     // ---------------- 2) R2 inferred base not persisted; root fetch no leak ----------------
@@ -659,7 +718,7 @@ async function main() {
       s = await hubSnap();
       const afterCells = await cells();
       const counts = await ev(cdp, `(async () => {
-        const db = await new Promise((res, rej) => { const r = indexedDB.open('xf-thread-tools', 2); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+        const db = await new Promise((res, rej) => { const r = indexedDB.open('xf-thread-tools'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
         const out = {};
         await new Promise((resolve) => {
           const names = ['posts', 'threads', 'thumbs', 'thumbsMeta'];

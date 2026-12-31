@@ -1,6 +1,17 @@
 // rt-cache: IndexedDB wrapper (posts/threads stores, cap handling, fallback), cachePutPosts, threadUrl builder.
 // Order-preserving slice of main()'s body — shares main() scope; no imports.
     // ---------- step 6: IndexedDB cache with 100 MB cap + memory fallback ----------
+    // Posts are keyed by (threadKey, postId) everywhere in the cache: same-origin
+    // subpath forums can reuse post ids, so bare postId would collide.
+    function postCacheKey(tk, pid) {
+      return (tk || '') + '\u0000' + pid;
+    }
+    function stripPostCacheKey(r) {
+      if (!r || typeof r !== 'object' || !('cacheKey' in r)) return r;
+      const c = Object.assign({}, r);
+      delete c.cacheKey;
+      return c;
+    }
     const cache = {
       mode: 'none',
       db: null,
@@ -14,16 +25,40 @@
       open() {
         return new Promise((resolve, reject) => {
           let req;
-          // v2 adds the preview-thumb stores (0.20.0); v1 databases upgrade
-          // in place — onupgradeneeded creates only what is missing
-          try { req = indexedDB.open('xf-thread-tools', 2); } catch (e) { reject(e); return; }
+          // v2 adds the preview-thumb stores (0.20.0); v3 keys posts by the
+          // composite cacheKey so same-origin subpath forums never collide.
+          // Older databases upgrade in place: v1/v2 posts are migrated with
+          // their original postId intact.
+          try { req = indexedDB.open('xf-thread-tools', 3); } catch (e) { reject(e); return; }
           // A pending open that never settles would hang boot forever with no
           // error anywhere — bail to the in-memory cache instead
           const bail = setTimeout(() => { try { req.transaction ? null : null; } catch (e) {} reject(new Error('open timeout')); }, 3000);
           req.onupgradeneeded = () => {
             const db = req.result;
+            const tx = req.transaction;
+            const createPosts = () => {
+              const st = db.createObjectStore('posts', { keyPath: 'cacheKey' });
+              st.createIndex('threadKey', 'threadKey');
+            };
             if (!db.objectStoreNames.contains('posts')) {
-              db.createObjectStore('posts', { keyPath: 'postId' }).createIndex('threadKey', 'threadKey');
+              createPosts();
+            } else {
+              let old = null;
+              try { old = tx.objectStore('posts'); } catch (e) { old = null; }
+              if (old && old.keyPath !== 'cacheKey') {
+                const getReq = old.getAll();
+                getReq.onsuccess = () => {
+                  const recs = getReq.result || [];
+                  db.deleteObjectStore('posts');
+                  createPosts();
+                  const st = tx.objectStore('posts');
+                  for (const r of recs) {
+                    if (!r || r.postId == null) continue;
+                    const tk = r.threadKey || '';
+                    st.put(Object.assign({}, r, { threadKey: tk, cacheKey: postCacheKey(tk, r.postId) }));
+                  }
+                };
+              }
             }
             if (!db.objectStoreNames.contains('threads')) {
               db.createObjectStore('threads', { keyPath: 'threadKey' });
@@ -71,9 +106,11 @@
             if (!cur) return;
             const r = cur.value;
             if (r && r.postId != null) {
+              const tk = r.threadKey || '';
+              const key = r.cacheKey || postCacheKey(tk, r.postId);
               const b = measure(r);
-              bytes.set(r.postId, b);
-              owners.set(r.postId, r.threadKey || '');
+              bytes.set(key, b);
+              owners.set(key, tk);
               total += b;
             }
             cur.continue();
@@ -112,10 +149,15 @@
       putPosts(recs) {
         const self = this;
         if (!recs.length) return Promise.resolve();
+        const stored = [];
         for (const r of recs) {
-          this.totalBytes = usagePut(this.bytesByPost, this.totalBytes, r.postId, measure(r));
-          this.postThread.set(r.postId, r.threadKey || '');
-          this.memPosts.set(r.postId, r);
+          const tk = r.threadKey || '';
+          const key = postCacheKey(tk, r.postId);
+          const rec = Object.assign({}, r, { threadKey: tk, cacheKey: key });
+          stored.push(rec);
+          this.totalBytes = usagePut(this.bytesByPost, this.totalBytes, key, measure(rec));
+          this.postThread.set(key, tk);
+          this.memPosts.set(key, rec);
         }
         const est = estimateSize(this.totalBytes, settings.capBytes);
         if (est.stopPersist && !this.stopPersist) {
@@ -129,7 +171,7 @@
           let tx;
           try { tx = self.db.transaction('posts', 'readwrite'); } catch (err) { self.degradeToMemory(err); resolve(); return; }
           const st = tx.objectStore('posts');
-          for (const r of recs) st.put(r); // keyPath postId -> dedupe (step 5b)
+          for (const r of stored) st.put(r); // keyPath cacheKey -> composite dedupe
           tx.oncomplete = () => resolve();
           tx.onerror = () => { self.degradeToMemory(tx.error); resolve(); };
           tx.onabort = () => { self.degradeToMemory(tx.error); resolve(); };
@@ -146,7 +188,7 @@
               req = tx.objectStore('posts').index('threadKey').getAll(tk);
             } catch (err) { self.degradeToMemory(err); req = null; }
             if (!req) { resolve(self.memPostsFor(tk)); return; }
-            req.onsuccess = () => resolve(req.result || []);
+            req.onsuccess = () => resolve((req.result || []).map(stripPostCacheKey));
             req.onerror = () => { self.degradeToMemory(req.error); resolve(self.memPostsFor(tk)); };
           });
         }
@@ -155,7 +197,9 @@
 
       memPostsFor(tk) {
         const out = [];
-        for (const r of this.memPosts.values()) if (r.threadKey === tk) out.push(r);
+        for (const r of this.memPosts.values()) {
+          if ((r.threadKey || '') === tk) out.push(stripPostCacheKey(r));
+        }
         return out;
       },
 
@@ -189,17 +233,21 @@
       },
 
       // remove specific posts (thread shrink / out-of-range purge) with the
-      // same once-per-post byte accounting as clearThread
-      removePosts(ids) {
+      // same once-per-post byte accounting as clearThread; ids are scoped to tk
+      removePosts(ids, tk) {
         const self = this;
         const list = Array.isArray(ids) ? ids : [];
         if (!list.length) return Promise.resolve();
+        const owner = tk || '';
+        const keys = [];
         for (const pid of list) {
-          const r = this.memPosts.get(pid);
-          if (!this.bytesByPost.has(pid) && r) this.totalBytes = Math.max(0, this.totalBytes - measure(r));
-          else this.totalBytes = usageRemove(this.bytesByPost, this.totalBytes, pid);
-          this.postThread.delete(pid);
-          this.memPosts.delete(pid);
+          const key = postCacheKey(owner, pid);
+          keys.push(key);
+          const r = this.memPosts.get(key);
+          if (!this.bytesByPost.has(key) && r) this.totalBytes = Math.max(0, this.totalBytes - measure(r));
+          else this.totalBytes = usageRemove(this.bytesByPost, this.totalBytes, key);
+          this.postThread.delete(key);
+          this.memPosts.delete(key);
         }
         if (this.stopPersist) {
           const est = estimateSize(this.totalBytes, settings.capBytes);
@@ -211,7 +259,7 @@
           try { tx = self.db.transaction('posts', 'readwrite'); } catch (err) { self.degradeToMemory(err); resolve(); return; }
           try {
             const st = tx.objectStore('posts');
-            for (const pid of list) st.delete(pid);
+            for (const key of keys) st.delete(key);
           } catch (err) { self.degradeToMemory(err); resolve(); return; }
           tx.oncomplete = () => resolve();
           tx.onerror = () => { self.degradeToMemory(tx.error); resolve(); };
@@ -221,17 +269,17 @@
 
       clearThread(tk) {
         const self = this;
-        // capture removed ids once: loop 2 must not subtract a post a second
+        // capture removed keys once: loop 2 must not subtract a post a second
         // time after loop 1 already removed its bytesByPost entry
         const removed = new Set();
-        for (const [pid, owner] of Array.from(this.postThread.entries())) {
+        for (const [key, owner] of Array.from(this.postThread.entries())) {
           if (owner !== tk) continue;
-          removed.add(pid);
-          this.totalBytes = usageRemove(this.bytesByPost, this.totalBytes, pid);
-          this.postThread.delete(pid);
+          removed.add(key);
+          this.totalBytes = usageRemove(this.bytesByPost, this.totalBytes, key);
+          this.postThread.delete(key);
         }
         for (const [k, r] of Array.from(this.memPosts.entries())) {
-          if (r.threadKey === tk) {
+          if ((r.threadKey || '') === tk) {
             if (!removed.has(k) && !this.bytesByPost.has(k)) this.totalBytes = Math.max(0, this.totalBytes - measure(r));
             this.memPosts.delete(k);
           }

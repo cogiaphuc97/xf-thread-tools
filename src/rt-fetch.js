@@ -58,7 +58,13 @@
       hub.fetchRunning = true;
       hub.fetchNewestFirst = settings.mediaOrder === 'latest';
       hub.orderRestart = false;
-      hub.abortRef = makeAbortRef();
+      const abortRef = makeAbortRef();
+      hub.abortRef = abortRef;
+      // resetThreadRuntime supersedes an active run by clearing/replacing
+      // hub.abortRef: stop every loop/write and never clobber the reset or a
+      // newer run that may have started since.
+      const superseded = () => hub.abortRef !== abortRef;
+      const runAborted = () => !!abortRef.aborted || superseded();
       hub.meta.complete = false;
       // paint the busy state AT START (spinner + Stop enabled): waiting for
       // the first page's notify left Stop disabled through a whole page
@@ -77,6 +83,7 @@
         if (force) {
           // refresh deletes old records first
           await cache.clearThread(threadKey);
+          if (superseded()) return;
           hub.records.clear();
           hub.pagesDone.clear();
           hub.hideReactionNote = false;
@@ -97,12 +104,13 @@
           // after a clear-cache reset the live page was seeded memory-only —
           // persist it alongside the rest when a run next walks the thread
           const liveRecs = orderedRecords().filter((r) => r.pageN === seededPage);
-          if (liveRecs.length && liveRecs.some((r) => !cache.bytesByPost.has(r.postId))) cachePutPosts(liveRecs);
+          if (liveRecs.length && liveRecs.some((r) => !cache.bytesByPost.has(postCacheKey(threadKey, r.postId)))) cachePutPosts(liveRecs);
         }
         const purgedLive = purgeRecordsAbovePage(total);
         if (purgedLive.length) clearVRows();
         // reaction-gated sections of the live page (Refresh reseeds -> re-run)
         await hideLiveUnlockStart(!!force);
+        if (superseded()) return;
         // Sort: Latest walks the newest pages downward (pageCount → 1) so
         // arriving pages land BELOW the ones already on screen; default
         // ascends 1 → pageCount as before. fetchPageList carries the limit.
@@ -136,7 +144,7 @@
         notify();
         for (let i = 0; i < pages.length; i++) {
           const n = pages[i];
-          if (hub.abortRef && hub.abortRef.aborted) break;
+          if (runAborted()) break;
           if (n === seededPage) { hub.progress.done = i + 1; notify(); continue; }
           if (!force && hub.pagesDone.has(n)) { hub.progress.done = i + 1; notify(); continue; } // resume: page already cached
           let html = null;
@@ -146,13 +154,13 @@
           // retry. Abort still wins instantly.
           let partialWhy = '';
           for (let attempts = 0; html === null; attempts++) {
-            if (hub.abortRef && hub.abortRef.aborted) break;
+            if (runAborted()) break;
             let why = '';
             let retryAfter = -1;
             // one AbortController per attempt; the 15s leash covers BOTH the
             // response and its body read (res.text)
             const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-            if (ctl && hub.abortRef) hub.abortRef.link(ctl);
+            if (ctl) abortRef.link(ctl);
             let timedOut = false;
             const leash = ctl ? setTimeout(() => { timedOut = true; try { ctl.abort(); } catch (e) {} }, 15000) : 0;
             try {
@@ -170,34 +178,35 @@
               why = timedOut ? 'network error (timeout)' : 'network error (' + ((err && err.message) || err) + ')';
             } finally {
               clearTimeout(leash);
-              if (ctl && hub.abortRef) hub.abortRef.unlink(ctl);
+              if (ctl) abortRef.unlink(ctl);
             }
-            if (hub.abortRef && hub.abortRef.aborted) break;
+            if (runAborted()) break;
             if (html !== null) break;
             if (attempts >= 2) { partialWhy = why; break; }
             let waitMs = attempts === 0 ? 3000 : 8000; // challenges clear in seconds
             if (retryAfter >= 0) waitMs = retryAfter; // honor Retry-After (capped 30s)
-            await sleepAbortable(waitMs, hub.abortRef);
-            if (hub.abortRef && hub.abortRef.aborted) break;
+            await sleepAbortable(waitMs, abortRef);
+            if (runAborted()) break;
           }
-          if (hub.abortRef && hub.abortRef.aborted) break;
+          if (runAborted()) break;
           if (html === null) { warnOnce('fetch stopped: ' + (partialWhy || 'aborted') + ' on page ' + n); break; }
           const doc = new DOMParser().parseFromString(html, 'text/html');
           const recs = extractPostsFromDoc(doc, n);
-          await hideUnlockIntoDoc(doc, recs, n, () => hub.abortRef.aborted);
-          if (hub.abortRef && hub.abortRef.aborted) break;
+          await hideUnlockIntoDoc(doc, recs, n, () => runAborted());
+          if (runAborted()) break;
           for (const r of recs) hub.records.set(r.postId, r);
           recordsVersion += 1;
           cachePutPosts(recs);
           hub.pagesDone.add(n);
           hub.progress.done = i + 1;
           notify();
-          if (i < pages.length - 1 && hub.abortRef && !hub.abortRef.aborted && settings.delayMs > 0) {
-            await sleepAbortable(settings.delayMs, hub.abortRef);
-            if (hub.abortRef && hub.abortRef.aborted) break;
+          if (i < pages.length - 1 && !runAborted() && settings.delayMs > 0) {
+            await sleepAbortable(settings.delayMs, abortRef);
+            if (runAborted()) break;
           }
         }
-        const aborted = !!(hub.abortRef && hub.abortRef.aborted);
+        if (superseded()) return;
+        const aborted = runAborted();
         const reachedEnd = fetchEnd >= total;
         let covered = true;
         for (let p = 1; p <= total; p++) if (!hub.pagesDone.has(p)) { covered = false; break; }
@@ -216,9 +225,11 @@
         hub.meta.extractVersion = EXTRACT_VERSION;
         cache.putThreadMeta(hub.meta).catch(() => {});
       } finally {
-        hub.fetchRunning = false;
-        hub.abortRef = null;
-        notify();
+        if (!superseded()) {
+          hub.fetchRunning = false;
+          hub.abortRef = null;
+          notify();
+        }
       }
     }
 
@@ -235,7 +246,8 @@
     // sort flipped mid-walk, resumes the remaining pages in the new order.
     function startFetchRun(force, maxPages) {
       if (currentRun) return currentRun;
-      currentRun = runFetch(force, maxPages).catch(() => {}).then(() => {
+      const p = runFetch(force, maxPages).catch(() => {}).then(() => {
+        if (currentRun !== p) return; // resetThreadRuntime superseded this run
         currentRun = null;
         if (hub.orderRestart) {
           hub.orderRestart = false;
@@ -243,6 +255,7 @@
         }
         maybeStartSorter();
       });
+      currentRun = p;
       return currentRun;
     }
 

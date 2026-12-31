@@ -370,7 +370,7 @@
           else keptRecs.push(r);
         }
         for (const r of keptRecs) hub.records.set(r.postId, r);
-        if (droppedRecs.length) await cache.removePosts(droppedRecs);
+        if (droppedRecs.length) await cache.removePosts(droppedRecs, threadKey);
         recordsVersion += 1;
         hub.meta = Object.assign({ threadKey: threadKey, pageCount: pageCount, postIds: [], pagesDone: [], fetchedAt: 0, complete: false }, savedMeta);
         hub.meta.threadKey = threadKey;
@@ -413,22 +413,24 @@
       }
       injectToolbar();
       buildPanel();
-      // test-only steering surface (same convention as __XFT_UI_FOR_TESTS)
-      window.__XFT_FETCH_FOR_TESTS = {
-        hub: hub,
-        cache: cache,
-        resetThreadRuntime: resetThreadRuntime,
-        renderPanelBody: renderPanelBody,
-        bumpRecords: () => { recordsVersion += 1; },
-        state: () => ({
-          recordsVersion: recordsVersion,
-          panelAutoFetchDone: panelAutoFetchDone,
-          hadSavedCache: hadSavedCache,
-          sorterPending: sorterPending,
-          currentRun: !!currentRun,
-          lastPanelSignature: lastPanelSignature
-        })
-      };
+      // test-only steering surface (same localhost gate as __XFT_DL_FOR_TESTS)
+      if (/^(localhost|127\.)/.test(location.hostname)) {
+        window.__XFT_FETCH_FOR_TESTS = {
+          hub: hub,
+          cache: cache,
+          resetThreadRuntime: resetThreadRuntime,
+          renderPanelBody: renderPanelBody,
+          bumpRecords: () => { recordsVersion += 1; },
+          state: () => ({
+            recordsVersion: recordsVersion,
+            panelAutoFetchDone: panelAutoFetchDone,
+            hadSavedCache: hadSavedCache,
+            sorterPending: sorterPending,
+            currentRun: !!currentRun,
+            lastPanelSignature: lastPanelSignature
+          })
+        };
+      }
       applyAnimOverride();
       updateProgressText();
       attachRepliesButtons();

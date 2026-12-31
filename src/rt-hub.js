@@ -41,7 +41,7 @@
       }
       if (drop.length) {
         recordsVersion += 1;
-        cache.removePosts(drop).catch(() => {});
+        cache.removePosts(drop, threadKey).catch(() => {});
       }
       return drop;
     }

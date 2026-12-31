@@ -23,6 +23,9 @@
       }
       if (cacheClearConfirmAt && Date.now() - cacheClearConfirmAt < 3000) {
         resetCacheClearBtn();
+        // stop in-flight live unlock before clearing so it cannot write back
+        // into the cache between clearAll() and resetThreadRuntime()
+        if (typeof invalidateLiveHideUnlock === 'function') invalidateLiveHideUnlock();
         Promise.resolve(cache.clearAll()).then(() => {
           // SPEC-02 R6: clear live runtime too (ghost records, grid, auto-fetch
           // latch) via the SPEC-01 helper when built; fallback rerenders.

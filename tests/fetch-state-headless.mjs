@@ -237,10 +237,13 @@ async function main() {
       b.click(); return true;
     })()`);
     const seedIdb = async (records, meta) => ev(cdp, `(async () => {
-      const db = await new Promise((res, rej) => { const r = indexedDB.open('xf-thread-tools', 2); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+      const db = await new Promise((res, rej) => { const r = indexedDB.open('xf-thread-tools'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
       await new Promise((res, rej) => {
         const tx = db.transaction(['posts', 'threads'], 'readwrite');
-        for (const rec of ${JSON.stringify(records)}) tx.objectStore('posts').put(rec);
+        for (const rec of ${JSON.stringify(records)}) {
+          rec.cacheKey = (rec.threadKey || '') + String.fromCharCode(0) + rec.postId;
+          tx.objectStore('posts').put(rec);
+        }
         const meta = ${JSON.stringify(meta)};
         if (meta) tx.objectStore('threads').put(meta);
         tx.oncomplete = () => res();
@@ -251,7 +254,7 @@ async function main() {
     })()`);
     const keyFor = (origin, id) => threadKeyFor(origin, '', 'threads', id || '777');
     const idbPostIds = (key) => ev(cdp, `(async () => {
-      const db = await new Promise((res, rej) => { const r = indexedDB.open('xf-thread-tools', 2); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+      const db = await new Promise((res, rej) => { const r = indexedDB.open('xf-thread-tools'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
       const all = await new Promise((res, rej) => {
         const tx = db.transaction('posts', 'readonly'); const g = tx.objectStore('posts').getAll();
         g.onsuccess = () => res(g.result || []); g.onerror = () => rej(g.error);
@@ -320,11 +323,14 @@ async function main() {
       s = await waitHub((x) => x.pageCount === 2, 4000);
       await sleep(200);
       const usage = await ev(cdp, `(() => { const c = window.__XFT_FETCH_FOR_TESTS.cache; const es = Array.from(c.bytesByPost.entries()); return { total: c.totalBytes, sum: es.reduce((a, e) => a + e[1], 0), keys: es.map((e) => e[0]).sort() }; })()`);
+      const keyO2 = keyFor(o2);
+      const ckey = (tk, pid) => tk + '\u0000' + pid;
       check('C1 shrink: pageN>pageCount records purged from hub + cache; recomputed complete matches coverage',
         s.recordPages.every((p) => p <= 2) && JSON.stringify(s.pagesDone) === '[1,2]' && s.complete === true
-          && JSON.stringify(await idbPostIds(keyFor(o2))) === '["1","2","3","4"]' && usage.keys.indexOf('5') < 0 && usage.keys.indexOf('6') < 0
-          && usage.total === usage.sum,
-        JSON.stringify({ pagesDone: s.pagesDone, complete: s.complete, recordPages: s.recordPages, idb: await idbPostIds(keyFor(o2)), usage }));
+          && JSON.stringify(await idbPostIds(keyO2)) === '["1","2","3","4"]'
+          && usage.keys.indexOf(ckey(keyO2, '5')) < 0 && usage.keys.indexOf(ckey(keyO2, '6')) < 0
+          && usage.total === usage.sum && usage.keys.indexOf(ckey(keyO2, '1')) >= 0,
+        JSON.stringify({ pagesDone: s.pagesDone, complete: s.complete, recordPages: s.recordPages, idb: await idbPostIds(keyO2), usage }));
       await openPanel();
       await sleep(400);
       const urls2 = await cells();
@@ -400,6 +406,43 @@ async function main() {
       check('IMP-1 429 Retry-After honored (~1s, not 3s default) then completes with no errors',
         done.complete === true && st3.page2 >= before429 + 2 && gap >= 700 && gap < 2600 && errs.length === 0,
         JSON.stringify({ complete: done.complete, st3, gap, errs }));
+
+      // R6b resetThreadRuntime invalidates an active fetch (abort + clear run)
+      await ev(cdp, `(async () => { await window.__XFT_FETCH_FOR_TESTS.cache.clearAll(); return true; })()`);
+      await nav(stall.url, Object.assign({}, base, { autoFetch: 1, delayMs: 20 }));
+      stall.setMode('hang');
+      stall.reset();
+      await openPanel();
+      for (let i = 0; i < 150 && (await stall.stats()).page2 < 1; i++) await sleep(30);
+      const resetT0 = Date.now();
+      await ev(cdp, `window.__XFT_FETCH_FOR_TESTS.resetThreadRuntime(); true`);
+      let resetSettled = null;
+      for (;;) {
+        resetSettled = await ev(cdp, `(() => { const T = window.__XFT_FETCH_FOR_TESTS; return { running: !!T.hub.fetchRunning, currentRun: !!T.state().currentRun, abortRef: !!T.hub.abortRef, partialNotice: !!T.hub.partialNotice, partialWhy: T.hub.partialWhy, complete: !!T.hub.meta.complete }; })()`);
+        if (!resetSettled.running && !resetSettled.currentRun) break;
+        if (Date.now() - resetT0 > 3000) break;
+        await sleep(20);
+      }
+      const resetMs = Date.now() - resetT0;
+      await sleep(350);
+      const afterReset = await ev(cdp, `(() => {
+        const T = window.__XFT_FETCH_FOR_TESTS, h = T.hub;
+        const keys = Array.from(T.cache.bytesByPost.keys());
+        return {
+          running: !!h.fetchRunning, currentRun: !!T.state().currentRun, complete: !!h.meta.complete,
+          partialNotice: !!h.partialNotice, partialWhy: h.partialWhy,
+          recordIds: Array.from(h.records.keys()).sort(), pagesDone: Array.from(h.pagesDone),
+          lateBytes: keys.filter((k) => /\\u0000(2|3)$/.test(k))
+        };
+      })()`);
+      const stReset = await stall.stats();
+      check('R6b resetThreadRuntime aborts active fetch, clears currentRun, late pages never land',
+        resetMs < 1000 && stReset.page3 === 0 && resetSettled && !resetSettled.currentRun
+          && afterReset.running === false && afterReset.currentRun === false && afterReset.complete === false
+          && afterReset.partialNotice === false && afterReset.partialWhy === ''
+          && JSON.stringify(afterReset.recordIds) === '["1"]' && JSON.stringify(afterReset.pagesDone) === '[1]'
+          && afterReset.lateBytes.length === 0,
+        JSON.stringify({ resetMs, resetSettled, afterReset, stReset }));
     }
 
     // ---------------- 3) C3 clearThread byte accounting ----------------
@@ -414,6 +457,7 @@ async function main() {
       const oAcc = new URL(fxAcc.url).origin;
       const k777 = keyFor(oAcc);
       const k888 = keyFor(oAcc, '888');
+      const ckey = (tk, pid) => tk + '\u0000' + pid;
       await seedIdb([
         { postId: 'other-1', threadKey: k888, pageN: 1, seq: 0, author: 'o', date: '', reactionCount: 0, bodyHtml: 'y'.repeat(150000), links: [], images: [], videos: [], embeds: [] },
         { postId: 'other-2', threadKey: k888, pageN: 1, seq: 1, author: 'o', date: '', reactionCount: 0, bodyHtml: 'y'.repeat(150000), links: [], images: [], videos: [], embeds: [] }
@@ -425,10 +469,10 @@ async function main() {
       await hookReady();
       await sleep(300);
       const u2 = await snapUsage();
-      const otherBytes = (u2.map['other-1'] || 0) + (u2.map['other-2'] || 0);
+      const otherBytes = (u2.map[ckey(k888, 'other-1')] || 0) + (u2.map[ckey(k888, 'other-2')] || 0);
       check('C3 usage invariant after reload with two threads (total === sum, 777 + 888 tracked)',
         u1.total === u1.sum && u2.total === u2.sum && otherBytes > 0 && u2.total === u2.sum
-          && !!u2.map['1'] && !!u2.map['6'] && !!u2.map['other-1'],
+          && !!u2.map[ckey(k777, '1')] && !!u2.map[ckey(k777, '6')] && !!u2.map[ckey(k888, 'other-1')],
         JSON.stringify({ u1, u2 }));
 
       // Refresh clears 777 and refetches; accounting must stay exact
@@ -439,10 +483,10 @@ async function main() {
       s = await waitHub((x) => x.complete === true && x.pagesDone.length === 3 && !x.fetchRunning, 6000);
       await sleep(300);
       const u3 = await snapUsage();
-      const t777 = Object.fromEntries(Object.entries(u3.map).filter(([k]) => k !== 'other-1' && k !== 'other-2'));
+      const t777 = Object.fromEntries(Object.entries(u3.map).filter(([k]) => k !== ckey(k888, 'other-1') && k !== ckey(k888, 'other-2')));
       const t777sum = Object.values(t777).reduce((a, b) => a + b, 0);
       check('C3 Refresh (clearThread) subtracts each post once: total invariant, other thread untouched',
-        u3.total === u3.sum && u3.map['other-1'] === u2.map['other-1'] && u3.map['other-2'] === u2.map['other-2']
+        u3.total === u3.sum && u3.map[ckey(k888, 'other-1')] === u2.map[ckey(k888, 'other-1')] && u3.map[ckey(k888, 'other-2')] === u2.map[ckey(k888, 'other-2')]
           && u3.total === u2.total && u3.total === otherBytes + t777sum && Object.keys(t777).length === 6,
         JSON.stringify({ u2total: u2.total, u3, otherBytes, t777sum }));
 
@@ -451,8 +495,8 @@ async function main() {
       await sleep(100);
       const u4 = await snapUsage();
       check('C3 clearThread(777) leaves thread 888 byte accounting exact',
-        u4.total === u4.sum && u4.total === otherBytes && u4.map['other-1'] === u2.map['other-1'] && u4.map['other-2'] === u2.map['other-2']
-          && u4.map['1'] === undefined && Object.keys(u4.map).length === 2,
+        u4.total === u4.sum && u4.total === otherBytes && u4.map[ckey(k888, 'other-1')] === u2.map[ckey(k888, 'other-1')] && u4.map[ckey(k888, 'other-2')] === u2.map[ckey(k888, 'other-2')]
+          && u4.map[ckey(k777, '1')] === undefined && Object.keys(u4.map).length === 2,
         JSON.stringify({ u4, otherBytes }));
       await ev(cdp, `window.__XFT_FETCH_FOR_TESTS.cache.clearThread(${JSON.stringify(k888)})`);
       await sleep(80);

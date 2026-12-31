@@ -103,6 +103,7 @@ async function main() {
   const origin = new URL(fx.url).origin;
   const key777 = threadKeyFor(origin, '', 'threads', '777');
   const key999 = threadKeyFor(origin, '', 'threads', '999');
+  const keyLegacy = threadKeyFor(origin, '', 'threads', 'legacy-888');
 
   const chrome = spawn(CHROME, [
     '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
@@ -118,18 +119,63 @@ async function main() {
     await sleep(1500);
     await ev(cdp, `localStorage.setItem('xft_xfThreadTools:settings', JSON.stringify({ autoFetch: 0, delayMs: 20, rowCap: 500, chunkSize: 50 })); true`);
 
-    // 1) first inject creates the v2 DB stores
+    // 0) legacy v2 DB migrates in place to v3 (posts keyed by composite cacheKey)
+    const legacySeeded = await ev(cdp, `(async () => {
+      const db = await new Promise((res, rej) => {
+        const r = indexedDB.open('xf-thread-tools', 2);
+        r.onupgradeneeded = () => {
+          const d = r.result;
+          d.createObjectStore('posts', { keyPath: 'postId' }).createIndex('threadKey', 'threadKey');
+          d.createObjectStore('threads', { keyPath: 'threadKey' });
+          d.createObjectStore('thumbs', { keyPath: 'key' });
+          d.createObjectStore('thumbsMeta', { keyPath: 'key' });
+        };
+        r.onsuccess = () => res(r.result);
+        r.onerror = () => rej(r.error);
+      });
+      await new Promise((res, rej) => {
+        const tx = db.transaction('posts', 'readwrite');
+        tx.objectStore('posts').put({ postId: 'legacy-1', threadKey: ${JSON.stringify(keyLegacy)}, pageN: 1, seq: 0, author: 'l', date: '', reactionCount: 0, bodyHtml: 'legacy-body-${'x'.repeat(100)}', links: [], images: [], videos: [], embeds: [] });
+        tx.oncomplete = () => res();
+        tx.onerror = () => rej(tx.error);
+      });
+      db.close();
+      return true;
+    })()`);
+    check('seeded legacy v2 posts store', legacySeeded === true);
+
+    // 1) first inject upgrades the DB to v3 and migrates v2 posts in place
     await inject(cdp, bundle);
     await sleep(800);
+    const migrated = await ev(cdp, `(async () => {
+      const db = await new Promise((res, rej) => { const r = indexedDB.open('xf-thread-tools'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+      const info = await new Promise((res, rej) => {
+        const tx = db.transaction('posts', 'readonly');
+        const st = tx.objectStore('posts');
+        const keyPath = st.keyPath;
+        const all = st.getAll();
+        tx.oncomplete = () => res({ keyPath, recs: all.result || [] });
+        tx.onerror = () => rej(tx.error);
+      });
+      const version = db.version;
+      db.close();
+      return { version, keyPath: info.keyPath, recs: info.recs };
+    })()`);
+    const legacyRec = migrated.recs.find((r) => r.postId === 'legacy-1');
+    check('IDB v3 migration: posts keyPath cacheKey, legacy v2 record keeps postId with composite cacheKey',
+      migrated.version === 3 && migrated.keyPath === 'cacheKey' && !!legacyRec
+        && legacyRec.cacheKey === keyLegacy + '\u0000' + 'legacy-1'
+        && legacyRec.threadKey === keyLegacy,
+      JSON.stringify({ version: migrated.version, keyPath: migrated.keyPath, legacy: legacyRec && { postId: legacyRec.postId, cacheKey: legacyRec.cacheKey, threadKey: legacyRec.threadKey } }));
     await cdp.send('Page.navigate', { url: fx.url });
     await sleep(1200);
 
     // seed a stale-version cache (extractVersion missing) marked complete
     const seeded = await ev(cdp, `(async () => {
-      const db = await new Promise((res, rej) => { const r = indexedDB.open('xf-thread-tools', 2); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+      const db = await new Promise((res, rej) => { const r = indexedDB.open('xf-thread-tools'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
       await new Promise((res, rej) => {
         const tx = db.transaction(['posts', 'threads'], 'readwrite');
-        tx.objectStore('posts').put({ postId: 'stale-999', threadKey: ${JSON.stringify(key777)}, pageN: 1, seq: 0, author: 'stale', date: '', reactionCount: 0, bodyHtml: 'stale', links: [], images: ['http://127.0.0.1/img/stale.png'], videos: [], embeds: [] });
+        tx.objectStore('posts').put({ cacheKey: ${JSON.stringify(key777)} + String.fromCharCode(0) + 'stale-999', postId: 'stale-999', threadKey: ${JSON.stringify(key777)}, pageN: 1, seq: 0, author: 'stale', date: '', reactionCount: 0, bodyHtml: 'stale', links: [], images: ['http://127.0.0.1/img/stale.png'], videos: [], embeds: [] });
         tx.objectStore('threads').put({ threadKey: ${JSON.stringify(key777)}, pageCount: 3, postIds: ['stale-999'], pagesDone: [1, 2, 3], fetchedAt: Date.now(), complete: true });
         tx.oncomplete = () => res();
         tx.onerror = () => rej(tx.error);
@@ -149,11 +195,11 @@ async function main() {
     let fetched2 = 0;
     for (let i = 0; i < 60; i++) {
       const st = await ev(cdp, `(async () => {
-        const db = await new Promise((res, rej) => { const r = indexedDB.open('xf-thread-tools', 2); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+        const db = await new Promise((res, rej) => { const r = indexedDB.open('xf-thread-tools'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
         const data = await new Promise((res, rej) => {
           const tx = db.transaction(['posts', 'threads'], 'readonly');
           const m = tx.objectStore('threads').get(${JSON.stringify(key777)});
-          const p = tx.objectStore('posts').get('stale-999');
+          const p = tx.objectStore('posts').get(${JSON.stringify(key777)} + String.fromCharCode(0) + 'stale-999');
           const all = tx.objectStore('posts').getAll();
           tx.oncomplete = () => res({ meta: m.result || null, stale: !!p.result, ids: (all.result || []).map((r) => r.postId) });
         });
@@ -172,11 +218,12 @@ async function main() {
 
     // 3) seed known post + thumb usage in a separate thread; reload; usage loads
     await ev(cdp, `(async () => {
-      const db = await new Promise((res, rej) => { const r = indexedDB.open('xf-thread-tools', 2); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+      const db = await new Promise((res, rej) => { const r = indexedDB.open('xf-thread-tools'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+      const tk = ${JSON.stringify(key999)};
       await new Promise((res, rej) => {
         const tx = db.transaction(['posts', 'thumbs', 'thumbsMeta'], 'readwrite');
         for (let i = 0; i < 10; i++) {
-          tx.objectStore('posts').put({ postId: 'bulk-' + i, threadKey: ${JSON.stringify(key999)}, pageN: 1, seq: i, author: 'u', date: '', reactionCount: 0, bodyHtml: 'x'.repeat(50000), links: [], images: [], videos: [], embeds: [] });
+          tx.objectStore('posts').put({ cacheKey: tk + String.fromCharCode(0) + 'bulk-' + i, postId: 'bulk-' + i, threadKey: tk, pageN: 1, seq: i, author: 'u', date: '', reactionCount: 0, bodyHtml: 'x'.repeat(50000), links: [], images: [], videos: [], embeds: [] });
         }
         tx.objectStore('thumbs').put({ key: 'k1', blob: new Blob(['x']) });
         tx.objectStore('thumbsMeta').put({ key: 'k1', bytes: 1048576, hits: 0, ts: Date.now() });
@@ -214,7 +261,7 @@ async function main() {
     check('Clear cache arms confirmation first', clearInfo.found && clearInfo.label1 === 'Confirm clear', JSON.stringify(clearInfo));
 
     const after = await ev(cdp, `(async () => {
-      const db = await new Promise((res, rej) => { const r = indexedDB.open('xf-thread-tools', 2); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+      const db = await new Promise((res, rej) => { const r = indexedDB.open('xf-thread-tools'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
       const counts = await new Promise((res) => {
         const names = ['posts', 'threads', 'thumbs', 'thumbsMeta'];
         const tx = db.transaction(names, 'readonly');
@@ -240,7 +287,7 @@ async function main() {
     // clearAll() itself must wipe all four stores with no runtime reseed.
     const directClear = await ev(cdp, `(async () => {
       await window.__XFT_FETCH_FOR_TESTS.cache.clearAll();
-      const db = await new Promise((res, rej) => { const r = indexedDB.open('xf-thread-tools', 2); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+      const db = await new Promise((res, rej) => { const r = indexedDB.open('xf-thread-tools'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
       const counts = await new Promise((res) => {
         const names = ['posts', 'threads', 'thumbs', 'thumbsMeta'];
         const tx = db.transaction(names, 'readonly');
