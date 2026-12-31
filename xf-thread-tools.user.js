@@ -714,6 +714,64 @@
   }
   
   /**
+   * Namespaced thread identity for per-thread caches and chat history (pure).
+   * Includes origin (scheme+host+port), effective base path, route prefix
+   * (`threads`/`t`) and thread id; a JSON array keeps the delimiter unambiguous
+   * so no two route shapes can collide across subpath forums or matched origins.
+   */
+  function threadKeyFor(origin, basePath, prefix, id) {
+    const s = (v) => String(v === null || v === undefined ? '' : v);
+    return JSON.stringify([s(origin), s(basePath), s(prefix), s(id)]);
+  }
+  
+  /**
+   * Current page number from a thread pathname (pure): only a terminal
+   * `/page-N` (optional trailing slash) counts — slug text such as
+   * `/threads/page-2-title.123` is page 1.
+   */
+  function pageFromPathname(pathname) {
+    const m = String(pathname === null || pathname === undefined ? '' : pathname).match(/\/page-(\d+)\/?$/);
+    if (!m) return 1;
+    const n = parseInt(m[1], 10);
+    return Number.isFinite(n) && n >= 1 ? n : 1;
+  }
+  
+  /** Decode one route slug segment safely; malformed percent-encoding falls back to the raw segment (pure). */
+  function safeDecodeRouteSeg(seg) {
+    const s = String(seg === null || seg === undefined ? '' : seg);
+    try { return decodeURIComponent(s); } catch (e) { return s; }
+  }
+  
+  /**
+   * Normalize the Album Hosts setting (pure). Accepts the settings-form string
+   * or a stored array; blank/absent adopts the shipped defaults, explicit
+   * `none` (or an empty stored array = saved opt-out) yields [], otherwise
+   * lowercase host tokens with leading wildcard dots stripped and duplicates
+   * removed. Invalid tokens are ignored.
+   */
+  function normalizeAlbumHosts(value) {
+    const defaults = (DEFAULT_SETTINGS.albumHosts || []).slice();
+    if (value === null || value === undefined) return defaults;
+    if (Array.isArray(value)) {
+      if (!value.length) return []; // saved opt-out (explicit `none` persisted as [])
+    } else if (typeof value === 'string') {
+      value = value.split(',');
+    } else {
+      return defaults;
+    }
+    const out = [];
+    let sawNone = false;
+    for (const raw of value) {
+      const h = String(raw === null || raw === undefined ? '' : raw).trim().toLowerCase().replace(/^[*.]+/, '');
+      if (!h) continue;
+      if (h === 'none') { sawNone = true; continue; }
+      if (h.length >= 3 && /^[a-z0-9.*-]+$/.test(h) && out.indexOf(h) === -1) out.push(h);
+    }
+    if (sawNone) return [];
+    return out.length ? out : defaults;
+  }
+  
+  /**
    * Filter raw post-body hrefs down to external http(s) links (pure).
    * Drops: pure-# anchors, non-http(s), same-host links (www-insensitive,
    * port-aware), /members/ profile links, /post-N permalinks/share gadgets.
@@ -2431,6 +2489,13 @@
     const t = Number(now) || 0;
     const ttl = ttlMs == null ? HIDE_UNLOCK_TTL_MS : ttlMs;
     return at > 0 && t >= at && (t - at) < ttl;
+  }
+  
+  // True when an unlock cycle switched away from "no reaction" (or otherwise
+  // left a required reaction active because the site forbids removal). Shared by
+  // the live and fetched paths so both surface the same user-visible note.
+  function hideUnlockLeavesReaction(res) {
+    return !!(res && res.changed && res.original == null);
   }
   /* ==== runtime guard ==== */
 // Runtime guard: silent exit on non-XF / non-thread pages; under Node
@@ -4400,38 +4465,24 @@
         } catch (e) { /* ignore */ }
       }
 
-      // The provider API key must never reach the localStorage fallback (any
-      // page script can read it there). GM-only store; session-memory
-      // otherwise. Stripped from every persisted settings write.
-      function readAiKey() {
-        try {
-          if (typeof GM_getValue === 'function') {
-            const v = GM_getValue(AI_KEY);
-            return typeof v === 'string' ? v : '';
-          }
-        } catch (e) { /* ignore */ }
-        return '';
-      }
+      // Legacy provider secret (AI_KEY): Ollama-only phase (SPEC-02 R7) — the
+      // old GM-stored key is left untouched (never silently deleted), but it is
+      // NOT loaded into runtime settings, so no request can send it. The
+      // settings save also strips any aiKey field.
+      let explicitBasePath = '';
       function saveSettings() {
-        writeStore(SETTINGS_KEY, Object.assign({}, settings, { aiKey: undefined }));
+        writeStore(SETTINGS_KEY, Object.assign({}, settings, { basePath: explicitBasePath, aiKey: undefined }));
       }
 
       const settings = Object.assign({}, DEFAULT_SETTINGS, readStore(SETTINGS_KEY, {}));
-      settings.aiKey = readAiKey();
+      settings.aiKey = '';
       // auto-fetch page limit: non-negative integer; invalid/negative/absent -> 0 (unlimited)
       const afm = Number(settings.autoFetchMaxPages);
       settings.autoFetchMaxPages = isFinite(afm) && afm > 0 ? Math.floor(afm) : 0;
-      // albumHosts (0.26): tolerate garbage — keep trimmed lowercase non-empty
-      // substrings only, so a mistyped settings blob can never break routing
-      if (!Array.isArray(settings.albumHosts)) settings.albumHosts = [];
-      settings.albumHosts = settings.albumHosts
-        .map((h) => String(h || '').trim().toLowerCase().replace(/^[*.]+/, ''))
-        .filter((h) => h.length >= 3 && /^[a-z0-9.*-]+$/.test(h));
-      // 0.28.2: gofile albums default-on. Saves from 0.26–0.28.1 baked an
-      // EMPTY list into storage — that empty means "never configured", not
-      // "opted out", so it adopts the shipped default. 'none' (or any host
-      // that never matches) is the explicit opt-out.
-      if (!settings.albumHosts.length) settings.albumHosts = DEFAULT_SETTINGS.albumHosts.slice();
+      // albumHosts: central normalization (R5) — blank/absent adopts shipped
+      // defaults, explicit 'none' (or a saved [] opt-out) yields [], otherwise
+      // trimmed lowercase hosts. Same helper runs on load and Settings save.
+      settings.albumHosts = normalizeAlbumHosts(settings.albumHosts);
       // gofile wt salt override: keep it a compact token shape when present
       if (typeof settings.gofileSalt !== 'string') settings.gofileSalt = '';
       settings.gofileSalt = settings.gofileSalt.trim().slice(0, 64);
@@ -4445,6 +4496,9 @@
       if (settings.mediaOrder !== 'default' && settings.mediaOrder !== 'latest' && settings.mediaOrder !== 'react') settings.mediaOrder = 'default';
       if (!settings.selectors || typeof settings.selectors !== 'object') settings.selectors = {};
       const SEL = Object.assign({}, BASE_SEL, settings.selectors);
+      // SPEC-02 R2: stored basePath is the explicit user override only; the
+      // route-inferred base is runtime-only and never saved back.
+      explicitBasePath = typeof settings.basePath === 'string' ? settings.basePath.trim().replace(/\/+$/, '') : '';
 
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -4458,7 +4512,7 @@
       const route = (function () {
         const m = location.pathname.match(/^(.*?\/)?(threads|t)\/([^/?#]+)/);
         if (!m) return null;
-        const seg = decodeURIComponent(m[3]);
+        const seg = safeDecodeRouteSeg(m[3]);
         const dot = seg.lastIndexOf('.');
         const tail = dot >= 0 ? seg.slice(dot + 1) : seg;
         return { prefix: m[2], seg: seg, id: /^\d+$/.test(tail) ? tail : seg, base: m[1] ? m[1].replace(/\/+$/, '') : '' };
@@ -4468,14 +4522,17 @@
       // basePath '' = auto: page-walk URLs reuse the subpath the thread was
       // actually browsed under (root installs collapse to ''). An explicitly
       // stored basePath overrides (exotic mounts where fetching must target a
-      // different base than browsing).
-      if (!settings.basePath) settings.basePath = route.base;
+      // different base than browsing). Effective only — saveSettings persists
+      // explicitBasePath, never the inferred base.
+      settings.basePath = explicitBasePath || route.base;
 
-      const threadKey = threadId;
+      // R1: namespace every per-thread cache/chat key by origin + effective
+      // base + route prefix + thread id so subpath forums and matched origins
+      // with the same numeric thread id never collide.
+      const threadKey = threadKeyFor(location.origin, settings.basePath, route.prefix, route.id);
 
       function getCurrentPage() {
-        const m = location.pathname.match(/\/page-(\d+)/);
-        return m ? parseInt(m[1], 10) : 1;
+        return pageFromPathname(location.pathname);
       }
 
       function getPageCount() {
@@ -4963,18 +5020,43 @@
         } catch (e) { return false; }
       }
 
+      // Unlock cycles are generation-tagged: a forced Refresh bumps the
+      // generation and invalidates older cycles, so a delayed reaction/check-hide
+      // response can no longer POST, overwrite hub/cache, or swap the live DOM.
+      // Per-post promise chains serialize old and new cycles on the same post.
+      let hideUnlockGen = 0;
+      const hidePostLocks = new Map();         // postId -> tail promise
+      const hideSupersededActive = new Map();  // postId -> reaction a superseded cycle left active
+      function hideUnlockStale(token) {
+        return token != null && token !== hideUnlockGen;
+      }
+      function hideWithPostLock(postId, fn) {
+        const prev = hidePostLocks.get(postId) || Promise.resolve();
+        const run = prev.catch(() => {}).then(fn);
+        const tail = run.catch(() => {});
+        hidePostLocks.set(postId, tail);
+        tail.then(() => { if (hidePostLocks.get(postId) === tail) hidePostLocks.delete(postId); });
+        return run;
+      }
+
       // Switch through the required reactions for one article, merging every
       // unlocked state into `base`. When the post had a reaction before, switch
       // back to it; when it had none, the site forbids removal, so the last
       // unlocked reaction stays active and the live DOM adopts that state.
-      async function hideUnlockPost(art, pageN, seq, base, shouldStop) {
+      async function hideUnlockPostInner(art, pageN, seq, base, shouldStop, token, extStale, postId) {
+        const stale = () => hideUnlockStale(token) || !!(extStale && extStale());
+        if (stale()) return null;
         const ctl = hideReactionCtl(art);
         if (!ctl || !hideCsrfToken() || !hideLockedBlocks(art).length) return null;
-        const postId = hidePostIdOf(art);
-        if (!postId) return null;
         const original = hideOriginalReaction(art);
         const prior = base && base.hideUnlocked;
         if (prior && hideUnlockedFresh(prior, Date.now()) && hiddenBlocksCovered(hideBlockReqLists(art), prior.rids)) return null;
+        // a superseded cycle may have switched the server to a reaction before
+        // aborting; if the new cycle wants that same id first, skip the duplicate
+        // POST (the site refuses removal, so posting it would be a no-op anyway)
+        const carriedInit = hideSupersededActive.get(postId);
+        hideSupersededActive.delete(postId);
+        let carriedRid = carriedInit;
         const tried = [];
         const doneRids = [];
         let cur = original;
@@ -4986,19 +5068,28 @@
         let mergedAny = false;
         try {
           for (;;) {
-            if (shouldStop && shouldStop()) break;
+            if ((shouldStop && shouldStop()) || stale()) break;
             const ids = hideRequiredIds(artNow);
             if (!ids.length) break;
             const rid = hiddenReactionPick(ids, original, tried);
             if (!rid) break;
             tried.push(rid);
-            const res = await hideReactPost(ctl, rid);
+            let res;
+            if (carriedRid === rid) {
+              carriedRid = null;
+              res = { ok: true };
+            } else {
+              carriedRid = null;
+              res = await hideReactPost(ctl, rid);
+            }
+            if (res && res.ok) { cur = rid; changed = true; }
+            if (stale()) break;
             if (!res || !res.ok) break;
-            cur = rid;
             doneRids.push(rid);
-            changed = true;
             if (settings.delayMs > 0) await sleep(settings.delayMs);
+            if (stale()) break;
             const next = await hideFetchUnlocked(ctl, postId);
+            if (stale()) break;
             if (!next) break;
             artNow = next.art;
             finalArt = next.art;
@@ -5007,9 +5098,9 @@
           }
           // a reaction switch without any unlocked fragment yet: one recovery
           // read while the required reaction is still active (before restore)
-          if (changed && !finalArt && !(shouldStop && shouldStop())) {
+          if (changed && !finalArt && !(shouldStop && shouldStop()) && !stale()) {
             const rec2 = await hideFetchUnlocked(ctl, postId);
-            if (rec2) {
+            if (rec2 && !stale()) {
               finalArt = rec2.art;
               artNow = rec2.art;
               out = mergePostRecord(out, extractPost(rec2.art, pageN, seq));
@@ -5017,13 +5108,29 @@
             }
           }
         } finally {
+          // a superseded cycle must avoid sending conflicting reactions: skip
+          // the restore POST, remember what reaction it left active so the next
+          // cycle can continue/restore from the real server state, and let the
+          // generation owner take over.
           if (changed && original != null && cur !== original) {
-            try {
-              const back = await hideReactPost(ctl, original);
-              restoreOk = !!(back && back.ok);
-            } catch (e) { restoreOk = false; }
+            if (stale()) {
+              if (cur != null) hideSupersededActive.set(postId, cur);
+            } else {
+              try {
+                const back = await hideReactPost(ctl, original);
+                restoreOk = !!(back && back.ok);
+                if (stale()) {
+                  if (restoreOk) hideSupersededActive.delete(postId);
+                  else if (cur != null) hideSupersededActive.set(postId, cur);
+                }
+              } catch (e) { restoreOk = false; }
+            }
           } else if (changed && original != null && cur === original) {
             restoreOk = true;
+          } else if (stale() && changed && cur != null) {
+            hideSupersededActive.set(postId, cur);
+          } else if (stale() && !changed && carriedInit != null) {
+            hideSupersededActive.set(postId, carriedInit);
           }
         }
         let rec = out !== base ? out : null;
@@ -5034,9 +5141,16 @@
         return { rec: rec, art: finalArt, cur: cur, original: original, changed: changed, restored: original == null ? false : restoreOk, unlockedRids: doneRids };
       }
 
+      async function hideUnlockPost(art, pageN, seq, base, shouldStop, token, extStale) {
+        const postId = hidePostIdOf(art);
+        if (!postId) return null;
+        return hideWithPostLock(postId, () => hideUnlockPostInner(art, pageN, seq, base, shouldStop, token, extStale, postId));
+      }
+
       // Fetched page path: merge unlocked extras into the page's extracted recs.
       async function hideUnlockIntoDoc(doc, recs, pageN, shouldStop) {
         if (!recs || !recs.length) return;
+        const token = hideUnlockGen;
         const opOnly = hideSiteOpOnly(doc);
         if (opOnly && pageN !== 1) return;
         const byId = new Map();
@@ -5044,30 +5158,47 @@
         let arts = Array.from(doc.querySelectorAll(SEL.post));
         if (opOnly) arts = arts.slice(0, 1); // original post only
         for (const art of arts) {
-          if (shouldStop && shouldStop()) break;
+          if ((shouldStop && shouldStop()) || hideUnlockStale(token)) break;
           if (!hideLockedBlocks(art).length) continue;
           const pid = hidePostIdOf(art);
           const base = byId.get(pid);
           if (!base) continue;
           try {
-            const res = await hideUnlockPost(art, pageN, base.seq || 0, base, shouldStop);
+            const res = await hideUnlockPost(art, pageN, base.seq || 0, base, shouldStop, token);
+            if ((shouldStop && shouldStop()) || hideUnlockStale(token)) break;
             if (res && res.rec) {
               const i = recs.indexOf(base);
               if (i >= 0) recs[i] = res.rec;
               byId.set(pid, res.rec);
             }
+            // same user-visible note as the live path: a fetched-page unlock that
+            // left a required reaction active because none existed before
+            if (hideUnlockLeavesReaction(res)) hub.hideReactionNote = true;
           } catch (e) { /* an unlock failure never fails the page fetch */ }
         }
       }
 
       // Live-page path: the current page comes from the DOM, not a fetch; its
       // locked sections get the same unlock cycle in the background. A Refresh
-      // (force) reseeds the live page and must run it again.
-      let liveHiddenPromise = null;
+      // (force) bumps the generation, invalidating the old cycle and re-running.
+      let liveHiddenRun = null;
       function hideLiveUnlockStart(force) {
-        if (force) liveHiddenPromise = null;
-        if (liveHiddenPromise) return liveHiddenPromise;
-        liveHiddenPromise = (async () => {
+        if (force) {
+          hideUnlockGen += 1;
+          liveHiddenRun = null;
+        }
+        if (liveHiddenRun) {
+          liveHiddenRun.claimed = true;
+          return liveHiddenRun.promise;
+        }
+        const token = hideUnlockGen;
+        const startAbortRef = hub.abortRef;
+        const run = { claimed: false, promise: null };
+        // A forced runFetch sets a new abortRef synchronously BEFORE its clear
+        // await; an unclaimed live cycle from the previous generation is stale
+        // then too, closing the gap before hideLiveUnlockStart(true) runs.
+        const stale = () => hideUnlockStale(token) || (!run.claimed && !!(hub.abortRef && hub.abortRef !== startAbortRef));
+        run.promise = (async () => {
           const page = getCurrentPage();
           const opOnly = hideSiteOpOnly(document);
           if (opOnly && page !== 1) return;
@@ -5075,35 +5206,45 @@
           let arts = Array.from(document.querySelectorAll(SEL.post));
           if (opOnly) arts = arts.slice(0, 1); // original post only
           for (const art of arts) {
+            if (stale()) break;
             if (!hideLockedBlocks(art).length) continue;
             const pid = hidePostIdOf(art);
             const base = hub.records.get(pid);
             if (!base) continue;
             try {
-              const res = await hideUnlockPost(art, page, base.seq || 0, base, null);
+              const res = await hideUnlockPost(art, page, base.seq || 0, base, null, token, stale);
+              if (stale()) break;
               if (res && res.rec) {
+                // re-check right before the async writes (the await above may
+                // have outlived a Refresh generation)
+                if (stale()) break;
                 hub.records.set(pid, res.rec);
                 cachePutPosts([res.rec]);
                 changed = true;
               }
-              if (res && res.changed && res.original == null) hub.hideReactionNote = true;
+              if (hideUnlockLeavesReaction(res)) hub.hideReactionNote = true;
+              if (stale()) break;
               // server keeps an unlocked reaction when none existed before (or
               // the restore failed): mirror that real state onto the live post
               if (res && res.changed && !res.restored && res.art) {
-                hideApplyLivePost(art, res.art);
+                if (!stale()) hideApplyLivePost(art, res.art);
               } else if (res && res.changed && !res.art && (res.original == null || !res.restored)) {
                 // no unlocked fragment arrived for the final server state:
                 // refetch this thread page and adopt its server-rendered post,
                 // merging its extracted media into the cached record too
                 try {
+                  if (stale()) break;
                   const r = await fetch(location.href, { credentials: 'include' });
+                  if (stale()) break;
                   if (r.ok) {
                     const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+                    if (stale()) break;
                     let found = null;
                     for (const a of doc.querySelectorAll(SEL.post)) {
                       if (hidePostIdOf(a) === pid) { found = a; break; }
                     }
                     if (found) {
+                      if (stale()) break;
                       const merged = mergePostRecord(base, extractPost(found, page, base.seq || 0));
                       const prevRids = base.hideUnlocked && Array.isArray(base.hideUnlocked.rids) ? base.hideUnlocked.rids : [];
                       merged.hideUnlocked = { rids: Array.from(new Set(prevRids.concat(res.unlockedRids || []))), at: Date.now() };
@@ -5117,12 +5258,13 @@
               }
             } catch (e) { /* single-post failure is non-fatal */ }
           }
-          if (changed) {
+          if (changed && !stale()) {
             recordsVersion += 1;
             notify();
           }
         })().catch(() => {});
-        return liveHiddenPromise;
+        liveHiddenRun = run;
+        return run.promise;
       }
       // ---------- step 6: IndexedDB cache with 100 MB cap + memory fallback ----------
       const cache = {
@@ -9937,8 +10079,11 @@
         if (cacheClearConfirmAt && Date.now() - cacheClearConfirmAt < 3000) {
           resetCacheClearBtn();
           Promise.resolve(cache.clearAll()).then(() => {
+            // SPEC-02 R6: clear live runtime too (ghost records, grid, auto-fetch
+            // latch) via the SPEC-01 helper when built; fallback rerenders.
+            if (typeof resetThreadRuntime === 'function') resetThreadRuntime();
+            else if (panelIsOpen()) { lastPanelSignature = ''; renderPanelBody(); }
             refreshSettingsUsage('Cache cleared.');
-            if (panelIsOpen()) { lastPanelSignature = ''; renderPanelBody(); }
           }, () => refreshSettingsUsage('Could not clear cache.'));
           return;
         }
@@ -9981,8 +10126,8 @@
         const inDelay = mkField(general, 'Fetch delay (ms)', settings.delayMs).inp;
         const inChunk = mkField(general, 'Render chunk', settings.chunkSize).inp;
         const inRows = mkField(general, 'Panel row cap (Links)', settings.rowCap).inp;
-        const inBase = mkField(advRows, 'Base path override (auto-detected when blank)', settings.basePath).inp;
-        const inAlbumHosts = mkField(advRows, 'Album hosts (/d/ links, comma-separated; blank = defaults, none = off)', (settings.albumHosts || []).join(', ')).inp;
+        const inBase = mkField(advRows, 'Base path override (auto-detected when blank)', explicitBasePath).inp;
+        const inAlbumHosts = mkField(advRows, 'Album hosts (/d/ links, comma-separated; blank = defaults, none = off)', (settings.albumHosts && settings.albumHosts.length) ? settings.albumHosts.join(', ') : 'none').inp;
         const inGfileSalt = mkField(advRows, 'Gofile salt (website-token override)', settings.gofileSalt).inp;
         cacheUsageEl = uiText({ value: cache.usageText(), className: 'xft-set-cache' });
         cacheClearEl = uiButton({ label: 'Clear cache', title: 'Remove cached threads and thumbnails', variant: 'ghost', size: 'sm', onClick: onCacheClearClick });
@@ -10002,8 +10147,11 @@
           settings.delayMs = num(inDelay.value, DEFAULT_SETTINGS.delayMs);
           settings.chunkSize = num(inChunk.value, DEFAULT_SETTINGS.chunkSize);
           settings.rowCap = num(inRows.value, DEFAULT_SETTINGS.rowCap);
-          settings.basePath = inBase.value.trim().replace(/\/+$/, '');
-          settings.albumHosts = inAlbumHosts.value.split(',').map((h) => h.trim().toLowerCase().replace(/^[*.]+/, '')).filter((h) => h.length >= 3 && /^[a-z0-9.*-]+$/.test(h));
+          explicitBasePath = inBase.value.trim().replace(/\/+$/, '');
+          settings.basePath = explicitBasePath || route.base;
+          const hosts = normalizeAlbumHosts(inAlbumHosts.value);
+          settings.albumHosts = hosts;
+          inAlbumHosts.ui({ value: hosts.length ? hosts.join(', ') : 'none' });
           settings.gofileSalt = inGfileSalt.value.trim().slice(0, 64);
           applyAnimOverride();
           saveSettings();
@@ -10023,7 +10171,7 @@
           inChunk.ui({ value: String(DEFAULT_SETTINGS.chunkSize) });
           inRows.ui({ value: String(DEFAULT_SETTINGS.rowCap) });
           inBase.ui({ value: DEFAULT_SETTINGS.basePath });
-          inAlbumHosts.ui({ value: (DEFAULT_SETTINGS.albumHosts || []).join(', ') });
+          inAlbumHosts.ui({ value: normalizeAlbumHosts(DEFAULT_SETTINGS.albumHosts).join(', ') });
           inGfileSalt.ui({ value: DEFAULT_SETTINGS.gofileSalt });
         } });
         const foot = uiEl({ tag: 'div', className: 'xft-set-foot', children: [save, reset] });
