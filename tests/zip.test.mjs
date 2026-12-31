@@ -1,7 +1,7 @@
 // Unit tests for the zip module (src/zip.mjs). Regrouped to mirror the src/ split.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanThreadTitle, crc32, dlBasename, dosDateTime, partZipName, safeOuterName, sanitizeFileSeg, siteTagFromHost, zipFileName, zipKindTag, zipStoreU8, linksExportName } from '../src/zip.mjs';
+import { cleanThreadTitle, crc32, dlBasename, dosDateTime, partZipName, safeOuterName, sanitizeFileSeg, siteTagFromHost, zipFileName, zipKindTag, zipStoreU8, linksExportName, zipLimitError, zipMaxEntrySize, ZIP_MAX_ENTRIES, ZIP_MAX_ARCHIVE, ZIP_MAX_FILE_BYTES, ZIP_HEADROOM } from '../src/zip.mjs';
 
 
 test('sanitizeFileSeg + dlBasename: hostile names defused, empties fall back', () => {
@@ -138,4 +138,48 @@ test('linksExportName: safe thread title + links.txt', () => {
   assert.match(linksExportName('My: Thread / Name?'), /links\.txt$/);
   assert.equal(linksExportName(''), 'thread links.txt');
   assert.ok(!/[\\/:*?"<>|]/.test(linksExportName('a/b:c*d?e"f<g>h|i')));
+});
+
+// ---- zip safety limits (0.53.0, D12): 16-bit entry count + 4 GB headroom ----
+test('zip limits: 16-bit entry count boundary accepted at 65535, rejected at 65536', () => {
+  assert.equal(ZIP_MAX_ENTRIES, 65535);
+  const at = Array.from({ length: ZIP_MAX_ENTRIES }, (_, i) => ({ name: 'f' + i, size: 1 }));
+  assert.equal(zipLimitError(at), null);
+  at.push({ name: 'one-too-many', size: 1 });
+  const err = zipLimitError(at);
+  assert.ok(err && /entry limit/.test(err), 'got: ' + err);
+  assert.throws(() => zipStoreU8(at.map((e) => ({ name: e.name, data: new Uint8Array(0) }))),
+    /entry limit/i);
+});
+
+test('zip limits: 4 GB archive ceiling counts headers + central directory + EOCD', () => {
+  assert.equal(ZIP_MAX_ARCHIVE, 0xFFFFFFFF);
+  const name = 'a.bin';
+  const nl = new TextEncoder().encode(name).length;
+  const overhead = 22 + 30 + nl + 46 + nl; // EOCD + local + central + both name copies
+  const exact = ZIP_MAX_ARCHIVE - overhead;
+  assert.equal(zipMaxEntrySize(name), exact);
+  assert.equal(zipLimitError([{ name, size: exact }]), null);
+  const over = zipLimitError([{ name, size: exact + 1 }]);
+  assert.ok(over && /4 GB/.test(over), 'got: ' + over);
+  // two entries: the central directory of both counts toward the total
+  const a = 'a', b = 'b';
+  const twoOverhead = 22 + 2 * (30 + 1 + 46 + 1);
+  const half = Math.floor((ZIP_MAX_ARCHIVE - twoOverhead) / 2);
+  assert.equal(zipLimitError([{ name: a, size: half }, { name: b, size: half }]), null);
+  const rem = (ZIP_MAX_ARCHIVE - twoOverhead) - 2 * half; // 0 or 1 spare bytes
+  assert.ok(zipLimitError([{ name: a, size: half }, { name: b, size: half + rem + 1 }]));
+  // a single absurd entry is rejected outright, negatives too
+  assert.ok(zipLimitError([{ name: 'huge', size: ZIP_MAX_ARCHIVE + 1 }]));
+  assert.ok(zipLimitError([{ name: 'neg', size: -1 }]));
+});
+
+test('zip limits: per-file download ceiling leaves header/central-dir headroom', () => {
+  assert.equal(ZIP_MAX_ARCHIVE - ZIP_MAX_FILE_BYTES, ZIP_HEADROOM);
+  assert.ok(ZIP_HEADROOM >= 22 + 30 + 46 + 2 * 255, 'headroom covers EOCD + headers + long names');
+  assert.ok(ZIP_MAX_FILE_BYTES < zipMaxEntrySize('x.jpg') + 1);
+  // a realistic entry at the file ceiling still fits the exact archive check
+  const name = 'Some Album - Pics/001_' + 'x'.repeat(100) + '.jpg';
+  assert.equal(zipLimitError([{ name, size: ZIP_MAX_FILE_BYTES }]), null);
+  assert.ok(zipLimitError([{ name, size: ZIP_MAX_FILE_BYTES + 1 + ZIP_HEADROOM }]));
 });

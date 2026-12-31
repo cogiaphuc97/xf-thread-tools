@@ -65,6 +65,7 @@ export function resetJobForRetry(job) {
   out.errWhy = '';
   out.noChunk = false;
   out.movedPage = false;
+  out.xftNoRef = false;
   return out;
 }
 
