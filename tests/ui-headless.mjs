@@ -1631,9 +1631,25 @@ async function phaseStop() {
     // ---------- US-003 (0.36.0): the note bar is a uiNote (warning tone) ----------
     // the three sentences the panel can show, each driven live: a Stop
     // mid-fetch, a revisited partial thread (cached, autoFetch off), and
-    // the cache cap (a tiny cap setting trips it on the first stored page)
+    // the cache cap (a tiny cap setting trips it on the first stored page).
+    // Since 0.53.0 auto-fetch only starts on a fresh thread and notes are
+    // additive (cap + derived partial may share the bar), so clear the
+    // thread stores first and accept the optional derived partial suffix.
     await ac('AC-17', 'uiNote: the panel notes render in the warning tone with identical text', async () => {
       const note = () => ev(cdp, `(() => { const n = document.querySelector('#xft-panel .xft-note'); return n ? { text: n.textContent, cls: n.className, disp: getComputedStyle(n).display, color: getComputedStyle(n).color, kids: n.childNodes.length, hidden: n.hidden } : null; })()`);
+      await ev(cdp, `new Promise((res) => {
+        const q = indexedDB.open('xf-thread-tools');
+        q.onerror = () => res(false);
+        q.onsuccess = () => {
+          try {
+            const db = q.result;
+            const tx = db.transaction(['posts', 'threads'], 'readwrite');
+            tx.objectStore('posts').clear(); tx.objectStore('threads').clear();
+            tx.oncomplete = () => { db.close(); res(true); };
+            tx.onerror = () => { db.close(); res(false); };
+          } catch (e) { res(false); }
+        };
+      })`);
       // a page that fails at the network level (blocked here) ends the run
       // partial after its retries: 'Fetch stopped early — list is partial
       // (network error (...) on page N). Press Resume …' (a plain Stop only
@@ -1653,7 +1669,7 @@ async function phaseStop() {
       const warn = 'xft-note xft-tone-warning';
       const okA = a && /^Fetch stopped early — list is partial( \(.*\))?\. Press Resume to continue from where it stopped\.$/.test(a.text) && a.cls === warn && a.kids === 1;
       const okB = b && /^List is partial \(\d+\/\d+ pages cached\)\. Press Resume to fetch the rest\.$/.test(b.text) && b.cls === warn && b.kids === 1;
-      const okC = c && c.text === 'Cache cap reached — new data kept in memory only (not persisted).' && c.cls === warn && c.kids === 1;
+      const okC = c && /^Cache cap reached — new data kept in memory only \(not persisted\)\.(?: List is partial \(\d+\/\d+ pages cached\)\. Press Resume to fetch the rest\.)?$/.test(c.text) && c.cls === warn && c.kids === 1;
       return okA && okB && okC && a.color === b.color && b.color === c.color ? true : { a, b, c };
     });
   } finally {

@@ -8,7 +8,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync, mkdirSync, rmSync } from 'node:fs';
 import { startFixtureServer } from './fixture-server.mjs';
 
-const CHROME = '/opt/google/chrome/chrome';
+const CHROME = process.env.CHROME || '/opt/google/chrome/chrome';
 const TMP = '/tmp/xf-latest-' + process.pid;
 const PORT = 9464;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

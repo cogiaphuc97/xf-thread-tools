@@ -11,7 +11,9 @@
         "AI_KEY",
         "DEFAULT_CAP_BYTES",
         "DEFAULT_SETTINGS",
-        "BASE_SEL"
+        "BASE_SEL",
+        "EXTRACT_VERSION",
+        "cacheMetaStale"
       ]
     },
     {
@@ -34,7 +36,14 @@
         "estimateSize",
         "orderItems",
         "autoFetchPageLimit",
-        "fetchPageList"
+        "fetchPageList",
+        "threadKeyFor",
+        "pageFromPathname",
+        "safeDecodeRouteSeg",
+        "normalizeAlbumHosts",
+        "applyMediaFilters",
+        "usagePut",
+        "usageRemove"
       ]
     },
     {
@@ -62,7 +71,22 @@
         "gofileAccountsUrl",
         "gofileContentsUrl",
         "parseGofileAccounts",
-        "parseGofileContents"
+        "parseGofileContents",
+        "derivedVideoPoster",
+        "unwrapExitLink",
+        "isListPageUrl",
+        "unfurlCardTarget",
+        "albumResultState",
+        "ALBUM_WALK_MAX_IDS",
+        "ALBUM_WALK_MAX_REQUESTS",
+        "ALBUM_WALK_MAX_PAGES",
+        "boundAlbumWalk",
+        "GOFILE_WT_SALT",
+        "sha256Hex",
+        "gofileWebsiteToken",
+        "parseCyberdropFileAnchors",
+        "parseCyberdropFileinfo",
+        "parseCyberdropAuth"
       ]
     },
     {
@@ -78,7 +102,10 @@
         "parseViewApiResponse",
         "parseVideoPage",
         "isFileDPageUrl",
-        "isVideoPageUrl"
+        "isVideoPageUrl",
+        "redgifsMediaId",
+        "parseRedgifsToken",
+        "parseRedgifsGif"
       ]
     },
     {
@@ -103,7 +130,14 @@
         "zipLocalHeader",
         "zipCentralEntry",
         "zipEocd",
-        "zipStoreU8"
+        "zipStoreU8",
+        "ZIP_MAX_ENTRIES",
+        "ZIP_MAX_ARCHIVE",
+        "ZIP_HEADROOM",
+        "ZIP_MAX_FILE_BYTES",
+        "zipMaxEntrySize",
+        "zipLimitError",
+        "linksExportName"
       ]
     },
     {
@@ -114,7 +148,9 @@
         "buildDlJobs",
         "dlChunkPlan",
         "dlFailClass",
-        "originBurstingFromHist"
+        "originBurstingFromHist",
+        "retryableJobIndexes",
+        "resetJobForRetry"
       ]
     },
     {
@@ -128,14 +164,21 @@
         "probeHeightsValid",
         "fmtSpeed",
         "fmtEta",
-        "buildMediaLayout"
+        "buildMediaLayout",
+        "captionFor"
       ]
     },
     {
       "name": "sukebei",
       "file": "src/sukebei.mjs",
       "desc": "Pure code detection in post text (findCodes: loose boundaries, stoplist prefixes, FC2) + torrent-search URL builder.",
-      "symbols": ["STOP_PREFIXES", "findCodes", "codeKey", "codeLabel", "sukebeiSearchUrl"]
+      "symbols": [
+        "STOP_PREFIXES",
+        "findCodes",
+        "codeKey",
+        "codeLabel",
+        "sukebeiSearchUrl"
+      ]
     },
     {
       "name": "ai",
@@ -187,7 +230,9 @@
       "desc": "Pure per-post replies lookup: search URL shape (q=post-<id> scoped to thread, date sort) + regex parse of the XF search result rows (post link, u-dt time, contentRow-snippet, pager flag).",
       "symbols": [
         "repliesSearchUrl",
-        "parseRepliesPage"
+        "parseRepliesPage",
+        "looksLikeHtmlErrorPage",
+        "isRepliesResultPage"
       ]
     },
     {
@@ -212,7 +257,11 @@
       "desc": "Pure reaction-gated hidden-section helpers: pick the next required reaction id, merge media/links from unlocked states into a post record.",
       "symbols": [
         "hiddenReactionPick",
-        "mergePostRecord"
+        "mergePostRecord",
+        "HIDE_UNLOCK_TTL_MS",
+        "hiddenBlocksCovered",
+        "hideUnlockedFresh",
+        "hideUnlockLeavesReaction"
       ]
     }
   ],

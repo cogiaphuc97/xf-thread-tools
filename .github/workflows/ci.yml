@@ -23,3 +23,42 @@ jobs:
         run: git diff --exit-code -- xf-thread-tools.user.js
       - name: Unit tests
         run: npm test
+
+  probes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CHROME: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build bundle
+        run: npm run build
+      - name: Verify committed bundle matches src
+        run: git diff --exit-code -- xf-thread-tools.user.js
+      - name: Resolve Chrome binary
+        run: |
+          if [ ! -x "$CHROME" ]; then
+            CHROME="$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser || true)"
+          fi
+          if [ -z "$CHROME" ] || [ ! -x "$CHROME" ]; then
+            echo "No Chrome binary found" >&2
+            exit 1
+          fi
+          echo "Using Chrome: $CHROME"
+          echo "CHROME=$CHROME" >> "$GITHUB_ENV"
+      - name: Headless probes (fast deterministic subset)
+        run: |
+          node tests/latest-headless.mjs
+          node tests/autofetch-headless.mjs
+          node tests/order-headless.mjs
+          node tests/cache-headless.mjs
+          node tests/fetch-state-headless.mjs
+          node tests/routing-headless.mjs
+          node tests/dl-state-headless.mjs
+          node tests/replies-headless.mjs
+          node tests/sorter-headless.mjs
+          node tests/soft-studio-headless.mjs
+          node tests/ui-layout-headless.mjs --check

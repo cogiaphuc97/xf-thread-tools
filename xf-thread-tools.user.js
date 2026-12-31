@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.52.3
+// @version      0.53.0
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -11462,6 +11462,13 @@
       function aiSeqKey() {
         return aiSeq + ':' + settings.aiProvider + ':' + settings.aiModel + ':' + settings.aiBase + ':' + (aiChat.testMsg || '') + ':' + (aiChat.cfgOpen ? 'c' : '-');
       }
+      // A scroll-top change can be painted before its scroll event fires; check
+      // the live geometry BEFORE mutating the log so an arriving chunk never
+      // snaps a reader who scrolled up back to the bottom.
+      function aiKeepStick() {
+        if (!aiStick || !aiLogEl) return;
+        if (aiLogEl.scrollHeight - aiLogEl.scrollTop - aiLogEl.clientHeight > 32) aiStick = false;
+      }
       // reconcile the log with aiChat.msgs + the pending flag WITHOUT a view
       // rebuild (0.38.0): every message keeps its node (the probe holds the
       // user bubble across a reply), the pending bubble is one node whose
@@ -11470,6 +11477,7 @@
       // screen is not the current one
       function aiPaintChat() {
         if (!aiViewEl || !aiViewEl.isConnected || aiViewEl.dataset.seq !== aiSeqKey() || !aiLogEl) { aiSeq++; renderAiTab(true); return; }
+        aiKeepStick();
         const msgs = aiChat.msgs;
         // the empty-state line goes the moment the first message lands
         if (!aiLogEls.length && !aiPendEl && aiLogEl.firstChild) aiLogEl.replaceChildren();
@@ -11513,6 +11521,7 @@
       function aiPaintStream() {
         if (!aiViewEl || !aiViewEl.isConnected || aiViewEl.dataset.seq !== aiSeqKey() || !aiLogEl) { aiSeq++; renderAiTab(true); return; }
         if (!aiPendEl) { aiPaintChat(); return; }
+        aiKeepStick();
         aiPendEl.ui({ children: aiVisibleAnswer(aiChat.streamText) || '…', caret: true });
         if (aiStick) aiLogEl.scrollTop = aiLogEl.scrollHeight;
       }
@@ -12472,6 +12481,6 @@
         // actually opens the media drawer.
       })();
   }
-// UMD export of the pure functions for node:test (no DOM / GM usage in them).
-  if (typeof module !== 'undefined' && module.exports) module.exports = { parseReactionCount, filterLinks, sortPosts, estimateSize, partitionLinks, extractDomain, groupLinkItems, applyLinkFilters, boilerplateUrls, isSmilieUrl, parseEmbedPoster, embedSignUrl, parseSignResponse, parseSignToken, parseVideoPage, isVideoPageUrl, isFileDPageUrl, embedViewApiUrl, parseViewApiResponse, isAlbumPageUrl, parseAlbumPage, parseAlbumApiResponse, hqCandidates, sanitizeFileSeg, siteTagFromHost, cleanThreadTitle, zipKindTag, zipFileName, imagePageHref, parseImagePage, parseImageApiResponse, dlBasename, buildDlJobs, dlChunkPlan, dlFailClass, crc32, zipStoreU8, layoutMetrics, windowRange, originBurstingFromHist, hostKey, dosDateTime, fmtSpeed, fmtEta, buildMediaLayout, htmlToText, buildAiTranscript, aiMessages, aiEndpoint, aiOllamaOrigin, aiNativeChatUrl, aiContextStats, aiNumCtx, aiTranscriptBudget, aiQueryTerms, aiScorePost, aiSearchPosts, parseAiModels, parseAiReply, mdInlineTokens, mdParse, aiSseParser, repliesSearchUrl, parseRepliesPage, pairUnfurlPosters, albumHostMatches, gofileApiOrigin, gofileAccountsUrl, gofileContentsUrl, parseGofileAccounts, parseGofileContents, parseCyberdropFileAnchors, parseCyberdropFileinfo, parseCyberdropAuth, fetchPageList };
+// UMD export of the pure functions and limit constants for node:test (no DOM / GM usage in them).
+  if (typeof module !== 'undefined' && module.exports) module.exports = { parseReactionCount, filterLinks, sortPosts, estimateSize, partitionLinks, extractDomain, groupLinkItems, applyLinkFilters, boilerplateUrls, isSmilieUrl, parseEmbedPoster, embedSignUrl, parseSignResponse, parseSignToken, parseVideoPage, isVideoPageUrl, isFileDPageUrl, embedViewApiUrl, parseViewApiResponse, isAlbumPageUrl, parseAlbumPage, parseAlbumApiResponse, hqCandidates, sanitizeFileSeg, siteTagFromHost, cleanThreadTitle, zipKindTag, zipFileName, imagePageHref, parseImagePage, parseImageApiResponse, dlBasename, buildDlJobs, dlChunkPlan, dlFailClass, crc32, zipStoreU8, layoutMetrics, windowRange, originBurstingFromHist, hostKey, dosDateTime, fmtSpeed, fmtEta, buildMediaLayout, htmlToText, buildAiTranscript, aiMessages, aiEndpoint, aiOllamaOrigin, aiNativeChatUrl, aiContextStats, aiNumCtx, aiTranscriptBudget, aiQueryTerms, aiScorePost, aiSearchPosts, parseAiModels, parseAiReply, mdInlineTokens, mdParse, aiSseParser, repliesSearchUrl, parseRepliesPage, pairUnfurlPosters, albumHostMatches, gofileApiOrigin, gofileAccountsUrl, gofileContentsUrl, parseGofileAccounts, parseGofileContents, parseCyberdropFileAnchors, parseCyberdropFileinfo, parseCyberdropAuth, fetchPageList, threadKeyFor, pageFromPathname, safeDecodeRouteSeg, normalizeAlbumHosts, hideUnlockLeavesReaction, isRepliesResultPage, looksLikeHtmlErrorPage, albumResultState, boundAlbumWalk, ALBUM_WALK_MAX_IDS, ALBUM_WALK_MAX_REQUESTS, ALBUM_WALK_MAX_PAGES, ZIP_MAX_ENTRIES, ZIP_MAX_ARCHIVE, ZIP_HEADROOM, ZIP_MAX_FILE_BYTES, zipMaxEntrySize, zipLimitError };
 })();

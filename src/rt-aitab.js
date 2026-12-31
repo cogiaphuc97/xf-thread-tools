@@ -422,6 +422,13 @@
     function aiSeqKey() {
       return aiSeq + ':' + settings.aiProvider + ':' + settings.aiModel + ':' + settings.aiBase + ':' + (aiChat.testMsg || '') + ':' + (aiChat.cfgOpen ? 'c' : '-');
     }
+    // A scroll-top change can be painted before its scroll event fires; check
+    // the live geometry BEFORE mutating the log so an arriving chunk never
+    // snaps a reader who scrolled up back to the bottom.
+    function aiKeepStick() {
+      if (!aiStick || !aiLogEl) return;
+      if (aiLogEl.scrollHeight - aiLogEl.scrollTop - aiLogEl.clientHeight > 32) aiStick = false;
+    }
     // reconcile the log with aiChat.msgs + the pending flag WITHOUT a view
     // rebuild (0.38.0): every message keeps its node (the probe holds the
     // user bubble across a reply), the pending bubble is one node whose
@@ -430,6 +437,7 @@
     // screen is not the current one
     function aiPaintChat() {
       if (!aiViewEl || !aiViewEl.isConnected || aiViewEl.dataset.seq !== aiSeqKey() || !aiLogEl) { aiSeq++; renderAiTab(true); return; }
+      aiKeepStick();
       const msgs = aiChat.msgs;
       // the empty-state line goes the moment the first message lands
       if (!aiLogEls.length && !aiPendEl && aiLogEl.firstChild) aiLogEl.replaceChildren();
@@ -473,6 +481,7 @@
     function aiPaintStream() {
       if (!aiViewEl || !aiViewEl.isConnected || aiViewEl.dataset.seq !== aiSeqKey() || !aiLogEl) { aiSeq++; renderAiTab(true); return; }
       if (!aiPendEl) { aiPaintChat(); return; }
+      aiKeepStick();
       aiPendEl.ui({ children: aiVisibleAnswer(aiChat.streamText) || '…', caret: true });
       if (aiStick) aiLogEl.scrollTop = aiLogEl.scrollHeight;
     }

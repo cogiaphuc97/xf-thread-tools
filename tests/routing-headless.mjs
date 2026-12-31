@@ -13,7 +13,7 @@ import http from 'node:http';
 import { tinyPng } from './fixture-server.mjs';
 import { DEFAULT_SETTINGS } from '../src/config.mjs';
 
-const CHROME = '/opt/google/chrome/chrome';
+const CHROME = process.env.CHROME || '/opt/google/chrome/chrome';
 const TMP = '/tmp/xf-routing-' + process.pid;
 const PORT = 9494;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

@@ -13,7 +13,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { startFixtureServer } from './fixture-server.mjs';
 
-const CHROME = '/opt/google/chrome/chrome';
+const CHROME = process.env.CHROME || '/opt/google/chrome/chrome';
 const TMP = '/tmp/xf-order-' + process.pid;
 const PORT = 9418;
 const N = 12; // posts 1..12

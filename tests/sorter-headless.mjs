@@ -13,7 +13,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { startFixtureServer } from './fixture-server.mjs';
 
-const CHROME = '/opt/google/chrome/chrome';
+const CHROME = process.env.CHROME || '/opt/google/chrome/chrome';
 const TMP = '/tmp/xf-sorter-' + process.pid;
 const PORT = 9419;
 const N = 12; // posts 1..12 across 3 pages
@@ -202,9 +202,10 @@ async function main() {
       const req = indexedDB.open('xf-thread-tools');
       req.onsuccess = () => {
         try {
-          const g = req.result.transaction('posts').objectStore('posts').get('5');
+          const g = req.result.transaction('posts').objectStore('posts').getAll();
           g.onsuccess = () => {
-            const b = (g.result && g.result.bodyHtml) || '';
+            const rec = (g.result || []).find((r) => r && r.postId === '5');
+            const b = (rec && rec.bodyHtml) || '';
             res({ len: b.length, iframe: /<iframe/i.test(b), style: /<style/i.test(b), meta: /<meta/i.test(b), link: /<link/i.test(b), dataUrl: /data:image/i.test(b) });
           };
           g.onerror = () => res(null);

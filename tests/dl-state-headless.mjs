@@ -29,7 +29,7 @@ import { readFileSync, mkdirSync, rmSync } from 'node:fs';
 import http from 'node:http';
 import { startFixtureServer, tinyPng } from './fixture-server.mjs';
 
-const CHROME = '/opt/google/chrome/chrome';
+const CHROME = process.env.CHROME || '/opt/google/chrome/chrome';
 const TMP = '/tmp/xf-dlstate-' + process.pid;
 const PORT = 9455;
 const BUNDLE = readFileSync(new URL('../xf-thread-tools.user.js', import.meta.url), 'utf8');

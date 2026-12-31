@@ -12,7 +12,7 @@ import { readFileSync, mkdirSync, rmSync } from 'node:fs';
 import { startFixtureServer } from './fixture-server.mjs';
 import { threadKeyFor } from '../src/parse.mjs';
 
-const CHROME = '/opt/google/chrome/chrome';
+const CHROME = process.env.CHROME || '/opt/google/chrome/chrome';
 const TMP = '/tmp/xf-cache-' + process.pid;
 const PORT = 9442;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

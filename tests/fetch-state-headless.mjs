@@ -11,7 +11,7 @@ import http from 'node:http';
 import { startFixtureServer, threadHtml } from './fixture-server.mjs';
 import { threadKeyFor } from '../src/parse.mjs';
 
-const CHROME = '/opt/google/chrome/chrome';
+const CHROME = process.env.CHROME || '/opt/google/chrome/chrome';
 const TMP = '/tmp/xf-fetch-state-' + process.pid;
 const PORT = 9480;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

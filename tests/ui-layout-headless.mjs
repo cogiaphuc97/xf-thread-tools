@@ -25,7 +25,7 @@ import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync, readdirSync } from 'node:fs';
 import { startFixtureServer } from './fixture-server.mjs';
 
-const CHROME = '/opt/google/chrome/chrome';
+const CHROME = process.env.CHROME || '/opt/google/chrome/chrome';
 const TMP = '/tmp/xf-layout-' + process.pid;
 // the active baseline is the NEWEST tests/baseline/ui-layout-<version>.json:
 // captured once at 0.33.1, rolled forward after a stage whose small approved

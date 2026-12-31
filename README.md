@@ -13,8 +13,8 @@ Everything runs client-side. No admin access and no server are required.
 
 - Collects posts across all thread pages with a polite delay between page requests, retrying transient failures and resuming already-cached pages.
 - Sort uses parsed reaction counts across the cached thread; sorting an incomplete thread resumes the missing pages first rather than sorting a subset silently.
-- Re-clicking restores the original post order. Per-thread cache lives in IndexedDB so revisits do not refetch pages until **Refresh**.
-- On reaction-gated sites (the hide-bbcode add-on shape), hidden sections are unlocked for the current user's reaction, merged into the cached record, and the original reaction is restored. On those sites the panel is OP-only and page 1 is the only page fetched. Coverage metadata prevents repeat reaction churn on revisit and reports when a required reaction could not be removed.
+- Re-clicking restores the original post order. Per-thread cache lives in IndexedDB so revisits do not refetch pages until **Refresh**. Cached thread completeness is recomputed against the live thread's page count on each visit: a thread that grew resumes the missing pages, and a thread that shrank ignores/purges records beyond the last page.
+- On reaction-gated sites (the hide-bbcode add-on shape), hidden sections are unlocked for the current user's reaction, merged into the cached record, and the original reaction is restored. On those sites the panel is OP-only and page 1 is the only page fetched. Coverage metadata prevents repeat reaction churn on revisit and reports when a required reaction could not be removed; fetched-page unlocks leaving a required reaction active surface the same user-visible note as the live-page path. A **Refresh** during an in-flight live unlock supersedes the older cycle, so it cannot write stale records or start duplicate reaction cycles.
 
 ### Media tab
 
@@ -25,10 +25,13 @@ Everything runs client-side. No admin access and no server are required.
 - Selection checkboxes, Shift-click ranges, and a fullscreen viewer with filmstrip.
 - Preview thumbnails are fetched once, downscaled, and cached (memory LRU + IndexedDB LRU) with a loading gate and broken/stalled item handling.
 - Album links expand lazily:
-  - Cross-host `/a/<id>` album pages become album tiles and child media, deduped against direct thread media.
-  - `/d/<id>` links on configured `albumHosts` expand through their content API; other `/d/` links stay video-file-page routed.
-- Landing-page images auto-upgrade to full resolution when the host exposes an original on the image page.
-- Bulk **Download** builds a zip: images, videos, embeds, and album children use the same item list as the grid (current search/filters included). The download dashboard shows progress and failed rows, supports **Retry failed** and **Retry remaining** after a stop/partial run, and seals split zip parts at the per-part size cap.
+  - Cross-host `/a/<id>` album pages become album tiles and child media, deduped against direct thread media. The album slug/label fallback is derived from the pathname (query strings and trailing slashes ignored).
+  - `/d/<id>` links on configured `albumHosts` expand through their content API; other `/d/` links stay video-file-page routed. A failed token auth drops the token so the next **Retry** re-authenticates; a failed expansion keeps **Retry**, while a resolved empty album renders an empty state instead of **Retry**.
+  - Album walks are bounded: at most 200 ids and 400 requests per cyberdrop-style file walk, and 10 API pages per `/d/` album. A capped or interrupted walk stays session-only and is never persisted to the album cache.
+- Landing-page images auto-upgrade to full resolution when the host exposes an original on the image page; downloaded candidate URLs preserve any signed query string.
+- Bulk **Download** builds a zip: images, videos, embeds, and album children use the same item list as the grid (current search/filters included). On the **Album** tab the download list is the active album list, and any selection is intersected with it (items selected on other sub-tabs are ignored). The download dashboard shows progress and failed rows, supports **Retry failed** and **Retry remaining** after a stop/partial run, and seals split zip parts at the per-part size cap.
+- Zip output is stored (no compression) and has no ZIP64: at most 65,535 entries per archive/part, a 4 GB archive ceiling including headers/central directory/EOCD, and a single-file ceiling of 4 GB minus 64 KiB headroom (plus the exact per-entry name overhead). Over-limit files/archives fail with a visible reason instead of writing a corrupt zip.
+- Stop/finish clears per-job and part byte buffers; stale callbacks and zip builds from a stopped/superseded run are ignored and cannot touch a new run. For moved-page (HTML landing response) retries the resolved stream URL is carried into the retry, and an unresolved or repeated HTML response fails permanently for that candidate rather than looping.
 
 ### Links tab
 
@@ -38,27 +41,34 @@ Everything runs client-side. No admin access and no server are required.
 ### AI tab
 
 - Chat about the cached thread through a local Ollama endpoint (native `/api/chat` with `think: false`) using the OpenAI-compatible wire shape for model listing.
-- Quick prompts (**Summarize**, **Top posts**, **Debates**, **Links**, **Warnings**; localized Vietnamese labels), streaming replies with a Stop button that keeps the partial answer, and markdown rendered once on completion via DOM builders (no `innerHTML`; streaming updates one stable text node + caret, and Enter while streaming never aborts the reply).
+- Quick prompts (**Summarize**, **Top posts**, **Debates**, **Links**, **Warnings**; localized Vietnamese labels), streaming replies with a Stop button that keeps the partial answer (a stopped reply is saved as the partial assistant turn, never reported as a network error), and markdown rendered once on completion via DOM builders (no `innerHTML`; streaming updates one stable text node + caret, and Enter while streaming never aborts the reply). SSE and NDJSON streams are finalized before completion, flushing the last chunk/event even when the final line has no trailing newline.
 - AI-generated **follow-up chips** after a completed answer: the model ends with a `<<<NEXT>>>` trailer of short `Label: full question` lines; the trailer is hidden while streaming, stripped from the saved/visible answer, and up to 3 chips appear below the log (short label, title = full question, click sends it). Placeholder/template labels or questions, generic prompts, and duplicate labels are dropped; if nothing useful remains, no chip row is shown. Chips are ephemeral and cleared on send, New chat, Stop, error, or SEARCH.
 - A `SEARCH:` follow-up path searches the full cached thread once when the excerpt omits an answer (SEARCH replies never add follow-up chips).
 - Context management: the transcript is rebuilt from the post cache each send, fenced as untrusted data, and budgeted against the context window with chat history (`aiHistoryBudget` reserves up to 35%, capped 4k–24k chars; `fitAiHistory` keeps a newest user-first suffix; transcript gets the remainder). Long posts matching the query keep a query-centered snippet. The context row shows a compact usage meter, and the **Context** toggle opens details (posts/transcript size, chat messages/dropped, estimated window usage and `num_ctx`). Post texts are sent to the configured AI endpoint.
-- Configuration: Base URL, **Test** to load models, model select, prompt language (`English` / `Tiếng Việt`), and context window (`Auto` or fixed).
-- Per-thread chat history persists in GM storage only (`xfThreadTools:aiChat`), capped at 8 threads / 50 messages / 200k characters, sanitized to `role` + `content`, with completed messages saved on send/reply/Stop/SEARCH. Pending and streaming partials are never persisted. **New chat** clears the current thread's stored history. The API key lives in GM storage only, never localStorage or the DOM.
-- Chat history is keyed by thread; restored messages render through the same markdown path on reload, while the live input draft is only stashed across in-session view rebuilds.
+- Configuration: Base URL, **Test** to load models, model select, prompt language (`English` / `Tiếng Việt`), and context window (`Auto` or fixed). Sending while unconfigured opens the AI configuration and keeps the typed draft; **Test** ignores stale responses so a slower old base cannot overwrite models/context for the new base.
+- Legacy stored AI keys (`xfThreadTools:aiKey`) are left untouched in GM storage but are never loaded into runtime settings or sent with requests in this Ollama-only build.
+- Per-thread chat history persists in GM storage only (`xfThreadTools:aiChat`), capped at 8 threads / 50 messages / 200k characters, sanitized to `role` + `content`, with completed messages saved on send/reply/Stop/SEARCH. Pending and streaming partials are never persisted. **New chat** clears the current thread's stored history. The API key (legacy in this Ollama-only build) lives in GM storage only, never localStorage or the DOM.
+- Chat history and the thread cache are keyed by origin + effective base path + route prefix + thread id, so same-id threads on different origins or subfolder forums never collide. Restored messages render through the same markdown path on reload, while the live input draft is only stashed across in-session view rebuilds.
 
 ### Per-post widgets
 
-- **View replies** bar under each post looks up replies on demand through the forum search route, with a session cache and failure cooldown.
-- Optional torrent-search bar under posts whose own text contains media codes (quotes and signatures skipped; nothing is requested before a click). Results show a compact table and cache in GM storage; a rate-limit response pauses further searches for a minute.
+- **View replies** bar under each post looks up replies on demand through the forum search route, following the effective forum base path (including subfolder forums), with a session cache and failure cooldown. Only successful responses are cached; network/HTTP errors and error/block HTML pages are retryable and never cached as an empty result, so the next click retries.
+- Optional torrent-search bar under posts whose own text contains media codes (quotes and signatures skipped; nothing is requested before a click). Code detection is boundary-aware, filtering FC2/JAV false positives inside slugs, URLs, and trailing digits. Results show a compact table and cache in GM storage; a rate-limit response marks queued/in-flight searches as limited, pauses all further searches for a minute, and never caches the failure.
 - Settings toggle **Torrent search on posts** adds or removes the bars live.
 
 ### Cache and auto-fetch controls
 
-- IndexedDB cache has a configurable byte cap (100 MB default), accurate post/thumbnail usage accounting, and an Advanced settings row showing `Cache: … (posts … · thumbs …)` with a two-step **Clear cache** / **Confirm clear** action.
+- IndexedDB cache has a configurable byte cap (100 MB default), accurate post/thumbnail usage accounting, and an Advanced settings row showing `Cache: … (posts … · thumbs …)` with a two-step **Clear cache** / **Confirm clear** action. Clearing the cache also resets the live runtime (hub state, virtualized grid, render signature, auto-fetch latch) and reseeds from the current live page in memory only; the cleared cache stays cleared until the next explicit fetch.
 - Stale cache records from an older extraction version are discarded and refetched automatically.
-- Thread pages are not fetched on page load. With **Auto fetch on panel open** enabled (default), the first time the drawer opens the automatic fetch starts (in the active sort's order and within the page limit); it never repeats on later opens after a Stop or partial. With the setting off, only **Refresh**, **Resume**, and **Sort** fetch.
+- Thread pages are not fetched on page load. With **Auto fetch on panel open** enabled (default), only a fresh thread (no persisted partial/stopped/limited cache and not complete) auto-fetches on its first drawer open, in the active sort's order and within the page limit. A persisted partial, stopped, or limit-truncated cache never auto-resumes on reopen or reload; use **Resume** (or **Refresh** / **Sort**) explicitly. With the setting off, only **Refresh**, **Resume**, and **Sort** fetch.
 - Settings has **Auto-fetch page limit (0 = all)**: `0` keeps the full fetch; a positive value limits automatic fetching to the first `N` pages in the active sort's fetch order (`1..N` for Default/Reactions, the newest `N` pages for Latest), leaves the thread marked partial with a limit notice, and does not loop on reopen. **Resume** and the sort path fetch the remaining pages without the limit.
+- Thread cache records (posts and thread metadata) and AI chat history are namespaced by origin + effective base path + route prefix + thread id, so subfolder forums and different matched origins never overwrite each other. The auto-detected base path is runtime-only and never persisted; only an explicit **Base path** override is saved.
 - Hide-bbcode sites always stay on page 1 regardless of the auto-fetch limit.
+
+### Upgrade notes (0.53.0)
+
+- Cache and chat keys now include origin, effective base path, route prefix, and thread id. Old 0.52.x records live under legacy keys and are not mixed with the new namespace; threads are re-fetched once under the new keys.
+- Auto-detected base paths are runtime-only and never persisted. If 0.52.x saved a stale **Base path** override for you (older builds could persist the inferred value), clear the **Base path** field in Settings and leave it blank to auto-detect; explicit overrides still persist.
 
 ## Install
 
@@ -69,7 +79,7 @@ Open <https://raw.githubusercontent.com/cogiaphuc97/xf-thread-tools/main/xf-thre
 - `GM_setValue` / `GM_getValue` — settings, AI configuration/key, album/torrent caches, and AI chat history.
 - `GM_setClipboard` — Copy buttons and Copy all links.
 - `GM_xmlhttpRequest` — cross-host media, album, torrent-search, AI, and download requests that page `fetch` cannot make (for example referer-walled image hosts, API endpoints, and local Ollama).
-- `@connect *` — media hosts, CDNs, album hosts, and the configurable AI endpoint are arbitrary or rotate over time; restricting the connect list would break `GM_xmlhttpRequest` on hosts the script has not seen before. A named `@connect sukebei.nyaa.si` grant is also declared for the public torrent-search host.
+- `@connect *` — media hosts, CDNs, album hosts, and the configurable AI endpoint are arbitrary or rotate over time; restricting the connect list would break `GM_xmlhttpRequest` on hosts the script has not seen before. A named `@connect` grant is also declared for the public torrent-search host.
 - Thread pages themselves are fetched same-origin with the browser's session cookies. The script only reads pages your logged-in session can already see.
 
 ## Settings
@@ -82,23 +92,23 @@ Settings are one JSON object stored in Tampermonkey key `xfThreadTools:settings`
 | `chunkSize` | `50` | Sorted posts rendered per chunk. |
 | `rowCap` | `500` | Panel rows rendered per step before "show more". |
 | `capBytes` | `104857600` | IndexedDB persistence cap in bytes; past it, new data stays in memory only. |
-| `autoFetch` | `1` | `1` = start fetching the thread when the panel/drawer is first opened; `0` = wait for Refresh/Resume/Sort. Opening a thread alone requests no thread pages. |
-| `autoFetchMaxPages` | `0` | `0` = auto-fetch may fetch all pages; `>0` caps auto-fetch at that page count (the newest pages when `mediaOrder` is `latest`). Resume and Sort always fetch the rest. Non-negative integer; invalid/negative values load as `0`. |
+| `autoFetch` | `1` | `1` = auto-fetch a fresh thread's first panel/drawer open; `0` = wait for Refresh/Resume/Sort. Persisted partial/stopped/limited caches always require explicit Resume. Opening a thread alone requests no thread pages. |
+| `autoFetchMaxPages` | `0` | `0` = auto-fetch may fetch all pages; `>0` caps auto-fetch at that page count (the newest pages when `mediaOrder` is `latest`), leaves the thread partial/limited, and does not loop on reopen. Resume and Sort always fetch the rest. Non-negative integer; invalid/negative values load as `0`. |
 | `sukebeiSearch` | `1` | `1` = show the per-post torrent-search bar on posts carrying media codes; `0` = off. |
-| `basePath` | `""` | Thread-route subpath override (`"/forum"` style) for exotic mounts; blank auto-detects from the current URL. |
+| `basePath` | `""` | Explicit thread-route subpath override (`"/forum"` style) for exotic mounts; blank auto-detects from the current URL. Auto-detected base paths are runtime-only and never persisted; an explicit override persists. Clear a stale 0.52.x persisted value here if needed. |
 | `forceAnimations` | `0` | `1` = run UI animations even under `prefers-reduced-motion`. |
 | `mediaGroup` | `"flat"` | Media grid grouping: `flat` \| `post` \| `page` \| `user`. |
 | `mediaOrder` | `"default"` | One ordering control for media and links: `default` (stream) \| `latest` (newest page/position first, fetch/Resume newest page first) \| `react` (reaction count). |
-| `albumHosts` | `["gofile.io"]` | Hosts whose `/d/<id>` links are treated as albums. Blank/absent adopts the shipped default; `none` opts out. |
+| `albumHosts` | `["gofile.io"]` | Hosts whose `/d/<id>` links are treated as albums. Blank/absent adopts the shipped default; explicit `none` opts out (saved as `[]`). Normalization applies immediately on save and on reload. |
 | `gofileSalt` | `""` | Optional website-token salt override for the gofile-family album adapter; blank uses the baked, verified constant. |
 | `selectors` | `{}` | Per-site selector overrides merged over `BASE_SEL` (below). |
-| `aiProvider` | `"ollama"` | AI tab provider preset (current build is Ollama-focused; coercing unknown values back to `ollama`). |
+| `aiProvider` | `"ollama"` | AI tab provider preset (Ollama-only build; unknown stored values coerce back to `ollama`, and a legacy stored AI key is never sent). |
 | `aiBase` | `""` | AI endpoint base URL; blank uses the provider preset (`http://localhost:11434/v1` for Ollama). |
 | `aiModel` | `""` | Selected chat model id (loaded from **Test** or persisted from the last choice). |
 | `aiLang` | `"en"` | Default prompt language: `en` \| `vi`. |
 | `aiCtxTokens` | `0` | Context-window token setting: `0` = auto (model window capped at 16k); positive values force the `num_ctx` size. |
 
-Other GM storage keys: `xfThreadTools:aiKey` (API key, GM-only), `xfThreadTools:aiChat` (per-thread chat history, GM-only), `xfThreadTools:albumExpansions` (album cache), and `xfThreadTools:sukebei` (torrent-search cache). Both caches are TTL-limited and pruned.
+Other GM storage keys: `xfThreadTools:aiKey` (legacy API key, GM-only; left untouched but not loaded or sent in this Ollama-only build), `xfThreadTools:aiChat` (per-thread chat history, GM-only, namespaced by thread identity), `xfThreadTools:albumExpansions` (album cache), and `xfThreadTools:sukebei` (torrent-search cache). Both caches are TTL-limited and pruned; partial/capped album walks are session-only.
 
 ### Selector overrides
 
@@ -134,7 +144,7 @@ The `post` selector matches both stock posts and article-view starter posts (`ar
 
 ## Politeness
 
-Fetching a full thread means downloading every page. Opening a thread issues no thread-page requests; fetching starts when the drawer opens (if auto-fetch is on) or when **Refresh**, **Resume**, or **Sort** is clicked. Requests are strictly sequential with `delayMs` between pages, cancellable with **Stop**, bounded by retries with backoff, and cached per thread in IndexedDB. Revisits issue no page requests until **Refresh** (unless cache is stale, incomplete, or auto-fetch was cut short by a limit and you press **Resume**). Use a `delayMs` that respects the forum's terms and do not lower it on forums you do not operate.
+Fetching a full thread means downloading every page. Opening a thread issues no thread-page requests; a fresh thread starts fetching when the drawer first opens (if auto-fetch is on), while persisted partial, stopped, or limit-truncated caches require an explicit **Resume**, and **Refresh** / **Sort** always start explicitly. Requests are strictly sequential with `delayMs` between pages, cancellable with **Stop**, bounded by retries with backoff, and cached per thread in IndexedDB. Revisits issue no page requests until **Refresh**; completeness is recomputed against the live page count so a thread that grew fetches missing pages on the next explicit fetch/Resume (and a shrunken thread ignores/purges records beyond its last page). Use a `delayMs` that respects the forum's terms and do not lower it on forums you do not operate.
 
 ## Development
 
@@ -158,17 +168,22 @@ Never edit `xf-thread-tools.user.js` directly — edit `src/` and run `npm run b
 
 ### CI
 
-`.github/workflows/ci.yml` runs on pushes and pull requests to `main` with Node 22: build the bundle, verify `git diff --exit-code -- xf-thread-tools.user.js` (committed bundle matches source), then `npm test`.
+`.github/workflows/ci.yml` runs on pushes and pull requests to `main` with Node 22 in two jobs:
+
+- **test**: build the bundle, verify `git diff --exit-code -- xf-thread-tools.user.js` (committed bundle matches source), then `npm test`.
+- **probes**: with Chrome available (resolved from `/usr/bin/google-chrome` / PATH and passed via `CHROME`), rebuild, verify the bundle, then run the fast deterministic headless subset: `latest-headless`, `autofetch-headless`, `order-headless`, `cache-headless`, `fetch-state-headless`, `routing-headless`, `dl-state-headless`, `replies-headless`, `sorter-headless`, `soft-studio-headless`, and `ui-layout-headless --check`. Longer probe runs (`dl-split-headless`, full UI phases, and the remaining probes above) stay in the release gate.
 
 ### Headless probes
 
 `tests/*-headless.mjs` are local fixture probes (Chrome `--headless=new` + fresh profile + CDP; not part of `npm test`). Each needs the built bundle and prints PASS/FAIL lines. Grouped by focus:
 
-- **Thread data, sorting, cache**: `live-headless.mjs`, `order-headless.mjs`, `latest-headless.mjs`, `sorter-headless.mjs`, `subpath-headless.mjs`, `cache-headless.mjs`, `autofetch-headless.mjs`.
+- **Thread data, sorting, cache**: `live-headless.mjs`, `order-headless.mjs`, `latest-headless.mjs`, `sorter-headless.mjs`, `subpath-headless.mjs`, `routing-headless.mjs`, `cache-headless.mjs`, `autofetch-headless.mjs`, `fetch-state-headless.mjs`.
 - **Media, thumbs, posters, embeds, albums**: `perf-headless.mjs`, `thumbs-headless.mjs`, `poster-headless.mjs`, `links-headless.mjs`, `media-filter-headless.mjs`, `links-export-headless.mjs`, `albums-headless.mjs`.
-- **Downloads**: `dl-split-headless.mjs`, `dl-retry-headless.mjs`.
+- **Downloads**: `dl-split-headless.mjs`, `dl-retry-headless.mjs`, `dl-state-headless.mjs`.
 - **Reaction gates, replies, torrent search**: `hideunlock-headless.mjs`, `replies-headless.mjs`, `sukebei-headless.mjs`.
-- **AI and UI system**: `ai-history-headless.mjs`, `soft-studio-headless.mjs`, `ui-headless.mjs` (subsets via `UI_PHASES=main|stop|dash|empty|ai`), `ui-layout-headless.mjs`.
+- **AI and UI system**: `ai-improve-headless.mjs`, `ai-history-headless.mjs`, `soft-studio-headless.mjs`, `ui-headless.mjs` (subsets via `UI_PHASES=main|stop|dash|empty|ai`), `ui-layout-headless.mjs`.
+
+Probes accept a `CHROME` environment override (default `/opt/google/chrome/chrome`). The 0.53.0 release gate passes `albums-headless.mjs` too (its four earlier open FAILs are fixed); `live-headless.mjs` requires a real thread page and network and is not part of the fixture gate.
 
 ### Layout baseline rule
 

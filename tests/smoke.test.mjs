@@ -34,7 +34,7 @@ test('bundle copy lock: no leaked ids, no lowercase settings labels', () => {
 test('bundle is a userscript with current version header', () => {
   const text = readFileSync(bundlePath, 'utf8');
   assert.ok(text.startsWith('// ==UserScript=='), 'meta header first');
-  assert.match(text, /@version\s+0\.52\.3/);
+  assert.match(text, /@version\s+0\.53\.0/);
   // 0.28.2: gofile albums default-on — the shipped default must carry the host
   assert.match(text, /albumHosts:\s*\['gofile\.io'\]/);
   assert.match(text, /@grant\s+GM_xmlhttpRequest/);
@@ -47,13 +47,46 @@ test('bundle passes node --check', () => {
   execFileSync('node', ['--check', bundlePath]);
 });
 
-test('UMD export exposes every pure function (bundle equivalence)', () => {
+test('UMD export exposes every pure function and limit constant (bundle equivalence)', () => {
   const api = require(bundlePath);
-  // src/ pure modules export 82 symbols; the UMD tail re-exports 62 of them
-  // (the module-tested set). The tail is the authority: complete and callable.
+  // src/ pure modules export 171 symbols; the UMD tail re-exports 93 of them
+  // (the module-tested set: functions + the pure limit constants). The tail
+  // is the authority: complete and callable.
   const names = Object.keys(api);
-  assert.ok(names.length >= 62, `expected >=62 UMD exports, got ${names.length}`);
-  for (const n of names) assert.equal(typeof api[n], 'function', `${n} not a function`);
+  assert.equal(names.length, 93, `expected 93 UMD exports, got ${names.length}`);
+  const constants = {
+    ALBUM_WALK_MAX_IDS: 200,
+    ALBUM_WALK_MAX_REQUESTS: 400,
+    ALBUM_WALK_MAX_PAGES: 10,
+    ZIP_MAX_ENTRIES: 0xFFFF,
+    ZIP_MAX_ARCHIVE: 0xFFFFFFFF,
+    ZIP_HEADROOM: 65536,
+    ZIP_MAX_FILE_BYTES: 0xFFFFFFFF - 65536
+  };
+  for (const n of names) {
+    if (Object.prototype.hasOwnProperty.call(constants, n)) assert.equal(api[n], constants[n], `${n} value`);
+    else assert.equal(typeof api[n], 'function', `${n} not a function`);
+  }
+  for (const n of Object.keys(constants)) assert.ok(Object.prototype.hasOwnProperty.call(api, n), `UMD export missing ${n}`);
+  for (const n of ['threadKeyFor', 'pageFromPathname', 'safeDecodeRouteSeg', 'normalizeAlbumHosts',
+    'hideUnlockLeavesReaction', 'isRepliesResultPage', 'looksLikeHtmlErrorPage', 'albumResultState',
+    'boundAlbumWalk', 'zipMaxEntrySize', 'zipLimitError']) {
+    assert.equal(typeof api[n], 'function', `UMD export missing function ${n}`);
+  }
+});
+
+test('manifest symbols match the pure module exports exactly', () => {
+  const M = JSON.parse(readFileSync(new URL('../scripts/modules.json', import.meta.url), 'utf8'));
+  assert.equal(M.pureModules.length, 13);
+  let total = 0;
+  for (const m of M.pureModules) {
+    const text = readFileSync(new URL('../' + m.file, import.meta.url), 'utf8');
+    const exp = [...text.matchAll(/^export\s+(?:function|const)\s+(\w+)/gm)].map((x) => x[1]);
+    assert.equal(new Set(m.symbols).size, m.symbols.length, m.name + ' manifest has duplicate symbols');
+    assert.deepEqual([...m.symbols].sort(), [...exp].sort(), m.name + ' manifest symbols out of sync with exports');
+    total += exp.length;
+  }
+  assert.equal(total, 171);
 });
 
 test('runtime guard stays inert under Node (require touches no DOM)', () => {
