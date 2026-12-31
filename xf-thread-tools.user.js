@@ -3300,8 +3300,8 @@
       // legacy class the stylesheet keys on: xft-cell, xft-vslot, xft-vthumb,
       // xft-embed-host), attrs (at creation: data-xft-url, title), children.
       // The state classes stay on the frame itself. The stalled / broken
-      // caption is a real uiText in an overlay (.xft-frame-note, styled by the
-      // .xft-cell rules only — a filmstrip thumb keeps its icon-only ::after)
+      // caption is a real uiText in an overlay (.xft-frame-note, styled for
+      // every frame host: xft-cell, xft-vslot, xft-vthumb, xft-embed-host)
       // that is CREATED on entering those states and REMOVED on leaving them,
       // so a healthy tile keeps exactly its child nodes (R15). Only the
       // frame's own classes are touched: xft-sel / xft-out / xft-album on a
@@ -3374,7 +3374,7 @@
             if (mode === 'iframe') return;
             mode = 'iframe';
             const f = uiEl({ tag: 'iframe', attrs: { src: url, allow: 'fullscreen', allowfullscreen: true } });
-            f.addEventListener('error', () => markMediaBroken(f));
+            f.addEventListener('error', () => { host.ui({ state: 'broken' }); markMediaBroken(f); });
             host.ui({ children: [f], state: 'ok' });
           };
           const mountVideo = (src) => {
@@ -3953,7 +3953,7 @@
       function uiComposer(props) {
         const p = props || {};
         const st = { placeholder: null, value: '', sendLabel: '', sendIcon: null, sendTitle: null, disabled: false, onSend: null, onStop: null };
-        const ta = uiTextArea({ rows: 2, placeholder: p.placeholder, value: p.value, onInput: () => { st.value = ta.value; }, onKeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); st.value = ta.value; if (st.onSend) st.onSend(); } } });
+        const ta = uiTextArea({ rows: 2, placeholder: p.placeholder, value: p.value, onInput: () => { st.value = ta.value; }, onKeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); st.value = ta.value; if (st.onSend) st.onSend(); } } });
         const btn = uiButton({ iconOnly: true, className: 'xft-btn xft-ai-send', onClick: () => { if (st.disabled) { if (st.onStop) st.onStop(); } else if (st.onSend) st.onSend(); } });
         const el = uiEl({ ui: false, tag: 'div', className: 'xft-ai-bar', children: [ta, btn] });
         el.ui = (patch) => {
@@ -4324,9 +4324,10 @@
   .xft-cell.xft-sel::after{content:"";position:absolute;inset:0;background:hsl(var(--xft-c-accent)/.14);pointer-events:none;z-index:1}
   .xft-cell.xft-stalled img,.xft-cell.xft-stalled video,.xft-cell.xft-stalled .xft-vtile{opacity:.45}
   .xft-cell.xft-broken{background:hsl(var(--xft-c-destructive-soft));border-color:transparent}
-  .xft-cell .xft-frame-note{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);z-index:2;display:inline-flex;align-items:center;gap:var(--xft-sp-2);padding:3px 8px;border-radius:var(--xft-r-pill);background:hsl(var(--xft-c-scrim)/.72);color:hsl(var(--xft-c-on-scrim));font-size:var(--xft-fs-2xs);font-weight:var(--xft-fw-semibold);line-height:1.2;white-space:nowrap;pointer-events:none;max-width:calc(100% - 12px);overflow:hidden;text-overflow:ellipsis}
-  .xft-cell .xft-frame-note .xft-text{color:inherit;font-size:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block}
-  .xft-cell.xft-broken .xft-frame-note{background:hsl(var(--xft-c-destructive));color:hsl(var(--xft-c-on-destructive))}
+  .xft-cell .xft-frame-note,.xft-vslot .xft-frame-note,.xft-vthumb .xft-frame-note,.xft-embed-host .xft-frame-note{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);z-index:2;display:inline-flex;align-items:center;gap:var(--xft-sp-2);padding:3px 8px;border-radius:var(--xft-r-pill);background:hsl(var(--xft-c-scrim)/.72);color:hsl(var(--xft-c-on-scrim));font-size:var(--xft-fs-2xs);font-weight:var(--xft-fw-semibold);line-height:1.2;white-space:nowrap;pointer-events:none;max-width:calc(100% - 12px);overflow:hidden;text-overflow:ellipsis}
+  .xft-cell .xft-frame-note .xft-text,.xft-vslot .xft-frame-note .xft-text,.xft-vthumb .xft-frame-note .xft-text,.xft-embed-host .xft-frame-note .xft-text{color:inherit;font-size:inherit;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block}
+  .xft-cell.xft-broken .xft-frame-note,.xft-vslot.xft-broken .xft-frame-note,.xft-vthumb.xft-broken .xft-frame-note,.xft-embed-host.xft-broken .xft-frame-note{background:hsl(var(--xft-c-destructive));color:hsl(var(--xft-c-on-destructive))}
+  .xft-vthumb .xft-frame-note{padding:2px 5px;max-width:calc(100% - 6px)}
   .xft-cell.xft-loading,.xft-vslot.xft-loading,.xft-embed-host.xft-loading{background:hsl(var(--xft-c-skel));animation:xft-skel-pulse var(--xft-dur-shimmer) ease-in-out var(--xft-anim-iter)}
   .xft-cell.xft-loading::after,.xft-vslot.xft-loading::after,.xft-embed-host.xft-loading::after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(100deg,transparent 20%,hsl(var(--xft-c-skel-hi)/.7) 50%,transparent 80%);animation:xft-shimmer var(--xft-dur-shimmer) linear var(--xft-anim-iter)}
   .xft-cell.xft-out{animation:xft-out var(--xft-dur-base) var(--xft-ease-in) both;pointer-events:none}
@@ -4334,6 +4335,8 @@
   .xft-cell video,.xft-cell .xft-vtile{animation:xft-pop var(--xft-dur-base) var(--xft-ease-out) both}
   .xft-cell img,.xft-vthumb img,.xft-vslot img{opacity:0;filter:blur(6px);transition:opacity var(--xft-dur-slow) var(--xft-ease-out),filter var(--xft-dur-slow) var(--xft-ease-out)}
   .xft-cell img.xft-ok,.xft-vthumb img.xft-ok,.xft-vslot img.xft-ok{opacity:1;filter:blur(0)}
+  .xft-vslot.xft-stalled img,.xft-vslot.xft-stalled video,.xft-vthumb.xft-stalled img,.xft-vthumb.xft-stalled video,.xft-embed-host.xft-stalled video,.xft-embed-host.xft-stalled iframe{opacity:.45}
+  .xft-vslot.xft-broken,.xft-vthumb.xft-broken,.xft-embed-host.xft-broken{background:hsl(var(--xft-c-destructive-soft));border-color:transparent}
   .xft-album-tile{flex-direction:column;gap:var(--xft-sp-2)}
   .xft-album-host{position:absolute;top:var(--xft-sp-3);left:var(--xft-sp-3);z-index:1;display:flex;align-items:center;gap:var(--xft-sp-2);max-width:calc(100% - 12px);padding:2px 7px;font-size:var(--xft-fs-2xs);font-weight:var(--xft-fw-semibold);line-height:var(--xft-lh-tight);color:hsl(var(--xft-c-text));background:hsl(var(--xft-c-surface-1)/.9);border:1px solid hsl(var(--xft-c-line));border-radius:var(--xft-r-pill);box-shadow:var(--xft-elev-1);white-space:nowrap;overflow:hidden;pointer-events:none}
   .xft-album-host .xft-text{overflow:hidden;text-overflow:ellipsis;font-size:inherit;color:inherit}
@@ -4384,7 +4387,7 @@
   .xft-vthumb-active{opacity:1;box-shadow:none;border:0}
   .xft-vthumb-active::after{content:"";position:absolute;inset:0;z-index:2;border:2px solid hsl(var(--xft-c-accent));border-radius:inherit;pointer-events:none}
   .xft-vthumb-active img,.xft-vthumb-active video{opacity:1}
-  .xft-vthumb.xft-broken{background:hsl(var(--xft-c-on-scrim)/.08)}
+  .xft-vthumb.xft-stalled,.xft-vthumb.xft-broken{opacity:1}
 
   /* ---- 15. Page widgets (host surface — currentColor only) --------------- */
   .xft-rbtn{display:flex;align-items:center;gap:var(--xft-sp-3);width:100%;margin:var(--xft-sp-4) 0 0;padding:var(--xft-sp-3) var(--xft-sp-5);cursor:pointer;font:inherit;font-size:var(--xft-fs-xs);font-weight:var(--xft-fw-medium);line-height:1.3;color:inherit;opacity:.8;background:transparent;border:1px solid color-mix(in srgb,currentColor 22%,transparent);border-radius:var(--xft-r-md);box-shadow:none;transition:background-color var(--xft-dur-fast) var(--xft-ease-out),opacity var(--xft-dur-fast) var(--xft-ease-out),border-color var(--xft-dur-fast) var(--xft-ease-out)}
@@ -9549,11 +9552,12 @@
             if (act) act.scrollIntoView({ inline: 'center', block: 'nearest' });
           });
         }
-        // close on any dead space: the backdrop AND the stage's letterbox — a
-        // contain-upscaled image fills the whole stage and leaves no backdrop
-        // to click. The image itself closes too; videos keep their native
-        // controls (click = play/pause, not close).
-        v.addEventListener('click', (e) => { if (e.target === v || e.target === stage) closeViewer(); });
+        // close on any dead space: the backdrop, the stage's letterbox and the
+        // slot's own background (mediaBox) — a contain-upscaled image fills the
+        // whole stage and leaves no backdrop to click. The image itself closes
+        // too; videos keep their native controls (click = play/pause, a click on
+        // the <video> element must not close the viewer).
+        v.addEventListener('click', (e) => { if (e.target === v || e.target === stage || e.target === mediaBox) closeViewer(); });
         if (it.kind === 'image') media.addEventListener('click', () => closeViewer());
         v.ui({ children: kids, open: !nav }); // animate only a fresh open
         document.body.appendChild(v);
