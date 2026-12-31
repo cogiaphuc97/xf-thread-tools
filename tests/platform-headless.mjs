@@ -161,7 +161,7 @@ async function main() {
     let api = null;
     let threw = '';
     try { api = req(bundlePath.pathname); } catch (e) { threw = String(e && e.message || e); }
-    check('Node require() of the bundle stays inert', !threw && api && typeof globalThis.document === 'undefined' && Object.keys(api).length === 93,
+    check('Node require() of the bundle stays inert', !threw && api && typeof globalThis.document === 'undefined' && Object.keys(api).length === 112,
       JSON.stringify({ threw, exports: api ? Object.keys(api).length : null, doc: typeof globalThis.document }));
   }
 

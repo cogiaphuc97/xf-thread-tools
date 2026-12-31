@@ -62,3 +62,8 @@ jobs:
           node tests/sorter-headless.mjs
           node tests/soft-studio-headless.mjs
           node tests/ui-layout-headless.mjs --check
+          node tests/platform-headless.mjs
+          node tests/tkscan-headless.mjs
+          node tests/tk-ui-headless.mjs
+          node tests/tk-loginwall-headless.mjs
+          node tests/tkdl-headless.mjs

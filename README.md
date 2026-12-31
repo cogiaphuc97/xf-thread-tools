@@ -1,13 +1,55 @@
 # xf-thread-tools
 
-Tampermonkey userscript for XenForo 2 forums. It adds two tools to thread pages:
+Tampermonkey userscript for XenForo 2 forums and TikTok web pages. The same script changes in place on both platforms.
+
+On XenForo 2 thread pages it adds two tools:
 
 - **Sort by Reactions** — fetches every page of the thread (sequential, cached), then reorders posts by reaction count. Click again to restore the original order. While a fetch is running the button stays clickable as a cancel affordance; partial threads remain sortable.
 - **Media panel** — a floating edge button opens a right-docked drawer with **Media**, **Links**, and **AI** tabs, plus an optional download dashboard and a settings drawer.
 
+On TikTok web pages it adds a **TikTok web** media panel: profile bulk collection (every post and every carousel item), single post/short/embed viewing, clean-source downloads, and conservative login-wall overlay dismissal on public pages (see [TikTok web](#tiktok-web)).
+
 Everything runs client-side. No admin access and no server are required.
 
 ## Features
+
+### TikTok web
+
+Works on public TikTok web pages while logged out; no account is required and no login is automated.
+
+**Surfaces (URL shapes):**
+- profile — `/@handle`
+- video or photo post — `/@handle/video/<id>` and `/@handle/photo/<id>`
+- short link — `/t/<token>`
+- embed — `/embed/v2/<id>` (and `/embed/@handle/...`)
+
+**Profile bulk view:**
+- The profile scan starts on the first panel open when **Auto-scan profile when panel opens** is on (default), or when you press **Scan**; opening a page alone does not scan.
+- Capture rides the native logged-out public page as you scroll: page `fetch`/XHR JSON responses are observed and passed through untouched, and initial embedded page data is parsed without evaluating page scripts.
+- Collects **every post** and **every item of every post**: a video post contributes 1 item; a photo/carousel post contributes every slide, not just the cover.
+- The grid is grouped by post with item counts, virtualized, and offers All / Videos / Photos filters, selection, and the shared viewer with filmstrip.
+- The store is session-only. Reloading rescans; media URLs expire and are never persisted.
+
+**Viewing and login wall:**
+- On public pages the login-wall overlay is dismissed when **Dismiss login wall** is on (default); body scroll is restored and native media playback is preserved.
+- Dismissal is overlay-only and conservative: it never bypasses login-required, private, age/region-gated, or challenge gates, never fills credentials or cookies, and never solves captchas. Gated responses pause the scan with a visible notice and a manual **Rescan**.
+- On `/login` the script stays inert. Its own `#xft-*` panel/edge nodes are never hidden by the overlay rules.
+
+**Quality and download:**
+- Videos use **clean playback streams only** (`bitrateInfo`/`playAddr` shapes); the watermarked download field is never a candidate and never a fallback. The best resolution/bitrate wins with H.264 preferred for playback; alternative clean candidates remain as a fallback ladder.
+- Images pick the largest/original URL candidates (never thumbnails); each carousel slide is its own download item.
+- Items whose only source is watermarked fail visibly as **no clean source**; nothing is silently skipped or substituted.
+- Downloads reuse the shared engine: zip entries are `post_<id>/<NN>.<ext>` (`NN` zero-padded, `.mp4` for videos and `.jpg` for images), with the 1 GB split-part cap, 4 GB archive/entry ceilings and the same visible failure reasons. **Stop** cancels; **Retry failed** / **Retry remaining** resume after a stop or partial run.
+
+**TikTok settings** (GM storage key `xfThreadTools:tkSettings`, separate from the XenForo `xfThreadTools:settings` object):
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `dismissLoginWall` | `1` | `1` = dismiss login-wall overlays on public pages; `0` = leave the page untouched. Never bypasses login/private/challenge/region gates. |
+| `autoScan` | `1` | `1` = start the profile scan on the first panel open; `0` = wait for **Scan**. Never scans on page load. |
+| `maxPosts` | `0` | Per-scan post cap; `0` = scan until the safety caps. Clamped to `0..TK_SCAN_MAX_POSTS`. |
+
+Safety caps: `TK_SCAN_MAX_POSTS = 10000` posts, `TK_SCAN_MAX_ITEMS = 100000` items, `TK_SCAN_MAX_ITEMS_PER_POST = 100` items per post. Media and scan results are session-only; only the settings above persist in GM storage.
 
 ### Reaction sorter
 
@@ -70,6 +112,14 @@ Everything runs client-side. No admin access and no server are required.
 - Cache and chat keys now include origin, effective base path, route prefix, and thread id. Old 0.52.x records live under legacy keys and are not mixed with the new namespace; threads are re-fetched once under the new keys.
 - Auto-detected base paths are runtime-only and never persisted. If 0.52.x saved a stale **Base path** override for you (older builds could persist the inferred value), clear the **Base path** field in Settings and leave it blank to auto-detect; explicit overrides still persist.
 
+### Upgrade notes (0.54.0)
+
+- **Same script, same install/update URL and script name**; it updates in place. Version `0.54.0` adds TikTok web page support alongside XenForo 2 threads.
+- **New permissions / matches:** generic hostless `@match` shapes for the TikTok surfaces above, `@grant unsafeWindow` (used only to observe the page's own fetch/XHR JSON responses, which pass through untouched; no page JS is evaluated), and the existing `@connect *` grant now also covers TikTok media CDNs.
+- **XenForo behavior and caches are unchanged** in this release (extraction, cache keys, settings and layout are untouched). Existing XenForo settings and IndexedDB caches continue to work.
+- **TikTok settings are separate** (`xfThreadTools:tkSettings`) from the XenForo settings object (`xfThreadTools:settings`) and use their own drawer. TikTok media/scan state is session-only and never written to IndexedDB or GM storage.
+- Live verification caveats for this release: all local fixture probes pass; the env-gated live probe (`tests/tk-live-headless.mjs`) was **not run** in the 0.54.0 release gate because no live profile/post URL was provided, so real-site behavior (scan responses, overlay shape, clean-stream download) remains unverified live until run manually with `TK_LIVE_PROFILE` / `TK_LIVE_POST`. Fixture passes are not claimed as live verification.
+
 ## Install
 
 Open <https://raw.githubusercontent.com/cogiaphuc97/xf-thread-tools/main/xf-thread-tools.user.js> — Tampermonkey intercepts the URL and offers to install. Updates arrive automatically on version bumps.
@@ -79,8 +129,10 @@ Open <https://raw.githubusercontent.com/cogiaphuc97/xf-thread-tools/main/xf-thre
 - `GM_setValue` / `GM_getValue` — settings, AI configuration/key, album/torrent caches, and AI chat history.
 - `GM_setClipboard` — Copy buttons and Copy all links.
 - `GM_xmlhttpRequest` — cross-host media, album, torrent-search, AI, and download requests that page `fetch` cannot make (for example referer-walled image hosts, API endpoints, and local Ollama).
-- `@connect *` — media hosts, CDNs, album hosts, and the configurable AI endpoint are arbitrary or rotate over time; restricting the connect list would break `GM_xmlhttpRequest` on hosts the script has not seen before. A named `@connect` grant is also declared for the public torrent-search host.
-- Thread pages themselves are fetched same-origin with the browser's session cookies. The script only reads pages your logged-in session can already see.
+- `unsafeWindow` — TikTok only: observe the page's own same-origin `fetch`/XHR JSON responses (item lists/detail/rehydration shapes) and pass every response/error through untouched. No page JS is evaluated and no request signatures are derived.
+- `@match` — XenForo thread shapes plus generic hostless TikTok shapes: `*://*/@*`, `*://*/t/*`, `*://*/embed/v2/*`, `*://*/embed/@*`. Runtime hostnames come from `location` only; no target or CDN hostnames are baked into the script.
+- `@connect *` — media hosts, CDNs, album hosts, and the configurable AI endpoint are arbitrary or rotate over time; restricting the connect list would break `GM_xmlhttpRequest` on hosts the script has not seen before. This also covers TikTok media CDNs. A named `@connect` grant is also declared for the public torrent-search host.
+- Thread pages themselves are fetched same-origin with the browser's session cookies. The script only reads pages your logged-in session can already see. TikTok runs logged-out on public pages only and never sends credentials or bypasses login gates.
 
 ## Settings
 
@@ -108,7 +160,7 @@ Settings are one JSON object stored in Tampermonkey key `xfThreadTools:settings`
 | `aiLang` | `"en"` | Default prompt language: `en` \| `vi`. |
 | `aiCtxTokens` | `0` | Context-window token setting: `0` = auto (model window capped at 16k); positive values force the `num_ctx` size. |
 
-Other GM storage keys: `xfThreadTools:aiKey` (legacy API key, GM-only; left untouched but not loaded or sent in this Ollama-only build), `xfThreadTools:aiChat` (per-thread chat history, GM-only, namespaced by thread identity), `xfThreadTools:albumExpansions` (album cache), and `xfThreadTools:sukebei` (torrent-search cache). Both caches are TTL-limited and pruned; partial/capped album walks are session-only.
+Other GM storage keys: `xfThreadTools:aiKey` (legacy API key, GM-only; left untouched but not loaded or sent in this Ollama-only build), `xfThreadTools:aiChat` (per-thread chat history, GM-only, namespaced by thread identity), `xfThreadTools:albumExpansions` (album cache), `xfThreadTools:sukebei` (torrent-search cache), and `xfThreadTools:tkSettings` (TikTok-only settings described in [TikTok web](#tiktok-web); no media/scan data is persisted). Both caches are TTL-limited and pruned; partial/capped album walks are session-only.
 
 ### Selector overrides
 
@@ -150,7 +202,7 @@ Fetching a full thread means downloading every page. Opening a thread issues no 
 
 Source lives under `src/`, split by function:
 
-- **Pure ESM modules** (`src/config.mjs`, `parse.mjs`, `media.mjs`, `embed.mjs`, `zip.mjs`, `dlplan.mjs`, `layout.mjs`, `ai.mjs`, `imgnet.mjs`, `replies.mjs`, `sukebei.mjs`, `thumb.mjs`, `hide.mjs`) — unit-tested directly and importable.
+- **Pure ESM modules** (`src/config.mjs`, `parse.mjs`, `media.mjs`, `embed.mjs`, `zip.mjs`, `dlplan.mjs`, `layout.mjs`, `ai.mjs`, `imgnet.mjs`, `replies.mjs`, `sukebei.mjs`, `thumb.mjs`, `hide.mjs`, `tiktok.mjs`) — unit-tested directly and importable.
 - **Runtime fragments** (`src/rt-*.js`) — order-preserving slices of the single runtime body, concatenated in manifest order.
 - **UI layer** (`src/ui/rt-ui.js`, `src/ui/rt-uicss.js`) — the component library and the whole embedded stylesheet.
 - `scripts/modules.json` is the module manifest. `scripts/build.mjs` assembles the single-file userscript.
@@ -171,7 +223,7 @@ Never edit `xf-thread-tools.user.js` directly — edit `src/` and run `npm run b
 `.github/workflows/ci.yml` runs on pushes and pull requests to `main` with Node 22 in two jobs:
 
 - **test**: build the bundle, verify `git diff --exit-code -- xf-thread-tools.user.js` (committed bundle matches source), then `npm test`.
-- **probes**: with Chrome available (resolved from `/usr/bin/google-chrome` / PATH and passed via `CHROME`), rebuild, verify the bundle, then run the fast deterministic headless subset: `latest-headless`, `autofetch-headless`, `order-headless`, `cache-headless`, `fetch-state-headless`, `routing-headless`, `dl-state-headless`, `replies-headless`, `sorter-headless`, `soft-studio-headless`, and `ui-layout-headless --check`. Longer probe runs (`dl-split-headless`, full UI phases, and the remaining probes above) stay in the release gate.
+- **probes**: with Chrome available (resolved from `/usr/bin/google-chrome` / PATH and passed via `CHROME`), rebuild, verify the bundle, then run the fast deterministic headless subset: `latest-headless`, `autofetch-headless`, `order-headless`, `cache-headless`, `fetch-state-headless`, `routing-headless`, `dl-state-headless`, `replies-headless`, `sorter-headless`, `soft-studio-headless`, `ui-layout-headless --check`, plus the TikTok fixture probes `platform-headless`, `tkscan-headless`, `tk-ui-headless`, `tk-loginwall-headless`, and `tkdl-headless`. TikTok unit coverage (`tiktok.test.mjs`) runs in the `test` job via `npm test`. The live TikTok probe is manual only and never runs in CI. Longer probe runs (`dl-split-headless`, full UI phases, and the remaining probes above) stay in the release gate.
 
 ### Headless probes
 
@@ -182,8 +234,10 @@ Never edit `xf-thread-tools.user.js` directly — edit `src/` and run `npm run b
 - **Downloads**: `dl-split-headless.mjs`, `dl-retry-headless.mjs`, `dl-state-headless.mjs`.
 - **Reaction gates, replies, torrent search**: `hideunlock-headless.mjs`, `replies-headless.mjs`, `sukebei-headless.mjs`.
 - **AI and UI system**: `ai-improve-headless.mjs`, `ai-history-headless.mjs`, `soft-studio-headless.mjs`, `ui-headless.mjs` (subsets via `UI_PHASES=main|stop|dash|empty|ai`), `ui-layout-headless.mjs`.
+- **TikTok fixture probes** (local neutral fixture, no live requests): `platform-headless.mjs` (guard dispatch on XenForo/TikTok-shaped/hostile pages), `tkscan-headless.mjs` (capture + profile scan), `tk-ui-headless.mjs` (panel/grid/viewer/settings), `tk-loginwall-headless.mjs` (overlay dismissal), `tkdl-headless.mjs` (download/zip). Unit tests for the pure TikTok model run in `npm test` (`tiktok.test.mjs`).
+- **TikTok live probe** (manual, env-gated, never in CI or `npm test`): `TK_LIVE_PROFILE=<public profile URL>` and/or `TK_LIVE_POST=<public post URL> node tests/tk-live-headless.mjs`. It skips and exits 0 when neither variable is set. Optional `TK_LIVE_VERIFY_STREAM=1` checks the first bytes of the top clean video candidate (HTTP 2xx/206, non-empty, not HTML). It reports structural counts/statuses only and never prints captions, author names, handles, or media URLs.
 
-Probes accept a `CHROME` environment override (default `/opt/google/chrome/chrome`). The 0.53.0 release gate passes `albums-headless.mjs` too (its four earlier open FAILs are fixed); `live-headless.mjs` requires a real thread page and network and is not part of the fixture gate.
+Probes accept a `CHROME` environment override (default `/opt/google/chrome/chrome`). The 0.53.0 release gate passes `albums-headless.mjs` too (its four earlier open FAILs are fixed); `live-headless.mjs` requires a real thread page and network and is not part of the fixture gate. The 0.54.0 TikTok live probe is unrun until a live URL is supplied; see the 0.54.0 upgrade notes.
 
 ### Layout baseline rule
 

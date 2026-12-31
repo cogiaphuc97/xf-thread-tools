@@ -34,7 +34,7 @@ test('bundle copy lock: no leaked ids, no lowercase settings labels', () => {
 test('bundle is a userscript with current version header', () => {
   const text = readFileSync(bundlePath, 'utf8');
   assert.ok(text.startsWith('// ==UserScript=='), 'meta header first');
-  assert.match(text, /@version\s+0\.53\.0/);
+  assert.match(text, /@version\s+0\.54\.0/);
   // 0.28.2: gofile albums default-on — the shipped default must carry the host
   assert.match(text, /albumHosts:\s*\['gofile\.io'\]/);
   assert.match(text, /@grant\s+GM_xmlhttpRequest/);
@@ -49,11 +49,12 @@ test('bundle passes node --check', () => {
 
 test('UMD export exposes every pure function and limit constant (bundle equivalence)', () => {
   const api = require(bundlePath);
-  // src/ pure modules export 171 symbols; the UMD tail re-exports 93 of them
-  // (the module-tested set: functions + the pure limit constants). The tail
-  // is the authority: complete and callable.
+  // src/ pure modules export 192 symbols; the UMD tail re-exports 112 of them
+  // (the module-tested set: functions + the pure numeric limit constants).
+  // Config objects/keys (TK_DEFAULT_SETTINGS, TK_SETTINGS_KEY) stay unexported
+  // so every non-constant export remains callable. The tail is the authority.
   const names = Object.keys(api);
-  assert.equal(names.length, 93, `expected 93 UMD exports, got ${names.length}`);
+  assert.equal(names.length, 112, `expected 112 UMD exports, got ${names.length}`);
   const constants = {
     ALBUM_WALK_MAX_IDS: 200,
     ALBUM_WALK_MAX_REQUESTS: 400,
@@ -61,7 +62,10 @@ test('UMD export exposes every pure function and limit constant (bundle equivale
     ZIP_MAX_ENTRIES: 0xFFFF,
     ZIP_MAX_ARCHIVE: 0xFFFFFFFF,
     ZIP_HEADROOM: 65536,
-    ZIP_MAX_FILE_BYTES: 0xFFFFFFFF - 65536
+    ZIP_MAX_FILE_BYTES: 0xFFFFFFFF - 65536,
+    TK_SCAN_MAX_POSTS: 10000,
+    TK_SCAN_MAX_ITEMS: 100000,
+    TK_SCAN_MAX_ITEMS_PER_POST: 100
   };
   for (const n of names) {
     if (Object.prototype.hasOwnProperty.call(constants, n)) assert.equal(api[n], constants[n], `${n} value`);
@@ -70,9 +74,16 @@ test('UMD export exposes every pure function and limit constant (bundle equivale
   for (const n of Object.keys(constants)) assert.ok(Object.prototype.hasOwnProperty.call(api, n), `UMD export missing ${n}`);
   for (const n of ['threadKeyFor', 'pageFromPathname', 'safeDecodeRouteSeg', 'normalizeAlbumHosts',
     'hideUnlockLeavesReaction', 'isRepliesResultPage', 'looksLikeHtmlErrorPage', 'albumResultState',
-    'boundAlbumWalk', 'zipMaxEntrySize', 'zipLimitError']) {
+    'boundAlbumWalk', 'zipMaxEntrySize', 'zipLimitError',
+    'tkSettings', 'tkRouteKind', 'tkRouteInfo', 'tkParseRehydration', 'tkParseItemListResponse',
+    'tkParseDetailResponse', 'tkClassifyStatus', 'tkNormalizeItemStruct', 'tkPickBestVideo',
+    'tkPickBestImage', 'tkPickPreview', 'tkMergePosts', 'tkFlattenItems', 'tkScanCapReached',
+    'tkBuildDownloadJobs', 'tkZipName']) {
     assert.equal(typeof api[n], 'function', `UMD export missing function ${n}`);
   }
+  assert.equal(api.tkRouteKind('/@probeuser'), 'profile', 'UMD TikTok route helper is callable');
+  assert.equal(Object.prototype.hasOwnProperty.call(api, 'TK_DEFAULT_SETTINGS'), false, 'config objects stay out of UMD');
+  assert.equal(Object.prototype.hasOwnProperty.call(api, 'TK_SETTINGS_KEY'), false, 'config keys stay out of UMD');
 });
 
 test('manifest symbols match the pure module exports exactly', () => {
@@ -104,13 +115,42 @@ test('platform manifest: TikTok placeholders before rt-boot and hostless generic
   }
   for (const l of matches) assert.match(l, /^\/\/ @match\s+\*:\/\/\*\/\S+$/, 'match must stay hostless: ' + l);
   assert.match(meta, /^\/\/ @grant\s+unsafeWindow$/m);
-  assert.match(meta, /^\/\/ @version\s+0\.53\.0$/m);
+  assert.match(meta, /^\/\/ @version\s+0\.54\.0$/m);
+  assert.match(meta, /^\/\/ @grant\s+unsafeWindow$/m);
+  const desc = meta.split('\n').find((l) => l.startsWith('// @description'));
+  assert.ok(desc && /XenForo/i.test(desc) && /TikTok/i.test(desc), 'description names both platforms');
+  assert.ok(!/https?:\/\/|[a-z0-9-]+\.(?:com|net|org|io|tv|cc)\b/i.test(desc), 'description carries a hostname');
 });
 
 test('runtime guard stays inert under Node (require touches no DOM)', () => {
   // require() above already evaluated the whole bundle; document is undefined
   // here — if any runtime code had run outside the guard it would have thrown.
   assert.equal(typeof globalThis.document, 'undefined');
+});
+
+test('bundle carries both platform boot paths and stays DOM-free at require time (0.54.0)', () => {
+  const text = readFileSync(bundlePath, 'utf8');
+  assert.match(text, /XFT_PAGE === 'tk'/, 'TikTok dispatch path present');
+  assert.match(text, /__UNIVERSAL_DATA_FOR_REHYDRATION__/, 'TikTok marker check present');
+  assert.match(text, /__FRONTITY_CONNECT_STATE__/, 'TikTok frontity marker check present');
+  assert.match(text, /function initTikTok\(\)/, 'TikTok boot entry present');
+  assert.match(text, /function main\(\)/, 'XenForo main body present');
+  const api = require(bundlePath);
+  assert.equal(typeof api.tkRouteKind, 'function');
+  assert.equal(typeof globalThis.document, 'undefined');
+});
+
+test('TikTok runtime fragments follow the component contract (no createElement/innerHTML/inline styles/native selects)', () => {
+  const dir = path.join(SRC);
+  const files = require('fs').readdirSync(dir).filter((f) => /^rt-tk-.*\.js$/.test(f));
+  assert.equal(files.length, 4, 'expected four TikTok runtime fragments');
+  for (const f of files) {
+    const text = readFileSync(path.join(SRC, f), 'utf8');
+    assert.ok(!/document\.createElement\b/.test(text), f + ' creates DOM directly');
+    assert.ok(!/\.innerHTML\s*=/.test(text), f + ' writes innerHTML');
+    assert.ok(!/\.style\.(?:[a-zA-Z]+\s*=[^=]|(?:set|remove)Property\(|cssText\s*=[^=]|\[)/.test(text), f + ' writes an inline style');
+    assert.ok(!/createElement\(\s*['"]select['"]\s*\)/.test(text), f + ' creates a native select');
+  }
 });
 
 // Font lock (0.33): the panel font is embedded, so the UI never depends on

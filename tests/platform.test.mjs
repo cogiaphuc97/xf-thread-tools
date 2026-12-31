@@ -71,9 +71,9 @@ test('manifest: tiktok pure module symbols match T1 exactly and runtime order is
   assert.match(boot, /window\.__XFT_TK_SHELL = true/);
 });
 
-test('meta: version stays 0.53.0, generic hostless matches, unsafeWindow grant', () => {
+test('meta: version is 0.54.0, generic hostless matches, unsafeWindow grant', () => {
   const meta = read('src/shell/meta.js');
-  assert.match(meta, /^\/\/ @version\s+0\.53\.0$/m);
+  assert.match(meta, /^\/\/ @version\s+0\.54\.0$/m);
   assert.match(meta, /^\/\/ @name\s+xf-thread-tools$/m);
   assert.match(meta, /^\/\/ @grant\s+unsafeWindow$/m);
   assert.match(meta, /^\/\/ @connect\s+\*$/m);
@@ -124,9 +124,9 @@ test('build succeeds and the bundle carries the platform shell', () => {
   assert.match(text, /@grant\s+unsafeWindow/);
 });
 
-test('UMD exports unchanged at this stage and Node require stays inert', () => {
+test('UMD exports include the TikTok pure model and Node require stays inert', () => {
   const api = require(path.join(ROOT, 'xf-thread-tools.user.js'));
-  assert.equal(Object.keys(api).length, 93);
+  assert.equal(Object.keys(api).length, 112);
   assert.equal(typeof globalThis.document, 'undefined', 'guard must not touch DOM under Node');
 });
 

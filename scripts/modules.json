@@ -466,25 +466,25 @@
       "name": "rt-tk-scan",
       "file": "src/rt-tk-scan.js",
       "anchor": "tkHub",
-      "desc": "Placeholder: TikTok capture + profile scanner (SPEC-T3 fills)."
+      "desc": "TikTok page fetch/XHR JSON capture, embedded rehydration parse, profile scanner (incremental scroll, caps, gated-state pause) and session-only post store."
     },
     {
       "name": "rt-tk-ui",
       "file": "src/rt-tk-ui.js",
       "anchor": "tkUi",
-      "desc": "Placeholder: TikTok panel/grid/viewer/login wall (SPEC-T4 fills)."
+      "desc": "TikTok panel, post-grouped virtualized grid, viewer/filmstrip, filters, settings view and conservative login-wall overlay dismissal."
     },
     {
       "name": "rt-tk-download",
       "file": "src/rt-tk-download.js",
       "anchor": "tkDlInit",
-      "desc": "Placeholder: TikTok download/zip engine (SPEC-T5 fills)."
+      "desc": "TikTok download runner: clean-candidate fetch with GM/fetch fallback, retries/leashes/chunking, split zip output, dashboard and stop/retry state."
     },
     {
       "name": "rt-tk-boot",
       "file": "src/rt-tk-boot.js",
       "anchor": "initTikTok",
-      "desc": "Placeholder: TikTok boot entry point (SPEC-T4 fills); localhost-gated shell marker."
+      "desc": "TikTok boot entry point: styles, scanner init, login wall, panel/grid/viewer build, hub subscription and optional download engine init."
     },
     {
       "name": "rt-boot",
