@@ -2074,38 +2074,61 @@
   // terminated by `data: [DONE]`. Ollama NATIVE shape (mode 'ollama'):
   // NDJSON lines {message:{content}} terminated by {done:true} — no data:
   // prefix. Both incremental: chunks may split lines anywhere; the buffer
-  // keeps the partial tail until its \n arrives.
+  // keeps the partial tail until its \n arrives. flush()/end() drains a final
+  // line that arrived without a trailing newline (EOF chunk).
   function aiSseParser(mode) {
     let buf = '';
     let done = false;
+    let streamError = '';
     const native = mode === 'ollama';
+    const parseLine = (rawLine, out) => {
+      const line = rawLine.replace(/\r$/, '');
+      const d = line.slice(0, 5) === 'data:' ? line.slice(5).trim() : line.trim();
+      if (!d) return;
+      if (d === '[DONE]') { done = true; return; }
+      let v = null;
+      try { v = JSON.parse(d); } catch (e) { return; }
+      if (!v || typeof v !== 'object') return;
+      if (v.error) {
+        const msg = (v.error && typeof v.error.message === 'string') ? v.error.message : String(v.error);
+        if (msg) streamError = msg;
+        return;
+      }
+      if (native) {
+        // message.thinking is deliberately ignored: if a thinking model
+        // ever leaks reasoning, it must never reach the chat bubble.
+        if (v.done === true) done = true;
+        const c = v.message && typeof v.message.content === 'string' ? v.message.content : '';
+        if (c) out.push(c);
+      } else {
+        const c = v.choices && v.choices[0] && v.choices[0].delta && v.choices[0].delta.content;
+        if (typeof c === 'string' && c) out.push(c);
+      }
+    };
+    const drain = (final) => {
+      const out = [];
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        parseLine(line, out);
+      }
+      if (final && buf) {
+        const line = buf;
+        buf = '';
+        parseLine(line, out);
+      }
+      return out;
+    };
     return {
       push(chunk) {
         buf += String(chunk || '');
-        const out = [];
-        let nl;
-        while ((nl = buf.indexOf('\n')) >= 0) {
-          const line = buf.slice(0, nl).replace(/\r$/, '');
-          buf = buf.slice(nl + 1);
-          const d = line.slice(0, 5) === 'data:' ? line.slice(5).trim() : line.trim();
-          if (!d) continue;
-          if (d === '[DONE]') { done = true; continue; }
-          let v = null;
-          try { v = JSON.parse(d); } catch (e) { continue; }
-          if (native) {
-            // message.thinking is deliberately ignored: if a thinking model
-            // ever leaks reasoning, it must never reach the chat bubble.
-            if (v.done === true) done = true;
-            const c = v.message && typeof v.message.content === 'string' ? v.message.content : '';
-            if (c) out.push(c);
-          } else {
-            const c = v && v.choices && v.choices[0] && v.choices[0].delta && v.choices[0].delta.content;
-            if (typeof c === 'string' && c) out.push(c);
-          }
-        }
-        return out;
+        return drain(false);
       },
-      isDone() { return done; }
+      flush() { return drain(true); },
+      end() { return drain(true); },
+      isDone() { return done; },
+      getError() { return streamError; }
     };
   }
   
@@ -10417,10 +10440,11 @@
       let aiPendEl = null; // the pending bubble, patched in place on every throttled stream paint
       let aiSeq = 0; // bump = rebuild the AI view (fetch ticks must not wipe drafts)
       let aiStick = true; // auto-scroll only while the log is near the bottom
-      const aiChat = { msgs: [], pending: false, abort: null, models: [], modelsLoading: false, cfgOpen: false, streamText: '', ctxLens: {}, lastCtx: null, ctxOpen: false, followUps: [] };
+      const aiChat = { msgs: [], pending: false, abort: null, models: [], modelsLoading: false, modelsReqSeq: 0, cfgOpen: false, streamText: '', ctxLens: {}, lastCtx: null, ctxOpen: false, followUps: [] };
       // Chat history persistence (0.50.1): GM storage ONLY — never the
       // localStorage fallback (that store is page-readable). Session memory
       // still works when GM is unavailable. Shape: { [threadKey]: { msgs, at } }.
+      // threadKey is the SPEC-02 namespaced key (origin + base + route + id).
       const AI_CHAT_KEY = 'xfThreadTools:aiChat';
       function aiLoadStore() {
         try {
@@ -10440,7 +10464,7 @@
       (function aiRestoreChat() {
         const store = aiLoadStore();
         if (Object.prototype.hasOwnProperty.call(store, threadKey) && store[threadKey] && Array.isArray(store[threadKey].msgs)) {
-          aiChat.msgs = store[threadKey].msgs;
+          aiChat.msgs = trimAiHistory(store[threadKey].msgs);
         }
       })();
 
@@ -10523,9 +10547,14 @@
       // reports the FULL responseText so far — normalized to deltas here.
       function aiRequest(method, url, bodyObj, cb, onChunk) {
         let fin = cb;
-        const finish = (v) => { if (fin) { const f = fin; fin = null; f(v); } };
+        let cleanup = null;
+        const finish = (v) => {
+          if (cleanup) { try { cleanup(); } catch (e) {} cleanup = null; }
+          if (fin) { const f = fin; fin = null; f(v); }
+        };
         const headers = { 'Content-Type': 'application/json' };
-        if (settings.aiKey) headers.Authorization = 'Bearer ' + settings.aiKey;
+        // Ollama-only phase: no provider API key is supported, so a stored
+        // legacy key (settings.aiKey) must never ride along to any base.
         const onJson = (status, text) => {
           let v = null;
           try { v = JSON.parse(text); } catch (e) { /* non-JSON body */ }
@@ -10537,6 +10566,7 @@
           let streamLive = false; // reader path produced chunks -> the single MV3 onprogress event is redundant
           let streamed = '';
           let reader = null;
+          let readerDone = null;
           try {
             const rq = GM_xmlhttpRequest({
               method: method, url: url, headers: headers, timeout: 120000,
@@ -10550,14 +10580,18 @@
                 if (!onChunk || !st || typeof st.getReader !== 'function') return;
                 reader = st.getReader();
                 const dec = new TextDecoder();
-                (async () => {
+                readerDone = (async () => {
                   try {
                     for (;;) {
                       const st2 = await reader.read();
                       if (st2.done) break;
+                      if (!fin) break;
                       const piece = dec.decode(st2.value, { stream: true });
                       if (piece) { streamed += piece; streamLive = true; onChunk(piece); }
                     }
+                    if (!fin) return;
+                    const tail = dec.decode();
+                    if (tail) { streamed += tail; streamLive = true; onChunk(tail); }
                   } catch (e) { /* stream teardown; onload/onerror settles the request */ }
                 })();
               },
@@ -10566,8 +10600,15 @@
                 if (r.responseText.length > seen) { onChunk(r.responseText.slice(seen)); seen = r.responseText.length; }
               },
               onload: (r) => {
-                const text = streamLive ? streamed : (r ? String(r.responseText || '') : '');
-                onJson(r ? r.status | 0 : 0, text);
+                // wait for the reader loop before finalizing: an onload before
+                // the last chunk would otherwise drop the tail of the reply
+                const doneLoad = () => {
+                  if (!fin) return;
+                  const text = streamLive ? streamed : (r ? String(r.responseText || '') : '');
+                  onJson(r ? r.status | 0 : 0, text);
+                };
+                if (readerDone) readerDone.then(doneLoad, doneLoad);
+                else doneLoad();
               },
               onerror: () => finish({ error: 'network' }),
               ontimeout: () => finish({ error: 'timeout' })
@@ -10576,33 +10617,53 @@
           } catch (e) { /* fall through to fetch */ }
         }
         const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-        if (ctl) setTimeout(() => { try { ctl.abort(); } catch (e) {} }, 120000);
-        fetch(url, {
-          method: method, headers: headers, credentials: 'omit',
-          signal: ctl ? ctl.signal : undefined,
-          body: bodyObj ? JSON.stringify(bodyObj) : undefined
-        })
-          .then(async (r) => {
-            if (!onChunk || !r.body || !r.body.getReader) { onJson(r.status, await r.text()); return; }
-            const reader = r.body.getReader();
-            const dec = new TextDecoder();
-            let full = '';
-            for (;;) {
-              const st = await reader.read();
-              if (st.done) break;
-              const piece = dec.decode(st.value, { stream: true });
-              full += piece;
-              onChunk(piece);
-            }
-            onJson(r.status, full);
-          })
-          .catch(() => finish({ error: 'network' }));
-        return { abort: () => { try { if (ctl) ctl.abort(); } catch (e) {} } };
+        const timer = setTimeout(() => {
+          try { if (ctl) ctl.abort(); } catch (e) {}
+          finish({ error: 'timeout' });
+        }, 120000);
+        cleanup = () => clearTimeout(timer);
+        let p;
+        try {
+          p = fetch(url, {
+            method: method, headers: headers, credentials: 'omit',
+            signal: ctl ? ctl.signal : undefined,
+            body: bodyObj ? JSON.stringify(bodyObj) : undefined
+          });
+        } catch (e) {
+          finish({ error: 'network' });
+          return { abort: () => { finish({ error: 'stopped' }); } };
+        }
+        p.then(async (r) => {
+          if (!fin) return;
+          if (!onChunk || !r.body || !r.body.getReader) {
+            const text = await r.text();
+            if (!fin) return;
+            onJson(r.status, text);
+            return;
+          }
+          const reader = r.body.getReader();
+          const dec = new TextDecoder();
+          let full = '';
+          for (;;) {
+            const st = await reader.read();
+            if (st.done) break;
+            if (!fin) break;
+            const piece = dec.decode(st.value, { stream: true });
+            if (piece) { full += piece; onChunk(piece); }
+          }
+          if (!fin) return;
+          const tail = dec.decode();
+          if (tail) { full += tail; onChunk(tail); }
+          onJson(r.status, full);
+        }).catch(() => {
+          if (fin) finish({ error: 'network' });
+        });
+        return { abort: () => { try { if (ctl) ctl.abort(); } catch (e) {} finish({ error: 'stopped' }); } };
       }
       function aiSend(q) {
         const question = String(q || '').trim();
-        if (!question || aiChat.pending) return;
-        if (!aiCfgReady()) { aiChat.cfgOpen = true; aiSeq++; renderAiTab(true); return; }
+        if (!question || aiChat.pending) return false;
+        if (!aiCfgReady()) { aiChat.cfgOpen = true; aiSeq++; renderAiTab(true); return false; }
         aiChat.msgs.push({ role: 'user', content: question });
         aiChat.pending = true;
         aiChat.streamText = '';
@@ -10611,6 +10672,7 @@
         aiPersistChat();
         aiPaintChat(); // the log + the composer patch in place: the user bubble keeps its node
         dispatchAi(question, null);
+        return true;
       }
       // follow = { kw, posts } for the SEARCH re-ask; null for a fresh question.
       // The follow-up fences the SEARCH hits and re-asks the original question —
@@ -10660,19 +10722,31 @@
           const now = Date.now();
           if (now - lastPaint >= 150) { lastPaint = now; aiPaintStream(); } // throttled live bubble: only the pending text/caret changes
         };
-        aiChat.abort = aiRequest('POST', native ? aiNativeChatUrl(ep.base) : ep.chat, body, (res) => {
+        aiChat.abort = aiRequest('POST', native ? aiNativeChatUrl(ep.base) : ep.chat, body, (resIn) => {
+          let res = resIn;
           aiChat.pending = false;
           aiChat.abort = null;
           let fin = null;
+          // flush the parser tail: a final data:/NDJSON line may arrive with
+          // no trailing newline and would otherwise be lost on finalize
+          for (const d of sse.flush()) acc += d;
           if (res && res.ok) {
+            const streamErr = sse.getError ? sse.getError() : '';
             if (!acc && res.text) { // no onprogress events: parse the full stream body in one shot
               const whole = aiSseParser(pmode);
               for (const d of whole.push(res.text)) acc += d;
+              for (const d of whole.flush()) acc += d;
+              const wholeErr = whole.getError ? whole.getError() : '';
+              if (!acc && wholeErr) res = { ok: false, error: wholeErr };
             }
-            if (acc) fin = { text: acc };
-            else {
-              const p = parseAiReply(res.json !== null && res.json !== undefined ? res.json : res.text);
-              if (p.text) fin = p; // server ignored stream:true and answered plain JSON
+            if (res.ok && !acc && streamErr) res = { ok: false, error: streamErr };
+            if (res.ok) {
+              if (acc) fin = { text: acc };
+              else {
+                const p = parseAiReply(res.json !== null && res.json !== undefined ? res.json : res.text);
+                if (p.text) fin = p; // server ignored stream:true and answered plain JSON
+                else if (p.error) res = { ok: false, error: p.error };
+              }
             }
           }
           // SEARCH protocol: the model says the answer is in the omitted posts —
@@ -10718,12 +10792,27 @@
         }, onChunk);
       }
       function aiTestConn(base) {
-        if (aiChat.modelsLoading) return;
+        const OLLAMA_DEFAULT_BASE = aiEndpoint({ provider: 'ollama' }).base;
+        const curBase = () => String(settings.aiBase || '').trim().replace(/\/+$/, '') || OLLAMA_DEFAULT_BASE;
+        const requested = String(base || '').trim().replace(/\/+$/, '') || OLLAMA_DEFAULT_BASE;
+        const reqSeq = ++aiChat.modelsReqSeq;
         aiChat.modelsLoading = true;
         aiChat.testMsg = '…connecting';
+        aiChat.testBad = false;
         aiSeq++;
         renderAiTab(true);
-        aiRequest('GET', aiOllamaOrigin(base) + '/api/tags', null, (res) => {
+        aiRequest('GET', aiOllamaOrigin(requested) + '/api/tags', null, (res) => {
+          // ignore superseded responses (a newer Test click) or a response for
+          // a base the settings already moved away from
+          if (reqSeq !== aiChat.modelsReqSeq) return;
+          if (requested !== curBase()) {
+            aiChat.modelsLoading = false;
+            aiChat.testMsg = '';
+            aiChat.testBad = false;
+            aiSeq++;
+            renderAiTab(true);
+            return;
+          }
           aiChat.modelsLoading = false;
           if (res && res.ok) {
             aiChat.models = parseAiModels(res.json !== null && res.json !== undefined ? res.json : res.text);
@@ -10965,8 +11054,7 @@
         const sendNow = () => {
           if (aiChat.pending) return; // Enter while streaming must not abort the reply
           const v = aiInputEl.value;
-          aiComposerEl.ui({ value: '' });
-          aiSend(v);
+          if (aiSend(v) && aiComposerEl) aiComposerEl.ui({ value: '' }); // clear only once accepted
         };
         const stopNow = () => { if (aiChat.pending && aiChat.abort) aiChat.abort.abort(); };
         // the AI view is rebuilt on every state change, so the icon / label
