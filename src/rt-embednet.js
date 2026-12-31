@@ -252,8 +252,9 @@
         resolveViaPage();
       }
     }
-    // test-only steering surface for network/media probes (read at call time)
-    if (typeof window !== 'undefined') {
+    // test-only steering surface for network/media probes (read at call time);
+    // localhost-only so mutable helpers never exist on real sites
+    if (typeof window !== 'undefined' && typeof location !== 'undefined' && /^(localhost|127\.)/.test(location.hostname)) {
       window.__XFT_NET_FOR_TESTS = {
         gmGetText: gmGetText,
         gmPostJson: gmPostJson,

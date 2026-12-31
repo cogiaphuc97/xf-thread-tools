@@ -18,6 +18,21 @@ const TMP = '/tmp/xf-sorter-' + process.pid;
 const PORT = 9419;
 const N = 12; // posts 1..12 across 3 pages
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// hostile cached body on a fetched-only post (5): active-content tags + data:
+// URLs must be stripped while ordinary markup/media survive the clone
+const HOSTILE_BODY = [
+  '<span class="xft-safe-text">safe <b>bold</b></span>',
+  '<a class="xft-safe-link" href="https://example.net/ok">safe link</a>',
+  '<img class="xft-safe-img" src="/img/safe.png" alt="">',
+  '<iframe class="xft-bad-iframe" src="https://example.net/frame"></iframe>',
+  '<object class="xft-bad-object" data="https://example.net/x.swf"></object>',
+  '<embed class="xft-bad-embed" src="https://example.net/x.swf">',
+  '<link class="xft-bad-link" rel="stylesheet" href="https://example.net/x.css">',
+  '<meta class="xft-bad-meta" http-equiv="refresh" content="0;url=https://example.net/">',
+  '<style class="xft-bad-style">.x{background:url(https://example.net/x.png)}</style>',
+  '<img class="xft-bad-data" src="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=" alt="">',
+  '<a class="xft-bad-data-link" href="data:text/html;base64,PGI+eDwvYj4=">bad</a>'
+].join('');
 
 const results = [];
 function check(name, ok, detail) {
@@ -110,7 +125,8 @@ async function main() {
   const fx = await startFixtureServer({
     pages: 3, perPage: 4,
     imgUrl: (n) => '/img/' + n + '.png',
-    reactCounts: (n) => (n === 1 ? 1010 : null)
+    reactCounts: (n) => (n === 1 ? 1010 : null),
+    richPosts: (n) => (n === 5 ? HOSTILE_BODY : null)
   });
 
   const chrome = spawn(CHROME, [
@@ -157,6 +173,48 @@ async function main() {
     // cloned): xft-placed + data-content intact
     const p1 = await ev(cdp, `(() => { const a = [...document.querySelectorAll('article.message--post')].find((x) => (x.getAttribute('data-content')||'') === 'post-1' || x.getAttribute('data-post-id') === '1'); return a ? { placed: a.classList.contains('xft-placed'), dc: a.getAttribute('data-content'), first: a === document.querySelector('article.message--post') } : null; })()`);
     check('post 1 = moved original, first in view', !!p1 && p1.placed && p1.dc === 'post-1' && p1.first, JSON.stringify(p1));
+
+    // hostile cached body clone: active-content tags and data: URLs gone,
+    // safe post markup/media/links kept
+    const clone5 = await ev(cdp, `(() => {
+      const a = document.querySelector('article.xf-fetched[data-post-id="5"]');
+      if (!a) return null;
+      const b = a.querySelector('.bbWrapper');
+      const badTags = ['iframe', 'object', 'embed', 'link', 'meta', 'style', 'script'];
+      const imgs = [...b.querySelectorAll('img')].map((im) => (im.getAttribute('src') || '').replace(/\\s+/g, ''));
+      const links = [...b.querySelectorAll('a')].map((x) => (x.getAttribute('href') || '').replace(/\\s+/g, ''));
+      const safeLink = b.querySelector('a.xft-safe-link');
+      const safeImg = b.querySelector('img.xft-safe-img');
+      return {
+        badTags: badTags.filter((t) => !!b.querySelector(t)),
+        safeText: !!b.querySelector('.xft-safe-text') && /safe bold/.test(b.querySelector('.xft-safe-text').textContent),
+        safeLink: !!safeLink && safeLink.getAttribute('href') === 'https://example.net/ok',
+        safeImg: !!safeImg && safeImg.getAttribute('src') === '/img/safe.png',
+        dataImg: imgs.some((s) => /^data:/i.test(s)),
+        dataLink: links.some((s) => /^data:/i.test(s))
+      };
+    })()`);
+    check('clone sanitizes active-content tags and data: URLs, keeps safe markup/media',
+      !!clone5 && clone5.badTags.length === 0 && !clone5.dataImg && !clone5.dataLink
+      && clone5.safeText && clone5.safeLink && clone5.safeImg,
+      JSON.stringify(clone5));
+    const cached5 = await ev(cdp, `new Promise((res) => {
+      const req = indexedDB.open('xf-thread-tools');
+      req.onsuccess = () => {
+        try {
+          const g = req.result.transaction('posts').objectStore('posts').get('5');
+          g.onsuccess = () => {
+            const b = (g.result && g.result.bodyHtml) || '';
+            res({ len: b.length, iframe: /<iframe/i.test(b), style: /<style/i.test(b), meta: /<meta/i.test(b), link: /<link/i.test(b), dataUrl: /data:image/i.test(b) });
+          };
+          g.onerror = () => res(null);
+        } catch (e) { res(null); }
+      };
+      req.onerror = () => res(null);
+    })`);
+    check('cached post 5 body still carries hostile markup (sanitizer is what removed it)',
+      !!cached5 && cached5.iframe && cached5.style && cached5.meta && cached5.link && cached5.dataUrl,
+      JSON.stringify(cached5));
 
     // restore: second click → exact original page order, clones gone
     await ev(cdp, `document.getElementById('xft-sort-btn').click(); true`);
