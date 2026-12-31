@@ -115,6 +115,7 @@ async function main() {
     'about:blank'
   ], { stdio: 'ignore' });
   process.on('exit', () => { try { chrome.kill('SIGKILL'); } catch (e) {} });
+  let fx2 = null;
   try {
     const cdp = await connect(await pageWs());
     await cdp.send('Page.enable');
@@ -217,8 +218,50 @@ async function main() {
     await sleep(1500);
     const off = await ev(cdp, `document.querySelectorAll('.xft-sukbtn, .xft-suk').length`);
     check('setting off: no torrent bar on any post', off === 0, 'els=' + off);
+
+    // ---- phase 2 (M8): queued strip drain, stop pause, resume after cooldown ----
+    fx2 = await startFixtureServer({
+      pages: 1, perPage: 2, imgUrl: (n) => '/img/' + n + '.png',
+      richPosts: (n) => (n === 1 ? '<p>QAA-001 QBB-002</p>' : '<p>LIM-001</p>')
+    });
+    const O2 = 'http://127.0.0.1:' + fx2.albumPort;
+    await cdp.send('Page.navigate', { url: fx2.url });
+    await sleep(1500);
+    await ev(cdp, `localStorage.setItem('xft_xfThreadTools:settings', JSON.stringify(${JSON.stringify(settings)})); true`);
+    await ev(cdp, `window.__XFT_SUKEBEI_ORIGIN_FOR_TESTS = ${JSON.stringify(O2)}; true`);
+    await cdp.send('Runtime.evaluate', { expression: inject });
+    await sleep(1500);
+    // post 2's LIM self-limits at once; post 1's first code starts while the
+    // second is queued behind it -> the queued block must render limited
+    await ev(cdp, `(() => { const bs = [...document.querySelectorAll('.xft-sukbtn')]; const f = (pid) => bs.find((b) => (b.closest('article').getAttribute('data-content') || '') === 'post-' + pid); f(2).click(); f(1).click(); return true; })()`);
+    let sp2 = null;
+    for (let i = 0; i < 40; i++) {
+      sp2 = await strip(1);
+      if (sp2 && sp2.blocks.length === 2 && !sp2.blocks.some((x) => x.spinning)) break;
+      await sleep(250);
+    }
+    const stP2 = await fx2.stats();
+    const qaaP = sp2 && sp2.blocks.find((x) => x.code === 'QAA-001');
+    const qbbP = sp2 && sp2.blocks.find((x) => x.code === 'QBB-002');
+    check('M8 queued strip drains to "Rate-limited" (no spinner) when another code gets 503', !!qbbP && qbbP.status === 'Rate-limited — try again later' && !!qaaP && qaaP.status === 'No torrents' && (stP2['suk:LIM-001'] || 0) === 1 && (stP2['suk:QAA-001'] || 0) === 1 && stP2['suk:QBB-002'] === undefined, JSON.stringify({ blocks: sp2 && sp2.blocks.map((x) => [x.code, x.status, x.spinning]), lim: stP2['suk:LIM-001'], qaa: stP2['suk:QAA-001'], qbb: stP2['suk:QBB-002'] }));
+    const sLimP = await strip(2);
+    check('M8 rate-limit reply shows "Rate-limited" and pauses later searches', !!sLimP && sLimP.blocks.some((x) => x.code === 'LIM-001' && x.status === 'Rate-limited — try again later' && !x.spinning), JSON.stringify(sLimP && sLimP.blocks));
+    // resume after the 60s cooldown: time-travel past it, then reopen the strip
+    await ev(cdp, `(() => { const real = Date.now.bind(Date); Date.now = () => real() + 65000; return true; })()`);
+    await click(1); await sleep(120);
+    await click(1);
+    let sResP = null;
+    for (let i = 0; i < 40; i++) {
+      sResP = await strip(1);
+      if (sResP && sResP.blocks.length === 2 && !sResP.blocks.some((x) => x.spinning) && (sResP.blocks.find((x) => x.code === 'QBB-002') || {}).status === 'No torrents') break;
+      await sleep(250);
+    }
+    const stResP = await fx2.stats();
+    const resQbb = sResP && sResP.blocks.find((x) => x.code === 'QBB-002');
+    check('M8 after cooldown, reopening retries the limited code once and keeps cached results', !!resQbb && resQbb.status === 'No torrents' && (stResP['suk:QBB-002'] || 0) === 1 && (stResP['suk:QAA-001'] || 0) === 1, JSON.stringify({ blocks: sResP && sResP.blocks.map((x) => [x.code, x.status]), qbb: stResP['suk:QBB-002'], qaa: stResP['suk:QAA-001'] }));
   } finally {
     try { chrome.kill('SIGKILL'); } catch (e) {}
+    if (fx2) { try { await fx2.close(); } catch (e) {} }
     await fx.close();
     rmSync(TMP, { recursive: true, force: true });
   }

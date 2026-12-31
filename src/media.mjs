@@ -100,11 +100,22 @@ export function parseImageApiResponse(text) {
 // drop-marker(+dims) → drop-marker → the post URL itself.
 export const HQ_IMG_RE = /^(.*\/)(.+)\.(md|th)\.(jpe?g|png|webp|gif)$/i;
 export function hqCandidates(url) {
-  const m = String(url || '').match(HQ_IMG_RE);
+  const s = String(url || '');
+  // Match the marker chain on the URL PATHNAME only: a query string or hash
+  // (signed CDN URLs) is split off first and copied verbatim onto every
+  // derived candidate, so signature params survive and a `?x=.md.jpg` in a
+  // query never triggers the chain.
+  const q = s.search(/[?#]/);
+  const head = q < 0 ? s : s.slice(0, q);
+  const tail = q < 0 ? '' : s.slice(q);
+  const slash = head.lastIndexOf('/');
+  const dir = slash >= 0 ? head.slice(0, slash + 1) : '';
+  const file = slash >= 0 ? head.slice(slash + 1) : head;
+  const m = file.match(/^(.+)\.(md|th)\.(jpe?g|png|webp|gif)$/i);
   if (!m) return [url];
-  const d = m[2].match(/^(\d+x\d+)_(.+)$/);
-  const cands = [m[1] + (d ? d[2] : m[2]) + '.' + m[4]]; // drop marker (+ dims if present)
-  if (d) cands.push(m[1] + m[2] + '.' + m[4]);            // drop marker, keep dims
+  const d = m[1].match(/^(\d+x\d+)_(.+)$/);
+  const cands = [dir + (d ? d[2] : m[1]) + '.' + m[3] + tail]; // drop marker (+ dims if present)
+  if (d) cands.push(dir + m[1] + '.' + m[3] + tail);           // drop marker, keep dims
   cands.push(url);
   return cands;
 }
@@ -207,14 +218,93 @@ export function parseAlbumTitle(html) {
   return m[1].replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
 }
 
-// Album group display name (pure): parsed page/API title, else the
-// /a/<slug> identifier from the URL (user spec 0.21, Round 8).
+// Album group display name (pure): parsed page/API title, else the last
+// slug segment of the URL PATHNAME (query/hash stripped, trailing slash
+// ignored). Never returns a raw URL as a label — '?' when no slug shape
+// exists.
 export function albumDisplayName(url, name) {
   const nm = String(name || '').trim();
   if (nm) return nm;
   const s = String(url || '');
-  const m = s.match(/\/a\/([A-Za-z0-9_.-]{3,64})$/);
-  return m ? m[1] : (s || '?');
+  if (!s) return '?';
+  let path = s;
+  try { path = new URL(s, 'https://x.invalid').pathname || ''; } catch (e) { path = s.split(/[?#]/)[0]; }
+  const segs = path.split('/').filter(Boolean);
+  const last = segs[segs.length - 1] || '';
+  return /^[A-Za-z0-9_.-]{3,64}$/.test(last) ? last : '?';
+}
+
+// Scan a balanced JS array literal starting at the `[` index while
+// respecting quoted strings (single/double/backtick) and escapes. Returns
+// { inner, end } or null when unterminated.
+function scanJsArray(src, start) {
+  if (String(src || '').charAt(start) !== '[') return null;
+  let depth = 0;
+  let quote = '';
+  for (let i = start; i < src.length; i++) {
+    const c = src.charAt(i);
+    if (quote) {
+      if (c === '\\') { i++; continue; }
+      if (c === quote) quote = '';
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') { quote = c; continue; }
+    if (c === '[') { depth++; continue; }
+    if (c === ']') {
+      depth--;
+      if (depth === 0) return { inner: src.slice(start + 1, i), end: i + 1 };
+    }
+  }
+  return null;
+}
+
+// Top-level `{ ... }` object literals inside an already-extracted array
+// body, separator-agnostic (CRLF, compact `},{`, `}, {` all work) and
+// quote-aware so braces inside strings never split an entry.
+function splitJsObjects(body) {
+  const out = [];
+  const s = String(body || '');
+  let depth = 0, quote = '', start = -1;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charAt(i);
+    if (quote) {
+      if (c === '\\') { i++; continue; }
+      if (c === quote) quote = '';
+      continue;
+    }
+    if (c === "'" || c === '"' || c === '`') { quote = c; continue; }
+    if (c === '{') { if (depth === 0) start = i; depth++; continue; }
+    if (c === '}') {
+      if (depth > 0) {
+        depth--;
+        if (depth === 0 && start >= 0) { out.push(s.slice(start, i + 1)); start = -1; }
+      }
+    }
+  }
+  return out;
+}
+
+// Pure album result classification for the tile/callback contract:
+// null = fetch failure (cooldown + Retry), [] = confirmed empty (empty
+// state, never Retry), non-empty array = ok.
+export function albumResultState(children) {
+  if (children === null || children === undefined) return 'failed';
+  return Array.isArray(children) && children.length ? 'ok' : 'empty';
+}
+
+// Bounded album walk helpers: cap ids and logical requests per album so a
+// hostile/huge album page cannot trigger an unbounded sequential fetch
+// chain. Every id costs at most two requests (info hop + auth hop).
+export const ALBUM_WALK_MAX_IDS = 200;
+export const ALBUM_WALK_MAX_REQUESTS = 400;
+export const ALBUM_WALK_MAX_PAGES = 10;
+export function boundAlbumWalk(ids, maxIds, maxRequests) {
+  const src = Array.isArray(ids) ? ids : [];
+  const maxI = Number.isFinite(maxIds) && maxIds >= 0 ? Math.floor(maxIds) : ALBUM_WALK_MAX_IDS;
+  const maxR = Number.isFinite(maxRequests) && maxRequests >= 0 ? Math.floor(maxRequests) : ALBUM_WALK_MAX_REQUESTS;
+  const byIds = src.slice(0, maxI);
+  const byReq = byIds.slice(0, Math.floor(maxR / 2));
+  return { ids: byReq, truncated: byReq.length < src.length };
 }
 
 // Server-rendered album page parser: each grid item block carries the
@@ -238,19 +328,41 @@ export function parseAlbumPage(html, baseUrl) {
   // exactly-one-stray-match bug). Children point at the /f/<slug> file page
   // with thumb '' (styled tile + poster fetch at the cell; the /f/ resolver
   // carries the direct stream). Escaped \' inside names unescapes.
-  const af = h.match(/window\.albumFiles\s*=\s*\[([\s\S]*?)\][\s\S]*?<\/script>/);
-  if (af) {
-    const jsUnesc = (s) => s.replace(/\\'/g, "'").replace(/\\\\/g, '\\');
-    for (const b of af[1].split('\n},\n')) {
-      const om = b.match(/original:\s*'((?:\\.|[^'])*)'/);
-      const sm = b.match(/slug:\s*'([^']*)'/);
-      if (!om || !sm || !sm[1]) continue;
-      const name = jsUnesc(om[1]);
-      const kind = VID_EXT_RE.test(name) ? 'video' : (IMG_EXT_RE.test(name) ? 'image' : '');
-      if (!kind) continue; // archives / unknown — not grid media
-      let url = '';
-      try { url = new URL('/f/' + sm[1], baseUrl).href; } catch (e) { continue; }
-      out.push({ url: url, kind: kind, thumb: '', name: name });
+  const afStart = h.match(/window\.albumFiles\s*=\s*\[/);
+  if (afStart) {
+    // Brace-balanced array scan (quotes/escapes respected) so a `]` inside
+    // a name never truncates the list; object splitting is separator-agnostic
+    // (CRLF, compact `},{`, `}, {` all parse). A fallback line parser covers
+    // an array whose object literals are too odd for the brace scan.
+    const start = afStart.index + afStart[0].length - 1;
+    const arr = scanJsArray(h, start);
+    const jsUnesc = (s) => s.replace(/\\'/g, "'").replace(/\\"/g, '"').replace(/\\\//g, '/').replace(/\\\\/g, '\\');
+    const parseBlocks = (blocks) => {
+      for (const b of blocks) {
+        const om = b.match(/(?:^|[,{\s])['"]?original['"]?\s*:\s*'((?:\\.|[^'])*)'/)
+          || b.match(/(?:^|[,{\s])['"]?original['"]?\s*:\s*"((?:\\.|[^"])*)"/);
+        const sm = b.match(/(?:^|[,{\s])['"]?slug['"]?\s*:\s*'([^']*)'/)
+          || b.match(/(?:^|[,{\s])['"]?slug['"]?\s*:\s*"([^"]*)"/);
+        if (!om || !sm || !sm[1]) continue;
+        const name = jsUnesc(om[1]);
+        const kind = VID_EXT_RE.test(name) ? 'video' : (IMG_EXT_RE.test(name) ? 'image' : '');
+        if (!kind) continue; // archives / unknown — not grid media
+        let url = '';
+        try { url = new URL('/f/' + jsUnesc(sm[1]), baseUrl).href; } catch (e) { continue; }
+        out.push({ url: url, kind: kind, thumb: '', name: name });
+      }
+    };
+    if (arr) {
+      const blocks = splitJsObjects(arr.inner);
+      if (blocks.length) parseBlocks(blocks);
+      else {
+        const lines = arr.inner.split(/\r?\n/);
+        let acc = '';
+        for (const line of lines) {
+          acc += line + '\n';
+          if (/\bslug\s*:/.test(line)) { parseBlocks([acc]); acc = ''; }
+        }
+      }
     }
     if (out.length) return out;
   }
@@ -393,14 +505,31 @@ export function albumHostMatches(url, hosts) {
   return false;
 }
 
-// pageUrl -> API origin: drop the first DNS label when the host has 3+
-// (app host -> registrable domain), then prefix api. No port kept: the
-// content API is a separate service, not the page origin.
+// pageUrl -> API origin: keep the registrable domain (drop app subdomains)
+// and prefix api. Multi-label public suffixes are handled with a small
+// shape table: when the TLD is a 2-letter country code AND the label before
+// it is a common second-level category (`co.uk`, `com.au`, …), the
+// registrable domain keeps three labels (foo.co.uk, not api.co.uk). Anything
+// else keeps the last two labels (app.example.io -> example.io). No port
+// kept: the content API is a separate service, not the page origin.
+const MULTI_LABEL_SUFFIXES = [
+  'ac', 'biz', 'co', 'com', 'edu', 'firm', 'gen', 'go', 'gov', 'id', 'in', 'ind',
+  'info', 'mil', 'ne', 'net', 'nom', 'or', 'org', 'sch', 'web'
+];
 export function gofileApiOrigin(pageUrl) {
   try {
     const u = new URL(String(pageUrl || ''));
-    const parts = u.hostname.split('.');
-    const dom = parts.length > 2 ? parts.slice(-2).join('.') : u.hostname;
+    if (!/^https?:$/.test(u.protocol)) return '';
+    const parts = u.hostname.toLowerCase().split('.').filter(Boolean);
+    if (!parts.length) return '';
+    let keep = parts.length;
+    if (parts.length > 2) {
+      const last = parts[parts.length - 1];
+      const sld = parts[parts.length - 2];
+      if (last.length === 2 && MULTI_LABEL_SUFFIXES.indexOf(sld) !== -1) keep = 3;
+      else keep = 2;
+    }
+    const dom = parts.slice(-keep).join('.');
     return u.protocol + '//api.' + dom;
   } catch (e) { return ''; }
 }

@@ -47,3 +47,46 @@ test('codeLabel / codeKey / sukebeiSearchUrl', () => {
   assert.equal(sukebeiSearchUrl({ kind: 'jav', id: 'ABC-123' }), 'https://sukebei.nyaa.si/?f=0&c=2_2&q=ABC-123');
   assert.equal(sukebeiSearchUrl({ kind: 'fc2', id: '1234567' }), 'https://sukebei.nyaa.si/?f=0&c=2_2&q=FC2-PPV-1234567');
 });
+
+// ---- M7: FC2 boundary lookarounds + URL checks for both families ----
+test('findCodes: FC2 valid spellings still detected, with punctuation boundaries', () => {
+  const one = [{ kind: 'fc2', id: '1234567' }];
+  for (const s of ['FC2-PPV-1234567', 'fc2-ppv-1234567', 'FC2_PPV_1234567', 'FC2 PPV 1234567', 'FC2PPV1234567', '(FC2-PPV-1234567)', '[FC2-PPV-1234567].mp4', 'FC2-1234567', 'FC2-PPV-123456.mp4']) {
+    const id = s.indexOf('1234567') >= 0 ? '1234567' : '123456';
+    assert.deepEqual(findCodes(s).filter((c) => c.kind === 'fc2'), [{ kind: 'fc2', id: id }], s);
+  }
+  assert.deepEqual(findCodes('FC2-PPV-12345'), [{ kind: 'fc2', id: '12345' }]);
+});
+
+test('findCodes: FC2 lookarounds reject word-digit joins, trailing digits and overlong ids', () => {
+  assert.deepEqual(findCodes('xFC2-PPV-1234567'), []);           // preceding letter
+  assert.deepEqual(findCodes('9FC2-PPV-1234567'), []);           // preceding digit
+  assert.deepEqual(findCodes('FC2-PPV-1234567abc'), []);         // trailing letters
+  assert.deepEqual(findCodes('FC2-PPV-12345678'), []);           // trailing digit (no truncated id)
+  assert.deepEqual(findCodes('FC2-PPV-1234'), []);               // too short
+});
+
+test('findCodes: FC2 codes inside URLs / slugs are not codes', () => {
+  for (const s of [
+    'https://host.tld/some-fc2-ppv-1234567-clip',
+    'www.host.tld/x/FC2-PPV-1234567',
+    '(https://host.tld/fc2ppv1234567)',
+    'https://host.tld/?q=FC2-PPV-1234567',
+    'https://host.tld/a/fc2-1234567-title'
+  ]) assert.deepEqual(findCodes(s), [], s);
+});
+
+test('findCodes: JAV in URLs with leading punctuation is skipped; adjacent punctuation outside URLs stays', () => {
+  assert.deepEqual(findCodes('(https://host.tld/x-abc-123-y)'), []);
+  assert.deepEqual(findCodes('see [https://host.tld/a/ABC-123/b]'), []);
+  assert.deepEqual(findCodes('(ABC-123) [DEF-456], "GHI-789"'), [
+    { kind: 'jav', id: 'ABC-123' }, { kind: 'jav', id: 'DEF-456' }, { kind: 'jav', id: 'GHI-789' }
+  ]);
+  assert.deepEqual(findCodes('ABC-1234567'), []); // still no trailing-digit false positive
+});
+
+test('findCodes: FC2 does not also emit a JAV code from its PPV or FC2 prefix', () => {
+  assert.deepEqual(findCodes('FC2-PPV-123456'), [{ kind: 'fc2', id: '123456' }]);
+  assert.deepEqual(findCodes('FC2-123456'), [{ kind: 'fc2', id: '123456' }]);
+  assert.deepEqual(findCodes('FC2PPV-12345'), [{ kind: 'fc2', id: '12345' }]);
+});
