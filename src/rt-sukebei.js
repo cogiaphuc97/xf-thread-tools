@@ -127,6 +127,15 @@ function sukRequest(url, cb) {
 }
 
 function sukPump() {
+  // a stop drains the WHOLE queue regardless of concurrency slots: queued
+  // strips move straight to 'limited' (callers render once after this)
+  if (sukIsStopped()) {
+    while (sukQueue.length) {
+      const job = sukQueue.shift();
+      if (job.st.state !== 'limited') job.st.state = 'limited';
+    }
+    return;
+  }
   while (sukInFlight < SUK_CONCURRENCY && sukQueue.length) {
     const job = sukQueue.shift();
     if (sukIsStopped()) { job.st.state = 'limited'; continue; }
@@ -145,19 +154,25 @@ function sukPump() {
         job.st.state = rows.length ? 'ok' : 'none';
         job.st.torrents = rows;
       } else job.st.state = 'error';
-      sukRenderOpen();
+      // drain the queue FIRST so the single render pass reflects every
+      // queued strip that a 429/503 just flipped to 'limited'
       sukPump();
+      sukRenderOpen();
     });
   }
 }
 
 // The state of one code, starting its search when it has none yet. A
-// finished state (ok / none) is kept for the page; error and rate-limit
-// states are retried on the next ask.
+// finished state (ok / none) is kept for the page; error states retry on
+// the next ask; a limited state sticks while the stop window is active and
+// retries once it has elapsed.
 function sukLookup(code) {
   const k = codeKey(code);
   const cur = sukState.get(k);
-  if (cur && cur.state !== 'error' && cur.state !== 'limited') return cur;
+  if (cur && cur.state !== 'error') {
+    if (cur.state === 'limited' && !sukIsStopped()) { /* stop expired -> retry below */ }
+    else return cur;
+  }
   const cached = sukStore[k];
   if (cached && Array.isArray(cached.t)) {
     const ttl = cached.t.length ? SUK_HIT_TTL_MS : SUK_NONE_TTL_MS;
@@ -166,6 +181,11 @@ function sukLookup(code) {
       sukState.set(k, hit);
       return hit;
     }
+  }
+  if (sukIsStopped()) {
+    const lim = { state: 'limited', torrents: [] };
+    sukState.set(k, lim);
+    return lim;
   }
   const st = { state: 'loading', torrents: [] };
   sukState.set(k, st);
@@ -228,6 +248,9 @@ function onSukebeiToggle(btn, host, codes) {
   if (wrap) {
     const hidden = wrap.hasAttribute('hidden');
     wrap.ui({ attrs: { hidden: hidden ? null : '' } });
+    // reopening refreshes the strip from the state map: finished states stay
+    // put, and an elapsed rate-limit window retries on demand
+    if (hidden) sukRender(wrap, sukCodesOf.get(wrap) || codes);
     return;
   }
   wrap = uiEl({ tag: 'div', className: 'xft-rwrap xft-suk' });

@@ -10,7 +10,8 @@
 // Chrome (headless) + the BUILT bundle. Not part of npm test.
 import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
-import { startFixtureServer, GOFIX_SALT } from './fixture-server.mjs';
+import http from 'node:http';
+import { startFixtureServer, GOFIX_SALT, tinyPng } from './fixture-server.mjs';
 
 const CHROME = '/opt/google/chrome/chrome';
 const TMP = '/tmp/xf-albums-' + process.pid;
@@ -117,6 +118,8 @@ async function main() {
     'about:blank'
   ], { stdio: 'ignore' });
   process.on('exit', () => { try { chrome.kill('SIGKILL'); } catch (e) {} });
+  let fx2 = null;
+  let album2 = null;
   try {
     const cdp = await connect(await pageWs());
     await cdp.send('Page.enable');
@@ -135,6 +138,26 @@ async function main() {
 
     // album anchors ride the fixture (richPosts) — extraction classifies
     // them at boot like real post links
+    // M6 observer: record when the empty-state / failure-state blocks become
+    // visible during the tile's lifetime (empty tiles are later dropped)
+    await ev(cdp, `(() => {
+      window.__xftAlbumStates = { empty: [], fail: [] };
+      const scan = () => {
+        for (const el of document.querySelectorAll('.xft-album-empty')) {
+          if (el.hidden) continue;
+          const c = el.closest('.xft-cell'); const u = (c && c.dataset.xftUrl) || '';
+          if (!window.__xftAlbumStates.empty.includes(u)) window.__xftAlbumStates.empty.push(u);
+        }
+        for (const el of document.querySelectorAll('.xft-album-fail')) {
+          if (el.hidden) continue;
+          const c = el.closest('.xft-cell'); const u = (c && c.dataset.xftUrl) || '';
+          if (!window.__xftAlbumStates.fail.includes(u)) window.__xftAlbumStates.fail.push(u);
+        }
+      };
+      new MutationObserver(scan).observe(document.documentElement, { subtree: true, childList: true, attributes: true, attributeFilter: ['hidden'] });
+      window.__xftAlbumScan = scan;
+      return true;
+    })()`);
     await ev(cdp, `document.getElementById('xft-edge-btn').click(); true`);
     await sleep(600);
 
@@ -228,6 +251,11 @@ async function main() {
       await sleep(400);
     }
     check('US-001 sibling album expands to 3 children', nKids === 3, 'kids=' + nKids + ' ' + JSON.stringify(urls));
+    const statesM6 = await ev(cdp, `(() => { if (window.__xftAlbumScan) window.__xftAlbumScan(); return window.__xftAlbumStates; })()`);
+    check('M6 resolved-empty album paints empty state, never failure/Retry',
+      statesM6.empty.some((u) => /\/a\/empty1$/.test(u)) && !statesM6.fail.some((u) => /\/a\/empty1$/.test(u)), JSON.stringify(statesM6));
+    check('M6 failed album keeps failure/Retry state (not empty)',
+      statesM6.fail.some((u) => /\/a\/netfail1$/.test(u)) && !statesM6.empty.some((u) => /\/a\/netfail1$/.test(u)), JSON.stringify(statesM6));
 
     // ---- US-002: bunkr albumFiles children render as poster tiles ----
     // 2 media children (mp4 + jpg; the zip is skipped) whose urls are /f/
@@ -350,12 +378,139 @@ async function main() {
     check('US-003 contents fetched with the token', (stats['/contents/gf1'] || 0) >= 1, JSON.stringify(stats));
     check('US-003 contents call carries Bearer + X-Website-Token hash (0.29 header auth)', (stats['contents-hdr-ok'] || 0) >= 1 && !(stats['contents-hdr-bad'] > 0), JSON.stringify({ ok: stats['contents-hdr-ok'] || 0, bad: stats['contents-hdr-bad'] || 0 }));
 
+    // ---- phase 2 (self-contained album server): N4 token refresh, M5 caps,
+    // bounded API walk; fixture-server stays untouched ----
+    const png2 = tinyPng();
+    const a2hits = new Map();
+    const a2Hit = (k) => a2hits.set(k, (a2hits.get(k) || 0) + 1);
+    let accountsN = 0;
+    const CYBCAP_N = 205;
+    album2 = http.createServer((req, res) => {
+      const u = new URL(req.url, 'http://127.0.0.1');
+      const send = (status, body, type) => {
+        res.statusCode = status;
+        res.setHeader('access-control-allow-origin', '*');
+        if (type) res.setHeader('content-type', type);
+        res.end(body);
+      };
+      if (req.method === 'OPTIONS') {
+        res.setHeader('access-control-allow-origin', '*');
+        res.setHeader('access-control-allow-methods', 'GET,POST,OPTIONS');
+        res.setHeader('access-control-allow-headers', 'content-type,authorization,x-website-token,x-bl,referer,x-xft-referer');
+        res.statusCode = 204; res.end(); return;
+      }
+      if (u.pathname === '/accounts' && req.method === 'POST') {
+        accountsN++;
+        send(200, JSON.stringify({ status: 'ok', data: { token: accountsN === 1 ? 'tok-dead' : 'tok-fresh' } }), 'application/json');
+        return;
+      }
+      if (u.pathname === '/contents/gfx') {
+        a2Hit('contents');
+        if ((req.headers.authorization || '') !== 'Bearer tok-fresh') {
+          send(401, JSON.stringify({ status: 'error-token', data: {} }), 'application/json');
+          return;
+        }
+        send(200, JSON.stringify({ status: 'ok', data: { id: 'gfx', name: 'refresh album', type: 'folder', children: {
+          a: { id: 'a', name: 'gfx1.png', type: 'file', mimetype: 'image/png', link: a2Origin + '/img/gfx1.png' }
+        } } }), 'application/json');
+        return;
+      }
+      if (u.pathname === '/d/gfx') {
+        send(200, '<!doctype html><html><head><title>gf</title></head><body><div id="app"></div></body></html>', 'text/html; charset=utf-8');
+        return;
+      }
+      if (u.pathname === '/a/cybcap') {
+        a2Hit('page-cybcap');
+        let a = '';
+        for (let i = 0; i < CYBCAP_N; i++) a += '<a id="file" href="/f/cap' + i + '">f' + i + '</a>';
+        send(200, '<!doctype html><html><head><title>cap album</title></head><body>' + a + '</body></html>', 'text/html; charset=utf-8');
+        return;
+      }
+      let mm = u.pathname.match(/^\/api\/file\/info\/cap(\d+)$/);
+      if (mm) { a2Hit('info'); a2Hit('info:cap' + mm[1]); send(200, JSON.stringify({ filename: 'cap' + mm[1] + '.jpg', auth_url: a2Origin + '/auth/cap' + mm[1] }), 'application/json'); return; }
+      mm = u.pathname.match(/^\/auth\/cap(\d+)$/);
+      if (mm) { a2Hit('auth'); a2Hit('auth:cap' + mm[1]); send(200, JSON.stringify({ url: a2Origin + '/img/cap' + mm[1] + '.png' }), 'application/json'); return; }
+      if (/^\/img\/cap\d+\.png$/.test(u.pathname)) { send(200, png2, 'image/png'); return; }
+      if (u.pathname === '/a/cyapi') {
+        a2Hit('page-cyapi');
+        send(200, '<!doctype html><html><head><title>api album</title></head><body></body></html>', 'text/html; charset=utf-8');
+        return;
+      }
+      if (u.pathname === '/api/albums/cyapi') {
+        const page = parseInt(u.searchParams.get('page') || '1', 10) || 1;
+        a2Hit('api-page'); a2Hit('api-page:' + page);
+        send(200, JSON.stringify({ name: 'api album', pagination: { current_page: page, last_page: 15 }, images: [
+          { encoded_id: 'p' + page, mime: 'image/png', original_url: a2Origin + '/img/api' + page + '.png', thumb_url: '' }
+        ] }), 'application/json');
+        return;
+      }
+      send(404, 'nope', 'text/plain');
+    });
+    await new Promise((resolve) => album2.listen(0, '127.0.0.1', resolve));
+    const a2Origin = 'http://127.0.0.1:' + album2.address().port;
+    fx2 = await startFixtureServer({
+      pages: 1, perPage: 2,
+      imgUrl: (n) => (n === 1 ? '/img/1.png' : null),
+      richPosts: (n) => (n === 1
+        ? '<a href="' + a2Origin + '/d/gfx">refresh</a><a href="' + a2Origin + '/a/cybcap">cap</a><a href="' + a2Origin + '/a/cyapi">api</a>'
+        : null)
+    });
+    await cdp.send('Page.navigate', { url: fx2.url });
+    await sleep(1500);
+    await ev(cdp, `localStorage.setItem('xft_xfThreadTools:settings', JSON.stringify({ autoFetch: 0, delayMs: 120, rowCap: 500, chunkSize: 50, albumHosts: ['127.0.0.1'], gofileSalt: ${JSON.stringify(GOFIX_SALT)} })); true`);
+    await ev(cdp, `window.__XFT_GOFILE_API_FOR_TESTS = ${JSON.stringify(a2Origin)}; true`);
+    const inj2 = await cdp.send('Runtime.evaluate', { expression: inject });
+    if (inj2.exceptionDetails) console.log('INJECT2 EXCEPTION:', JSON.stringify((inj2.exceptionDetails.exception || {}).description || '').slice(0, 600));
+    await sleep(1500);
+    await ev(cdp, `document.getElementById('xft-edge-btn').click(); true`);
+    await sleep(600);
+    const tile2 = (re) => ev(cdp, `(() => {
+      const c = [...document.querySelectorAll('#xft-panel .xft-cell.xft-album')].find((x) => ${new RegExp(re)}.test(x.dataset.xftUrl || ''));
+      if (!c) return null;
+      const cnt = c.querySelector('.xft-album-count');
+      const fail = c.querySelector('.xft-album-fail');
+      const spin = c.querySelector('.xft-album-tile > .xft-spinner');
+      return {
+        count: cnt ? cnt.textContent : '', countVisible: !!cnt && !cnt.hidden && cnt.getClientRects().length > 0,
+        fail: !!fail && !fail.hidden, failText: fail ? fail.textContent : '', retry: !!c.querySelector('.xft-album-fail button'),
+        spinner: !!spin && !spin.hidden
+      };
+    })()`);
+    // N4: gofile 401 drops the cached token -> Retry re-authenticates and succeeds
+    let gT = null;
+    for (let i = 0; i < 80; i++) { gT = await tile2('\\/d\\/gfx$'); if (gT && gT.fail && gT.retry) break; await sleep(250); }
+    check('N4 gofile 401 shows failure + Retry (token failure)', !!gT && gT.fail && gT.retry && !gT.spinner, JSON.stringify(gT));
+    await ev(cdp, `(() => { const c = [...document.querySelectorAll('#xft-panel .xft-cell.xft-album')].find((x) => /\\/d\\/gfx$/.test(x.dataset.xftUrl || '')); if (c) c.querySelector('.xft-album-fail button').click(); return true; })()`);
+    let gOk = null;
+    for (let i = 0; i < 80; i++) { gOk = await tile2('\\/d\\/gfx$'); if (gOk && gOk.countVisible && /1 files/.test(gOk.count)) break; await sleep(250); }
+    check('N4 Retry fetches a fresh token and expands (token cache dropped on 401)', !!gOk && /1 files/.test(gOk.count) && accountsN === 2 && (a2hits.get('contents') || 0) === 2, JSON.stringify({ gOk, accountsN, contents: a2hits.get('contents') || 0 }));
+    // M5: cyberdrop walk capped at 200 ids / 400 logical requests; partial session-only
+    let capT = null;
+    for (let i = 0; i < 240; i++) {
+      capT = await tile2('\\/a\\/cybcap$');
+      if (capT && capT.countVisible && /200 files/.test(capT.count)) break;
+      await sleep(250);
+    }
+    const capInfo = a2hits.get('info') || 0;
+    const capAuth = a2hits.get('auth') || 0;
+    const capUrls = await cellUrls(cdp);
+    check('M5 cyberdrop cap: 200 ids/requests fetched, partial 200-file album renders', !!capT && /200 files/.test(capT.count) && capInfo === 200 && capAuth === 200 && !a2hits.has('info:cap200') && capUrls.some((u) => /\/img\/cap0\.png$/.test(u)), JSON.stringify({ capT, capInfo, capAuth, over: a2hits.has('info:cap200') }));
+    // generic API walk capped at 10 pages, partial session-only
+    let apiT = null;
+    for (let i = 0; i < 120; i++) { apiT = await tile2('\\/a\\/cyapi$'); if (apiT && apiT.countVisible && /10 files/.test(apiT.count)) break; await sleep(250); }
+    const apiPages = a2hits.get('api-page') || 0;
+    check('M5 generic API walk capped at 10 pages and renders the partial set', !!apiT && /10 files/.test(apiT.count) && apiPages === 10 && !a2hits.has('api-page:11'), JSON.stringify({ apiT, apiPages, p11: a2hits.has('api-page:11') }));
+    const persisted = await ev(cdp, `(() => { const raw = localStorage.getItem('xft_xfThreadTools:albumExpansions'); const o = raw ? JSON.parse(raw) : {}; const ks = Object.keys(o); return { gfx: ks.some((k) => /\\/d\\/gfx$/.test(k)), cap: ks.some((k) => /\\/a\\/cybcap$/.test(k)), api: ks.some((k) => /\\/a\\/cyapi$/.test(k)) }; })()`);
+    check('M5 partial (capped) walks stay session-only; complete album persists', persisted.gfx === true && persisted.cap === false && persisted.api === false, JSON.stringify(persisted));
+
     const fails = results.filter((r) => !r.ok).length;
     console.log(fails ? '\n' + fails + ' FAIL' : '\nALL PASS');
     process.exitCode = fails ? 1 : 0;
   } finally {
     try { chrome.kill('SIGKILL'); } catch (e) {}
     rmSync(TMP, { recursive: true, force: true });
+    if (album2) { try { await new Promise((r) => album2.close(r)); } catch (e) {} }
+    if (fx2) { try { await fx2.close(); } catch (e) {} }
     await fx.close();
   }
 }

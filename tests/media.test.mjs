@@ -1,7 +1,7 @@
 // Unit tests for the media module (src/media.mjs). Regrouped to mirror the src/ split.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { albumDisplayName, albumHostMatches, boilerplateUrls, derivedVideoPoster, gofileAccountsUrl, gofileApiOrigin, gofileContentsUrl, gofileWebsiteToken, hqCandidates, imagePageHref, isAlbumPageUrl, isSmilieUrl, pairUnfurlPosters, parseAlbumApiResponse, parseAlbumPage, parseAlbumTitle, parseCyberdropAuth, parseCyberdropFileAnchors, parseCyberdropFileinfo, parseGofileAccounts, parseGofileContents, parseImageApiResponse, parseImagePage, sha256Hex, unwrapExitLink, unfurlCardTarget } from '../src/media.mjs';
+import { albumDisplayName, albumHostMatches, albumResultState, boilerplateUrls, boundAlbumWalk, ALBUM_WALK_MAX_IDS, ALBUM_WALK_MAX_REQUESTS, ALBUM_WALK_MAX_PAGES, derivedVideoPoster, gofileAccountsUrl, gofileApiOrigin, gofileContentsUrl, gofileWebsiteToken, hqCandidates, imagePageHref, isAlbumPageUrl, isSmilieUrl, pairUnfurlPosters, parseAlbumApiResponse, parseAlbumPage, parseAlbumTitle, parseCyberdropAuth, parseCyberdropFileAnchors, parseCyberdropFileinfo, parseGofileAccounts, parseGofileContents, parseImageApiResponse, parseImagePage, sha256Hex, unwrapExitLink, unfurlCardTarget } from '../src/media.mjs';
 import { createHash } from 'node:crypto';
 
 
@@ -61,6 +61,19 @@ test('hqCandidates: marker-only and dims-prefixed chains; plain URLs untouched',
   // no marker → no chain
   assert.deepEqual(hqCandidates('https://h.test/plain.jpg'), ['https://h.test/plain.jpg']);
   assert.deepEqual(hqCandidates(''), ['']);
+});
+
+test('hqCandidates: query/signature URLs keep the query on every derived candidate', () => {
+  // M1: signed query with the marker in the pathname still enters the chain
+  assert.deepEqual(hqCandidates('https://h.test/x.md.jpg?sig=abc&exp=1'),
+    ['https://h.test/x.jpg?sig=abc&exp=1', 'https://h.test/x.md.jpg?sig=abc&exp=1']);
+  assert.deepEqual(hqCandidates('https://h.test/3024x4032_a.md.jpg?token=1#frag'),
+    ['https://h.test/a.jpg?token=1#frag', 'https://h.test/3024x4032_a.jpg?token=1#frag', 'https://h.test/3024x4032_a.md.jpg?token=1#frag']);
+  // marker only in the query string never triggers the chain
+  assert.deepEqual(hqCandidates('https://h.test/a.jpg?next=x.md.jpg'),
+    ['https://h.test/a.jpg?next=x.md.jpg']);
+  // a .md directory name is not the filename marker
+  assert.deepEqual(hqCandidates('https://h.test/a.md/b.jpg'), ['https://h.test/a.md/b.jpg']);
 });
 
 test('imagePageHref: /img/<id> landing shape only', () => {
@@ -224,6 +237,38 @@ test('parseAlbumPage: albumFiles WITHOUT media falls through to the older branch
   assert.equal(kids[0].url, 'https://host.invalid/f/ONLY1');
 });
 
+test('parseAlbumPage: albumFiles parser tolerates CRLF, compact separators and brackets/braces in strings (M4)', () => {
+  const html = [
+    '<!doctype html><html><head><title>Album | Host</title></head><body>',
+    '<script>',
+    "window.albumFiles = [\r\n{ id: 1, original: 'clip [final] {cut}.mp4', slug: 'sA1', size: 10 },\r\n",
+    "{ id: 2, original: 'pic (1).jpg', slug: 'sB2', size: 20 }, { id: 3, original: 'clip_03.mp4', slug: 'sC3', size: 30 },\r\n",
+    "{ id: 4, original: 'archive.zip', slug: 'sD4' }];",
+    '</script></body></html>'
+  ].join('');
+  const kids = parseAlbumPage(html, 'https://host.invalid/a/alb');
+  assert.equal(kids.length, 3); // archive skipped, nothing silently truncated
+  assert.deepEqual(kids[0], { url: 'https://host.invalid/f/sA1', kind: 'video', thumb: '', name: 'clip [final] {cut}.mp4' });
+  assert.equal(kids[1].url, 'https://host.invalid/f/sB2');
+  assert.equal(kids[1].kind, 'image');
+  assert.equal(kids[2].url, 'https://host.invalid/f/sC3');
+  assert.equal(kids[2].kind, 'video');
+});
+
+test('parseAlbumPage: albumFiles double-quoted fields and quoted ] inside values (M4)', () => {
+  const html = [
+    '<script>window.albumFiles = [',
+    '{ "original": "a ] b.jpg", "slug": "slugQ1" },',
+    '{ "original": "c.mp4", "slug": "slugQ2" }',
+    '];</script>'
+  ].join('');
+  const kids = parseAlbumPage(html, 'https://host.invalid/a/x');
+  assert.equal(kids.length, 2);
+  assert.equal(kids[0].name, 'a ] b.jpg');
+  assert.equal(kids[0].url, 'https://host.invalid/f/slugQ1');
+  assert.equal(kids[1].url, 'https://host.invalid/f/slugQ2');
+});
+
 test('parseAlbumTitle: <title> extraction, entity unescape, whitespace collapse', () => {
   assert.equal(parseAlbumTitle('<html><head><title>My Album 2026</title></head><body></body></html>'), 'My Album 2026');
   assert.equal(parseAlbumTitle('<title>  spaced   out &amp;  tidy &quot;x&quot; </title>'), 'spaced out & tidy "x"');
@@ -233,13 +278,19 @@ test('parseAlbumTitle: <title> extraction, entity unescape, whitespace collapse'
   assert.equal(parseAlbumTitle(''), '');
 });
 
-test('albumDisplayName: parsed title wins, /a/<slug> fallback, garbage url last resort', () => {
+test('albumDisplayName: parsed title wins, /a/<slug> fallback, no raw URL labels (M2)', () => {
   assert.equal(albumDisplayName('https://h.invalid/a/ab12', 'Parsed Name'), 'Parsed Name');
   assert.equal(albumDisplayName('https://h.invalid/a/ab12', ''), 'ab12'); // slug fallback
   assert.equal(albumDisplayName('https://h.invalid/a/ab12', undefined), 'ab12');
   assert.equal(albumDisplayName('https://h.invalid/a/ab12', '   '), 'ab12'); // blank name -> slug
   assert.equal(albumDisplayName('https://h.invalid/a/pics-gallery.7Qk2x', ''), 'pics-gallery.7Qk2x'); // 0.27: dotted slug
-  assert.equal(albumDisplayName('https://h.invalid/other', ''), 'https://h.invalid/other'); // no slug shape
+  assert.equal(albumDisplayName('https://h.invalid/a/ab12?x=1&sig=zz', ''), 'ab12'); // query stripped
+  assert.equal(albumDisplayName('https://h.invalid/a/ab12/', ''), 'ab12'); // trailing slash stripped
+  assert.equal(albumDisplayName('https://h.invalid/a/ab12/?x=1#frag', ''), 'ab12');
+  assert.equal(albumDisplayName('https://h.invalid/other', ''), 'other'); // last path segment, never a raw URL
+  assert.equal(albumDisplayName('https://h.invalid/other?x=/a/ab12', ''), 'other'); // query is not a pathname
+  assert.equal(albumDisplayName('https://h.invalid/', ''), '?');
+  assert.equal(albumDisplayName('not a url', ''), '?');
   assert.equal(albumDisplayName('', ''), '?');
 });
 
@@ -351,7 +402,38 @@ test('gofileApiOrigin: drops the first DNS label on 3+ label hosts, keeps ports 
   assert.equal(gofileApiOrigin('https://app.example.io/d/abc'), 'https://api.example.io');
   assert.equal(gofileApiOrigin('https://example.io/d/abc'), 'https://api.example.io');
   assert.equal(gofileApiOrigin('https://example.io:8443/d/abc'), 'https://api.example.io');
+  assert.equal(gofileApiOrigin('https://a.b.example.org/d/x'), 'https://api.example.org');
   assert.equal(gofileApiOrigin(''), '');
+});
+
+test('gofileApiOrigin: multi-level public suffixes keep the registrable domain (M3)', () => {
+  assert.equal(gofileApiOrigin('https://foo.co.uk/d/abc'), 'https://api.foo.co.uk'); // never api.co.uk
+  assert.equal(gofileApiOrigin('https://app.foo.co.uk/d/abc'), 'https://api.foo.co.uk');
+  assert.equal(gofileApiOrigin('https://www.example.com.au/d/abc'), 'https://api.example.com.au');
+  assert.equal(gofileApiOrigin('https://sub.example.co.jp/d/abc'), 'https://api.example.co.jp');
+  assert.equal(gofileApiOrigin('https://foo.co.uk:8443/d/abc'), 'https://api.foo.co.uk');
+  assert.equal(gofileApiOrigin('ftp://foo.co.uk/d/abc'), ''); // safe fallback for non-http(s)
+  assert.equal(gofileApiOrigin('not a url'), '');
+});
+
+test('albumResultState / boundAlbumWalk: empty vs failure split and bounded walk caps (M5/M6)', () => {
+  assert.equal(albumResultState(null), 'failed');
+  assert.equal(albumResultState(undefined), 'failed');
+  assert.equal(albumResultState([]), 'empty');
+  assert.equal(albumResultState([{ url: 'https://x.test/a.jpg' }]), 'ok');
+  // cap by ids
+  assert.deepEqual(boundAlbumWalk([1, 2, 3], 2, 100), { ids: [1, 2], truncated: true });
+  // cap by requests (2 per id)
+  assert.deepEqual(boundAlbumWalk([1, 2, 3], 10, 4), { ids: [1, 2], truncated: true });
+  assert.deepEqual(boundAlbumWalk([1, 2], 10, 100), { ids: [1, 2], truncated: false });
+  assert.deepEqual(boundAlbumWalk('nope'), { ids: [], truncated: false });
+  // defaults bound a huge anchor list to the constants
+  const big = Array.from({ length: 250 }, (_, i) => 'id' + i);
+  const b = boundAlbumWalk(big);
+  assert.equal(b.ids.length, ALBUM_WALK_MAX_IDS);
+  assert.equal(b.truncated, true);
+  assert.ok(ALBUM_WALK_MAX_REQUESTS >= ALBUM_WALK_MAX_IDS * 2);
+  assert.ok(ALBUM_WALK_MAX_PAGES >= 1);
 });
 test('gofile URL builders', () => {
   assert.equal(gofileAccountsUrl('https://api.example.io/'), 'https://api.example.io/accounts');

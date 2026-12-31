@@ -114,16 +114,31 @@
         const spin = uiSpinner({ label: 'Loading album' });
         const fail = uiEl({ tag: 'div', className: 'xft-album-fail', attrs: { hidden: '' }, children: [
           uiText({ value: "Couldn't load" }),
-          uiButton({ label: 'Retry', icon: 'refresh-cw', variant: 'ghost', size: 'sm', title: 'Try this album again', onClick: (e) => { e.stopPropagation(); retryAlbum(url0); } })
+          uiButton({ label: 'Retry', icon: 'refresh-cw', variant: 'ghost', size: 'sm', title: 'Try this album again', onClick: (e) => {
+            e.stopPropagation();
+            paint('loading', 0);
+            retryAlbum(url0);
+            // re-register on the fresh inflight so a successful retry paints THIS tile
+            ensureAlbum(url0, apply);
+          } })
         ] });
-        const tile = uiEl({ tag: 'div', className: 'xft-vtile xft-album-tile', children: [chip, cnt, spin, fail] });
+        // resolved-empty is its own state: no error copy, no Retry button
+        const empty = uiEl({ tag: 'div', className: 'xft-album-empty', attrs: { hidden: '' }, children: [
+          uiText({ value: 'No files' })
+        ] });
+        const tile = uiEl({ tag: 'div', className: 'xft-vtile xft-album-tile', children: [chip, cnt, spin, fail, empty] });
         const label = uiText({ className: 'xft-cell-label', value: '#' + it.pos + ' ' + albumName });
         cell.append(tile, label);
-        const paint = (st, n) => { // 'loading' | 'ok' | 'failed'
+        const paint = (st, n) => { // 'loading' | 'ok' | 'failed' | 'empty'
           spin.ui({ hidden: st !== 'loading' });
           cnt.ui({ attrs: { hidden: st === 'ok' ? null : '' } });
           if (st === 'ok' && cntText.ui().value !== n + ' files') cntText.ui({ value: n + ' files' });
           fail.ui({ attrs: { hidden: st === 'failed' ? null : '' } });
+          empty.ui({ attrs: { hidden: st === 'empty' ? null : '' } });
+        };
+        const apply = (ch) => {
+          const st = albumResultState(ch);
+          paint(st, st === 'ok' ? ch.length : 0);
         };
         paint('loading');
         cell.addEventListener('click', () => { try { window.open(url0, '_blank', 'noopener'); } catch (e) {} });
@@ -131,8 +146,9 @@
         // synchronously; an expansion in flight queues it). No isConnected
         // guard: a cell is built BEFORE it is attached, so a synchronous
         // answer must paint a detached cell or it stays on the spinner for
-        // good (the 0.42.0 probe caught exactly that)
-        ensureAlbum(url0, (ch) => { paint(ch && ch.length ? 'ok' : 'failed', ch ? ch.length : 0); });
+        // good (the 0.42.0 probe caught exactly that). [] (resolved-empty)
+        // paints the empty state; null (failure) keeps "Couldn't load" + Retry.
+        ensureAlbum(url0, apply);
         return cell;
       }
       const isVideo = it.kind === 'video' || it.kind === 'embed';

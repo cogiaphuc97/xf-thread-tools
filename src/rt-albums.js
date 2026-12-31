@@ -16,7 +16,7 @@
     const albumInflight = new Map();
     const albumCooldown = new Map();
     const ALBUM_TTL_MS = 6 * 3600 * 1000;
-    const ALBUM_MAX_PAGES = 10;
+    const ALBUM_MAX_PAGES = ALBUM_WALK_MAX_PAGES;
     function saveAlbumStore() {
       const keys = Object.keys(albumStore);
       if (keys.length > 40) {
@@ -56,7 +56,8 @@
       // behind the scroll-idle gate: an expansion landing mid-scroll must
       // not yank the grid under the user
       if (panelIsOpen() && panelTab === 'media') { lastPanelSignature = ''; deferGridRebuild(); }
-      for (const fn of q) fn(children && children.length ? children : null);
+      // callback contract: [] = confirmed empty, null = fetch failure
+      for (const fn of q) fn(children === null || children === undefined ? null : children);
     }
     // Album API page fetch with STATUS split (0.26.1): 404/410 = the host
     // has no such API (permanent — caller resolves the album, [] children
@@ -110,11 +111,15 @@
     // are FETCH failures (cooldown); a valid folder with zero media is a
     // resolved-empty album (US-001 semantics apply).
     const gofileTokens = new Map(); // apiOrigin -> guest token
-    function expandGofileAlbum(url, onErr) {
+    function expandGofileAlbum(url) {
       const api = (typeof window !== 'undefined' && window.__XFT_GOFILE_API_FOR_TESTS) || gofileApiOrigin(url);
       let id = '';
       try { id = new URL(url).pathname.split('/').pop() || ''; } catch (e) {}
-      if (!api || !id) { onErr(); return; }
+      // every failure path drops the cached guest token (SPEC-05 error
+      // callback covers HTTP/network failures too), so the cooldown retry
+      // re-authenticates instead of replaying a dead token all session
+      const fail = () => { if (api) gofileTokens.delete(api); albumDone(url, null, true, ''); };
+      if (!api || !id) { fail(); return; }
       const salt = settings.gofileSalt || GOFILE_WT_SALT;
       // header auth (0.29): ?wt= died (error-token). X-Website-Token buckets
       // by 4h — recompute per request from the cached token so a session
@@ -141,20 +146,19 @@
             // parse failure -> cooldown; the token may be stale/rotated —
             // drop it so the post-cooldown retry re-authenticates instead
             // of cooldown-looping all session
-            gofileTokens.delete(api);
-            albumDone(url, null, true, '');
+            fail();
           } else if (p.error === 'error-notFound') albumDone(url, [], true, ''); // dead link: resolved-empty
-          else if (p.error) { gofileTokens.delete(api); albumDone(url, null, true, ''); } // error-token / notPremium / …: cooldown + fresh auth next round
+          else if (p.error) fail(); // error-token / notPremium / …: cooldown + fresh auth next round
           else albumDone(url, p.children, true, p.name);
-        }, onErr);
+        }, fail);
       };
       if (gofileTokens.has(api)) { walk(gofileTokens.get(api)); return; }
       gmPostJson(gofileAccountsUrl(api), {}, (t) => {
         const tok = parseGofileAccounts(t);
-        if (!tok) { albumDone(url, null, true, ''); return; }
+        if (!tok) { fail(); return; }
         gofileTokens.set(api, tok);
         walk(tok);
-      }, onErr);
+      }, fail);
     }
     // one JSON GET with status split + the 403 referer ladder (0.27): hot-
     // link-walled API families 403 the FORUM referer a page-context fetch
@@ -211,20 +215,35 @@
       try { origin = new URL(url).origin; } catch (e) {}
       if (!origin || !ids.length) { albumDone(url, null, true, ''); return; }
       const api = origin;
+      // bounded walk (M5): cap ids and logical requests; beyond the cap the
+      // partial result stays session-only (never persisted in the album store)
+      const bound = boundAlbumWalk(ids);
+      const list = bound.ids;
+      const maxReqs = ALBUM_WALK_MAX_REQUESTS;
+      let reqs = 0;
+      let stopped = false;
       const kids = [];
       const seen = new Set();
       let i = 0;
+      const finish = () => {
+        const partial = bound.truncated || stopped;
+        if (!kids.length) albumDone(url, null, true, '');
+        else albumDone(url, kids, !partial && kids.length === ids.length, title || '');
+      };
       const step = () => {
-        if (i >= ids.length) {
-          if (!kids.length) albumDone(url, null, true, '');
-          else albumDone(url, kids, kids.length === ids.length, title || '');
-          return;
-        }
-        const id = ids[i++];
+        if (stopped) return;
+        if (i >= list.length) { finish(); return; }
+        if (reqs >= maxReqs) { stopped = true; finish(); return; }
+        const id = list[i++];
+        reqs++;
         cyberJsonGet(api + '/api/file/info/' + encodeURIComponent(id), origin, (t) => {
+          if (stopped) return;
           const info = parseCyberdropFileinfo(t);
           if (!info) { step(); return; }
+          if (reqs >= maxReqs) { stopped = true; finish(); return; }
+          reqs++;
           cyberJsonGet(info.authUrl, origin, (t2) => {
+            if (stopped) return;
             const direct = parseCyberdropAuth(t2);
             if (direct && !seen.has(direct)) {
               seen.add(direct);
@@ -246,7 +265,7 @@
         if (kids.length) { albumDone(url, kids, true, parseAlbumTitle(text)); return; }
         // gofile-shaped SPA shell: content API walk, not the /api/albums one
         if (isFileDPageUrl(url) && albumHostMatches(url, settings.albumHosts)) {
-          expandGofileAlbum(url, () => albumDone(url, null, true, ''));
+          expandGofileAlbum(url);
           return;
         }
         // cyberdrop-shaped server-rendered anchors: per-file info walk (the
@@ -259,7 +278,7 @@
         const seen = new Set();
         let nm = '';
         const step = (page) => {
-          if (page > ALBUM_MAX_PAGES) { albumDone(url, acc, true, nm); return; }
+          if (page > ALBUM_MAX_PAGES) { albumDone(url, acc, false, nm); return; } // page cap: partial stays session-only
           fetchAlbumApiPage(url, page, (t) => {
             const p = parseAlbumApiResponse(t);
             if (p) {
@@ -275,7 +294,7 @@
       }, () => {
         // page GET failed outright — gofile hosts still deserve the API try
         if (isFileDPageUrl(url) && albumHostMatches(url, settings.albumHosts)) {
-          expandGofileAlbum(url, () => albumDone(url, null, true, ''));
+          expandGofileAlbum(url);
           return;
         }
         fetchAlbumApiPage(url, 1, (t) => {
