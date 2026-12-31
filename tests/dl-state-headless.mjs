@@ -21,6 +21,8 @@
 //   6. after finish and after Stop every job blob is null and part bytes are 0
 //   7. an HTML body after the moved-page resolve fails permanently for that
 //      candidate (one attempt, no DL_RETRY_MAX retry loop)
+//   8. a moved-page resolved stream URL retries a transient failure directly
+//      (never re-resolves the original HTML candidate)
 // Requires Chrome (headless) + the BUILT bundle. Not part of npm test.
 import { spawn } from 'node:child_process';
 import { readFileSync, mkdirSync, rmSync } from 'node:fs';
@@ -628,6 +630,55 @@ async function main() {
             && media.log.filter((r) => r.path === '/html/c.jpg' && r.range).length === 1
             && media.log.filter((r) => r.path === '/html/again.jpg' && r.range).length === 1,
           JSON.stringify({ retry: retry, cRange: media.log.filter((r) => r.path === '/html/c.jpg' && r.range).length }));
+      } finally {
+        await closeFx(fx, cdp);
+        await Promise.race([media.close().catch(() => {}), sleep(400)]);
+      }
+    }
+
+    // ===== 8. moved-page resolved stream retries transient failure directly
+    {
+      let streamTries = 0;
+      const pageHtml = (host) => '<!doctype html><html><head><meta property="og:video" content="http://' + host + '/stream/ok.jpg"></head><body>moved page</body></html>';
+      const media = await startMediaServer((req, res, u, rec) => {
+        if (u.pathname === '/html/ok.jpg') {
+          if (req.headers.range) { sendHtml(res, rec, pageHtml(req.headers.host)); return; }
+          if (/image\//.test(req.headers.accept || '')) { sendPng(res, rec); return; }
+          sendHtml(res, rec, pageHtml(req.headers.host));
+          return;
+        }
+        if (u.pathname === '/stream/ok.jpg') {
+          if (!req.headers.range) { sendPng(res, rec); return; }
+          streamTries++;
+          if (streamTries === 1) { rec.status = 500; res.writeHead(500, CORS); res.end('transient'); return; }
+          sendPng(res, rec);
+          return;
+        }
+        rec.status = 404; res.writeHead(404, CORS); res.end('nope');
+      });
+      const fx = await startFixtureServer({
+        pages: 1, perPage: 1,
+        imgUrl: () => 'http://127.0.0.1:' + media.port + '/html/ok.jpg'
+      });
+      try {
+        await openScenario(cdp, fx.url, 1);
+        const t0 = Date.now();
+        await clickDl(cdp);
+        await waitFor(cdp, `window.__xftSaves.length >= 1 && window.__xftSaves[0].entries && window.__xftSaves[0].entries.length === 1`, 12000, 50);
+        await waitFor(cdp, `window.__XFT_DL_FOR_TESTS.state().phase === 'done' && window.__XFT_DL_FOR_TESTS.state().done === 1`, 5000, 50);
+        const elapsed = Date.now() - t0;
+        const fin = await state(cdp);
+        const sv = await saves(cdp);
+        const pageRange = media.log.filter((r) => r.path === '/html/ok.jpg' && r.range);
+        const streamLog = media.log.filter((r) => r.path === '/stream/ok.jpg' && r.range);
+        const job = fin.jobs.find((j) => /ok/.test(j.name)) || {};
+        check('8 moved-page resolved stream URL retries transient failure without re-resolving HTML',
+          fin.done === 1 && fin.fail === 0 && job.movedPage === true && job.state === 'done'
+            && sv.length === 1 && sv[0].entries.length === 1 && /ok\.jpg$/.test(sv[0].entries[0].name)
+            && pageRange.length === 1
+            && streamLog.length === 2 && streamLog[0].status === 500 && streamLog[1].status === 200
+            && elapsed >= 1800 && elapsed < 9000 && (await errs(cdp)).length === 0,
+          JSON.stringify({ elapsed: elapsed, job: job, pageRange: pageRange.length, stream: streamLog.map((r) => ({ st: r.status, range: r.range })), entries: sv[0] && sv[0].entries.map((e) => e.name), errs: await errs(cdp) }));
       } finally {
         await closeFx(fx, cdp);
         await Promise.race([media.close().catch(() => {}), sleep(400)]);

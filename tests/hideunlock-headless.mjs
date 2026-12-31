@@ -87,8 +87,19 @@ const POSTS4 = {
   401: { page: 1, kind: 'article', count: 3, initial: null, blocks: [{ reqs: ['1'], media: ['like-401.png'] }] },
   402: { page: 2, kind: 'post', count: 1, initial: null, blocks: [], plain: ['normal-402.png'] }
 };
-const THREAD_POSTS = { '8801': POSTS, '8802': POSTS2, '8803': POSTS3, '8804': POSTS4 };
-const ALL_POSTS = Object.assign({}, POSTS, POSTS2, POSTS3, POSTS4);
+// Stop-safety scenarios: 8805 live unlock with an original reaction (client
+// delay interrupted -> restored); 8806 fetched page-1 unlock with no original
+// reaction (delayed check-hide interrupted -> note parity, no stale record)
+const POSTS5 = {
+  501: { page: 1, kind: 'article', count: 3, initial: '6',
+    blocks: [{ reqs: ['6'], media: ['hot-501.png'] }, { reqs: ['2'], media: ['love-501.png'] }, { reqs: ['1'], media: ['like-501.png'] }] }
+};
+const POSTS6 = {
+  601: { page: 1, kind: 'article', count: 3, initial: null, blocks: [{ reqs: ['1'], media: ['like-601.png'] }] },
+  602: { page: 2, kind: 'post', count: 1, initial: null, blocks: [], plain: ['normal-602.png'] }
+};
+const THREAD_POSTS = { '8801': POSTS, '8802': POSTS2, '8803': POSTS3, '8804': POSTS4, '8805': POSTS5, '8806': POSTS6 };
+const ALL_POSTS = Object.assign({}, POSTS, POSTS2, POSTS3, POSTS4, POSTS5, POSTS6);
 const state = new Map(Object.entries(ALL_POSTS).map(([id, s]) => [id, s.initial]));
 const log = []; // { m:'POST'|'GET', kind, id, rid?, tokOk?, xrwOk?, jsonOk?, error? }
 
@@ -134,12 +145,17 @@ function pageHtml(n, thread) {
   const threadNo = thread || '8801';
   const ids = Object.keys(ALL_POSTS).filter((id) => ALL_POSTS[id].page === n && THREAD_POSTS[threadNo] && THREAD_POSTS[threadNo][id]);
   const nav = `<nav class="pageNav"><div class="pageNav-inner"><span class="pageNav-page pageNav-page--current">1</span><a href="/threads/8801/page-2" class="pageNav-page">2</a></div></nav>`;
+  // 8805 is a plain 2-page thread (no add-on script): page 1 stays a normal
+  // multi-page thread so opening the panel starts a fetch while the live
+  // unlock cycle is still sleeping in the client delay
+  const plainThread = threadNo === '8805';
+  const showNav = (threadNo === '8801' || plainThread) && n === 1;
   return `<!doctype html><html id="XF" data-template="thread_view_type_article" data-csrf="${TOKEN}" lang="en">
 <head><meta charset="utf-8"><title>hide fixture</title></head>
 <body><div class="p-body"><div class="p-body-inner">
 <div class="p-title"><h1 class="p-title-value">hide fixture</h1></div>
-<script src="/js/xenconcept/hidebbcode/check-reaction.js"></script>
-${threadNo === '8801' && n === 1 ? nav : ''}
+${plainThread ? '' : '<script src="/js/xenconcept/hidebbcode/check-reaction.js"></script>'}
+${showNav ? nav : ''}
 <div class="block">${ids.map(postHtml).join('\n')}</div>
 </div></div></body></html>`;
 }
@@ -152,7 +168,7 @@ function startServer() {
   let delayCheckMs = 0;
   const server = http.createServer((req, res) => {
     const u = new URL(req.url, 'http://127.0.0.1');
-    const pm = u.pathname.match(/^\/threads\/(8801|8802|8803|8804)\/(?:page-(\d+))?\/?$/);
+    const pm = u.pathname.match(/^\/threads\/(8801|8802|8803|8804|8805|8806)\/(?:page-(\d+))?\/?$/);
     if (req.method === 'GET' && pm) {
       pagesHit.push(pm[1] + ':' + Math.max(1, parseInt(pm[2] || '1', 10)));
       res.setHeader('content-type', 'text/html; charset=utf-8');
@@ -511,6 +527,118 @@ async function main() {
       !!hu301 && Array.isArray(hu301.rids) && hu301.rids.includes('2') && hu301.rids.includes('1'), JSON.stringify(hu301));
     const errsR = await ev(cdp, `window.__xftErrs || []`);
     check('refresh during live unlock: no uncaught page errors/rejections', Array.isArray(errsR) && errsR.length === 0, JSON.stringify(errsR));
+
+    // ---- S1: Stop during a delayed live unlock (original reaction restored) ----
+    state.set('501', '6');
+    setFailCheckAll(false);
+    setDelayReact(0);
+    setDelayCheck(0);
+    log.length = 0;
+    await cdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/threads/8805/` });
+    await sleep(1200);
+    await ev(cdp, `localStorage.setItem('xft_xfThreadTools:settings', JSON.stringify({ autoFetch: 1, delayMs: 4000, rowCap: 500, chunkSize: 50 })); true`);
+    const injS1 = await cdp.send('Runtime.evaluate', { expression: inject });
+    if (injS1.exceptionDetails) console.log('INJECTS1 EXCEPTION:', JSON.stringify((injS1.exceptionDetails.exception || {}).description || '').slice(0, 600));
+    let edgeS1 = false;
+    for (let i = 0; i < 40; i++) {
+      edgeS1 = await ev(cdp, `!!document.getElementById('xft-edge-btn')`);
+      if (edgeS1) break;
+      await sleep(200);
+    }
+    let ii = 0;
+    for (let i = 0; i < 80; i++) {
+      ii = log.filter((l) => l.kind === 'react' && l.id === '501' && l.rid === '2').length;
+      if (ii >= 1) break;
+      await sleep(50);
+    }
+    check('S1 live unlock switched reaction and is sleeping in the client delay', edgeS1 === true && ii === 1, JSON.stringify(log.filter((l) => l.id === '501')));
+    await ev(cdp, `(() => { const b = document.getElementById('xft-edge-btn'); if (b) b.click(); return true; })()`);
+    let stopReadyS1 = false;
+    for (let i = 0; i < 120; i++) {
+      stopReadyS1 = await ev(cdp, `(() => { const b = [...document.querySelectorAll('#xft-panel .xft-head button')].find((x) => x.textContent.trim() === 'Stop'); return !!(b && !b.disabled && getComputedStyle(b).display !== 'none'); })()`);
+      if (stopReadyS1) break;
+      await sleep(50);
+    }
+    check('S1 Stop button enabled while fetch waits on delayed live unlock', stopReadyS1 === true, 'ready=' + stopReadyS1);
+    const tStopS1 = Date.now();
+    await ev(cdp, `(() => { const b = [...document.querySelectorAll('#xft-panel .xft-head button')].find((x) => x.textContent.trim() === 'Stop'); if (b) b.click(); return true; })()`);
+    let stopDoneS1 = false;
+    for (let i = 0; i < 100; i++) {
+      stopDoneS1 = await ev(cdp, `(() => { const b = [...document.querySelectorAll('#xft-panel .xft-head button')].find((x) => x.textContent.trim() === 'Stop'); return !b || b.disabled || getComputedStyle(b).display === 'none'; })()`);
+      if (stopDoneS1 && state.get('501') === '6') break;
+      await sleep(50);
+    }
+    const settleS1 = Date.now() - tStopS1;
+    await sleep(250);
+    const reactS1 = log.filter((l) => l.kind === 'react' && l.id === '501').map((l) => l.rid);
+    const checkS1 = log.filter((l) => l.kind === 'check' && l.id === '501');
+    const recsS1 = await ev(cdp, READ_RECS);
+    const r501 = recsS1.find((r) => String(r.postId) === '501') || {};
+    const imgs501 = (r501.images || []).map((u) => (u.match(/[^/]+$/) || [''])[0]);
+    check('S1 Stop during delayed live unlock settles promptly, restores reaction, no stale writes',
+      stopDoneS1 === true && settleS1 < 2500 && state.get('501') === '6'
+        && JSON.stringify(reactS1) === JSON.stringify(['2', '6']) && checkS1.length === 0
+        && !pagesHit.includes('8805:2')
+        && !imgs501.some((x) => /love-501|like-501/.test(x)) && !r501.hideUnlocked
+        && (await ev(cdp, `window.__xftErrs || []`)).length === 0,
+      JSON.stringify({ settle: settleS1, state: state.get('501'), react: reactS1, checks: checkS1, pagesHit: pagesHit.filter((x) => /^8805/.test(x)), imgs: imgs501, hideUnlocked: r501.hideUnlocked || null }));
+
+    // ---- S2: Stop during delayed fetched-page check-hide (no prior reaction) ----
+    state.set('601', null);
+    setFailCheckAll(false);
+    setDelayReact(0);
+    setDelayCheck(2500);
+    log.length = 0;
+    await cdp.send('Page.navigate', { url: `http://127.0.0.1:${port}/threads/8806/page-2/` });
+    await sleep(1200);
+    await ev(cdp, `localStorage.setItem('xft_xfThreadTools:settings', JSON.stringify({ autoFetch: 1, delayMs: 0, rowCap: 500, chunkSize: 50 })); true`);
+    const injS2 = await cdp.send('Runtime.evaluate', { expression: inject });
+    if (injS2.exceptionDetails) console.log('INJECTS2 EXCEPTION:', JSON.stringify((injS2.exceptionDetails.exception || {}).description || '').slice(0, 600));
+    let edgeS2 = false;
+    for (let i = 0; i < 40; i++) {
+      edgeS2 = await ev(cdp, `!!document.getElementById('xft-edge-btn')`);
+      if (edgeS2) break;
+      await sleep(200);
+    }
+    check('S2 fetched-unlock stop scenario boots on page 2', edgeS2 === true, 'edge=' + edgeS2);
+    await ev(cdp, `(() => { const b = document.getElementById('xft-edge-btn'); if (b) b.click(); return true; })()`);
+    let sawCheckS2 = false;
+    for (let i = 0; i < 120; i++) {
+      sawCheckS2 = log.some((l) => l.kind === 'check' && l.id === '601');
+      if (sawCheckS2) break;
+      await sleep(50);
+    }
+    let stopReadyS2 = false;
+    for (let i = 0; i < 40; i++) {
+      stopReadyS2 = await ev(cdp, `(() => { const b = [...document.querySelectorAll('#xft-panel .xft-head button')].find((x) => x.textContent.trim() === 'Stop'); return !!(b && !b.disabled && getComputedStyle(b).display !== 'none'); })()`);
+      if (stopReadyS2) break;
+      await sleep(50);
+    }
+    check('S2 fetched unlock reached delayed check-hide with Stop enabled', sawCheckS2 === true && stopReadyS2 === true, JSON.stringify({ sawCheck: sawCheckS2, ready: stopReadyS2, log: log }));
+    const tStopS2 = Date.now();
+    await ev(cdp, `(() => { const b = [...document.querySelectorAll('#xft-panel .xft-head button')].find((x) => x.textContent.trim() === 'Stop'); if (b) b.click(); return true; })()`);
+    let stopDoneS2 = false;
+    for (let i = 0; i < 100; i++) {
+      stopDoneS2 = await ev(cdp, `(() => { const b = [...document.querySelectorAll('#xft-panel .xft-head button')].find((x) => x.textContent.trim() === 'Stop'); return !b || b.disabled || getComputedStyle(b).display === 'none'; })()`);
+      if (stopDoneS2) break;
+      await sleep(50);
+    }
+    const settleS2 = Date.now() - tStopS2;
+    await sleep(300);
+    const reactS2 = log.filter((l) => l.kind === 'react' && l.id === '601').map((l) => l.rid);
+    const checkS2 = log.filter((l) => l.kind === 'check' && l.id === '601').length;
+    const recsS2 = await ev(cdp, READ_RECS);
+    const r601s = recsS2.filter((r) => String(r.postId) === '601');
+    const leakedS2 = r601s.some((r) => (r.images || []).some((u) => /like-601\.png$/.test(u)));
+    const noteS2 = await ev(cdp, `(() => { const n = document.querySelector('#xft-panel .xft-note'); return n ? { vis: getComputedStyle(n).display !== 'none', text: n.textContent } : null; })()`);
+    check('S2 Stop during delayed fetched unlock settles promptly, sets left-active note, no stale writes',
+      stopDoneS2 === true && settleS2 < 1800 && state.get('601') === '1'
+        && JSON.stringify(reactS2) === JSON.stringify(['1']) && checkS2 === 1
+        && !leakedS2 && r601s.length === 0
+        && !!noteS2 && noteS2.vis && /required reaction was left active/.test(noteS2.text)
+        && (await ev(cdp, `window.__xftErrs || []`)).length === 0,
+      JSON.stringify({ settle: settleS2, state: state.get('601'), react: reactS2, checks: checkS2, r601: r601s, note: noteS2, errs: await ev(cdp, `window.__xftErrs || []`) }));
+    setDelayCheck(0);
 
     // ---- revisit 8801: cached unlock coverage must skip reaction churn ----
     setFailCheckAll(false);
