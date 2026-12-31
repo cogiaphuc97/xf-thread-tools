@@ -20,7 +20,7 @@ Everything runs client-side. No admin access and no server are required.
 
 - Four-column virtualized grid of images, videos, and embeds, with **All**, **Image**, **Video**, and **Album** sub-tabs and live counts.
 - **Group** menu: `flat`, `post`, `page`, or `user`.
-- **Sort** menu (Default / Latest / Reactions) governs media and links. Latest walks pages newest → oldest: the background fetch and Resume load the newest pages first and arriving pages append below the existing grid rows instead of shifting them; switching to Latest mid-fetch restarts the remaining pages newest-first.
+- **Sort** menu (Default / Latest / Reactions) governs media and links. Latest walks pages newest → oldest: the auto-fetch and Resume load the newest pages first and arriving pages append below the existing grid rows instead of shifting them; switching to Latest mid-fetch restarts the remaining pages newest-first.
 - **Search media or user…** box plus **User** and **Host** filter menus; filters also apply to bulk downloads.
 - Selection checkboxes, Shift-click ranges, and a fullscreen viewer with filmstrip.
 - Preview thumbnails are fetched once, downscaled, and cached (memory LRU + IndexedDB LRU) with a loading gate and broken/stalled item handling.
@@ -56,7 +56,8 @@ Everything runs client-side. No admin access and no server are required.
 
 - IndexedDB cache has a configurable byte cap (100 MB default), accurate post/thumbnail usage accounting, and an Advanced settings row showing `Cache: … (posts … · thumbs …)` with a two-step **Clear cache** / **Confirm clear** action.
 - Stale cache records from an older extraction version are discarded and refetched automatically.
-- Settings has **Auto-fetch page limit (0 = all)**: `0` keeps the full background fetch; a positive value limits automatic background fetching to the first `N` pages in the active sort's fetch order (`1..N` for Default/Reactions, the newest `N` pages for Latest), leaves the thread marked partial with a limit notice, and does not loop on reopen. **Resume** and the sort path fetch the remaining pages without the limit.
+- Thread pages are not fetched on page load. With **Auto fetch on panel open** enabled (default), the first time the drawer opens the automatic fetch starts (in the active sort's order and within the page limit); it never repeats on later opens after a Stop or partial. With the setting off, only **Refresh**, **Resume**, and **Sort** fetch.
+- Settings has **Auto-fetch page limit (0 = all)**: `0` keeps the full fetch; a positive value limits automatic fetching to the first `N` pages in the active sort's fetch order (`1..N` for Default/Reactions, the newest `N` pages for Latest), leaves the thread marked partial with a limit notice, and does not loop on reopen. **Resume** and the sort path fetch the remaining pages without the limit.
 - Hide-bbcode sites always stay on page 1 regardless of the auto-fetch limit.
 
 ## Install
@@ -81,8 +82,8 @@ Settings are one JSON object stored in Tampermonkey key `xfThreadTools:settings`
 | `chunkSize` | `50` | Sorted posts rendered per chunk. |
 | `rowCap` | `500` | Panel rows rendered per step before "show more". |
 | `capBytes` | `104857600` | IndexedDB persistence cap in bytes; past it, new data stays in memory only. |
-| `autoFetch` | `1` | `1` = fetch the thread in background on page load; `0` = wait for panel/Sort/Refresh. |
-| `autoFetchMaxPages` | `0` | `0` = background auto-fetch may fetch all pages; `>0` caps auto-fetch at that page count (the newest pages when `mediaOrder` is `latest`). Resume and Sort always fetch the rest. Non-negative integer; invalid/negative values load as `0`. |
+| `autoFetch` | `1` | `1` = start fetching the thread when the panel/drawer is first opened; `0` = wait for Refresh/Resume/Sort. Opening a thread alone requests no thread pages. |
+| `autoFetchMaxPages` | `0` | `0` = auto-fetch may fetch all pages; `>0` caps auto-fetch at that page count (the newest pages when `mediaOrder` is `latest`). Resume and Sort always fetch the rest. Non-negative integer; invalid/negative values load as `0`. |
 | `sukebeiSearch` | `1` | `1` = show the per-post torrent-search bar on posts carrying media codes; `0` = off. |
 | `basePath` | `""` | Thread-route subpath override (`"/forum"` style) for exotic mounts; blank auto-detects from the current URL. |
 | `forceAnimations` | `0` | `1` = run UI animations even under `prefers-reduced-motion`. |
@@ -133,7 +134,7 @@ The `post` selector matches both stock posts and article-view starter posts (`ar
 
 ## Politeness
 
-Fetching a full thread means downloading every page. Requests are strictly sequential with `delayMs` between pages, cancellable with **Stop**, bounded by retries with backoff, and cached per thread in IndexedDB. Revisits issue no page requests until **Refresh** (unless cache is stale, incomplete, or auto-fetch was cut short by a limit and you press **Resume**). Use a `delayMs` that respects the forum's terms and do not lower it on forums you do not operate.
+Fetching a full thread means downloading every page. Opening a thread issues no thread-page requests; fetching starts when the drawer opens (if auto-fetch is on) or when **Refresh**, **Resume**, or **Sort** is clicked. Requests are strictly sequential with `delayMs` between pages, cancellable with **Stop**, bounded by retries with backoff, and cached per thread in IndexedDB. Revisits issue no page requests until **Refresh** (unless cache is stale, incomplete, or auto-fetch was cut short by a limit and you press **Resume**). Use a `delayMs` that respects the forum's terms and do not lower it on forums you do not operate.
 
 ## Development
 

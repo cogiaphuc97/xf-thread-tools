@@ -136,7 +136,7 @@ async function main() {
     const booted = await ev(cdp, `!!document.getElementById('xft-edge-btn')`);
     check('subpath route boots the script', booted === true, booted ? 'edge btn present' : 'no edge btn');
 
-    // open the panel; the autoFetch background walk (boot kick) fetches the
+    // open the panel; the first drawer open kicks the auto-fetch walk for the
     // remaining pages — panel-open ensure(false) alone would stop at the
     // live-page partial by design
     await ev(cdp, `document.getElementById('xft-edge-btn').click(); true`);

@@ -138,6 +138,8 @@ async function main() {
     // 2) enable autoFetch and inject again: stale meta/records must be dropped
     await ev(cdp, `localStorage.setItem('xft_xfThreadTools:settings', JSON.stringify({ autoFetch: 1, delayMs: 20, rowCap: 500, chunkSize: 50 })); true`);
     await inject(cdp, bundle);
+    for (let i = 0; i < 200 && !(await ev(cdp, `!!document.getElementById('xft-edge-btn')`)); i++) await sleep(10);
+    await ev(cdp, `document.getElementById('xft-edge-btn').click(); true`); // 0.52.3: auto-fetch kicks on first open
     let meta = null;
     let staleGone = false;
     let fetched2 = 0;

@@ -110,19 +110,27 @@ async function main() {
     const resumeInfo = () => ev(cdp, `(() => { const b = [...document.querySelectorAll('#xft-panel .xft-head button')].find((x) => /Resume/.test(x.textContent)); return b ? { disp: getComputedStyle(b).display, disabled: b.disabled } : null; })()`);
     const progressText = () => ev(cdp, `(document.querySelector('#xft-panel .xft-progress') || { textContent: '' }).textContent.trim()`);
     const pageKey = (n) => n <= 1 ? '/threads/777/' : '/threads/777/page-' + n;
-    const nav = async (url, settings, beforeInject) => {
+    const nav = async (url, settings, beforeInject, open) => {
       await cdp.send('Page.navigate', { url });
       await sleep(1500);
       await ev(cdp, `localStorage.setItem('xft_xfThreadTools:settings', JSON.stringify(${JSON.stringify(settings)})); true`);
       if (beforeInject) await ev(cdp, beforeInject);
       await inject();
-      await openPanel();
+      if (open !== false) await openPanel();
     };
     const base = { autoFetch: 1, delayMs: 20, rowCap: 500, mediaGroup: 'flat' };
 
     // 1) limit 1: only page 1 is present, partial note + Resume visible, meta incomplete
+    // 0.52.3: opening the thread alone must not fetch; the first drawer open kicks it.
     await fxLimit.reset();
-    await nav(fxLimit.url, Object.assign({}, base, { autoFetchMaxPages: 1 }));
+    await nav(fxLimit.url, Object.assign({}, base, { autoFetchMaxPages: 1 }), null, false);
+    await sleep(900);
+    const idleStats = await fxLimit.stats();
+    const idleProg = await progressText();
+    check('opening a thread alone requests no script pages (auto-fetch waits for first drawer open)',
+      !idleStats[pageKey(2)] && !idleStats[pageKey(3)] && !/^Page /.test(idleProg),
+      JSON.stringify({ stats: idleStats, prog: idleProg }));
+    await openPanel();
     const meta1 = await waitMeta((m) => m.pagesDone.indexOf(1) >= 0 && m.fetchedAt > 0, 5000);
     await sleep(300);
     let st = await fxLimit.stats();

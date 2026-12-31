@@ -984,16 +984,16 @@ async function phaseMain() {
     const stored = () => ev(cdp, `JSON.parse(localStorage.getItem('xft_xfThreadTools:settings'))`);
     await ac('AC-S2-6', 'a 0.30.0 settings object (numeric 1/0 flags) loads with every value preserved', async () => {
       await gear();
-      const r = await ev(cdp, `({ delay: ${setRow('Fetch delay (ms)')}.querySelector('input').value, rows: ${setRow('Panel row cap (Links)')}.querySelector('input').value, auto: ${setRow('Auto fetch on load')}.querySelector('input').checked, group: ${setRow('Auto fetch on load')}.closest('.xft-settings') !== null, advOpen: document.querySelector('#xft-panel .xft-set-adv').open })`);
+      const r = await ev(cdp, `({ delay: ${setRow('Fetch delay (ms)')}.querySelector('input').value, rows: ${setRow('Panel row cap (Links)')}.querySelector('input').value, auto: ${setRow('Auto fetch on panel open')}.querySelector('input').checked, group: ${setRow('Auto fetch on panel open')}.closest('.xft-settings') !== null, advOpen: document.querySelector('#xft-panel .xft-set-adv').open })`);
       return r.delay === '60' && r.rows === '500' && r.auto === true && r.advOpen === false ? true : r;
     });
     await ac('AC-S2-7', 'toggling a flag and saving stores the number 1 or 0', async () => {
-      await ev(cdp, `${setRow('Auto fetch on load')}.querySelector('input').click(); true`);
+      await ev(cdp, `${setRow('Auto fetch on panel open')}.querySelector('input').click(); true`);
       await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-set-foot button')].find((b) => b.textContent.trim() === 'Save').click(); true`); await sleep(400);
       const s1 = await stored();
       await gear();
-      const shown = await ev(cdp, `${setRow('Auto fetch on load')}.querySelector('input').checked`);
-      await ev(cdp, `${setRow('Auto fetch on load')}.querySelector('input').click(); true`);
+      const shown = await ev(cdp, `${setRow('Auto fetch on panel open')}.querySelector('input').checked`);
+      await ev(cdp, `${setRow('Auto fetch on panel open')}.querySelector('input').click(); true`);
       await ev(cdp, `[...document.querySelectorAll('#xft-panel .xft-set-foot button')].find((b) => b.textContent.trim() === 'Save').click(); true`); await sleep(400);
       const s2 = await stored();
       return s1.autoFetch === 0 && shown === false && s2.autoFetch === 1 ? true : { s1: s1.autoFetch, shown, s2: s2.autoFetch };

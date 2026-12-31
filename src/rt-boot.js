@@ -399,17 +399,8 @@
       attachRepliesButtons();
       applySukebeiSetting();
       hideLiveUnlockStart(); // reaction-gated hidden sections on the current page
-      // background full-thread fetch: starts on page load, resumes partials,
-      // never waits for the user to open the panel (setting: autoFetch).
-      // A page limit caps the auto run; an already-paused limited thread
-      // (every page 1..limit cached) starts nothing — Resume/Sort fetch the rest.
-      if (settings.autoFetch && !hub.meta.complete && !currentRun) {
-        const autoLimit = settings.autoFetchMaxPages || 0;
-        let needsAuto = autoLimit === 0;
-        if (autoLimit > 0) {
-          const autoPages = fetchPageList(hub.meta.pageCount, autoLimit, settings.mediaOrder === 'latest');
-          for (const n of autoPages) if (!hub.pagesDone.has(n)) { needsAuto = true; break; }
-        }
-        if (needsAuto) startFetchRun(false, settings.autoFetchMaxPages);
-      }
+      // Full-thread auto-fetch is deferred until the panel is first opened
+      // (setPanelOpen -> autoFetchOnPanelOpen): visiting a thread issues no
+      // script page requests and cannot trip rate limits unless the user
+      // actually opens the media drawer.
     })();

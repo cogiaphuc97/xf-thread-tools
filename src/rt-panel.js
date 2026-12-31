@@ -68,6 +68,7 @@
       panel.ui({ open });
       if (open) {
         rowLimit = settings.rowCap;
+        autoFetchOnPanelOpen(); // lazy auto-fetch: starts on the first drawer open only
         renderPanelBody();
         ensure(false);
       }

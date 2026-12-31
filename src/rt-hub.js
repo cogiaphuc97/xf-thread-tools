@@ -21,4 +21,5 @@
     let sorterPending = false;
     let seededPage = -1;             // page number seeded from the live DOM
     let currentRun = null;
+    let panelAutoFetchDone = false;  // first drawer open already decided the auto-fetch
 

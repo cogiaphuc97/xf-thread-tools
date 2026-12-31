@@ -144,6 +144,22 @@
       return currentRun;
     }
 
+    // First drawer open: the ONLY automatic fetch trigger. Page load/seed
+    // issues no script requests (avoids rate limits on threads the user never
+    // inspects); later opens stay hands-off after a Stop/partial.
+    function autoFetchOnPanelOpen() {
+      if (panelAutoFetchDone) return;
+      panelAutoFetchDone = true;
+      if (!settings.autoFetch || hub.meta.complete || currentRun || hub.fetchRunning) return;
+      const autoLimit = settings.autoFetchMaxPages || 0;
+      let needsAuto = autoLimit === 0;
+      if (autoLimit > 0) {
+        const autoPages = fetchPageList(hub.meta.pageCount, autoLimit, settings.mediaOrder === 'latest');
+        for (const n of autoPages) if (!hub.pagesDone.has(n)) { needsAuto = true; break; }
+      }
+      if (needsAuto) startFetchRun(false, settings.autoFetchMaxPages);
+    }
+
     // Sort menu flip during a fetch: abort the current page walk and queue a
     // resume so cached pages skip and the remaining ones arrive newest-first
     // (or oldest-first when returning to Default/Reactions).

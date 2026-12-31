@@ -61,7 +61,7 @@
       const general = uiEl({ tag: 'div', className: 'xft-set-group' });
       const advRows = [];
 
-      const inAuto = mkCheck(general, 'Auto fetch on load', settings.autoFetch).inp;
+      const inAuto = mkCheck(general, 'Auto fetch on panel open', settings.autoFetch).inp;
       const inAutoMax = mkField(general, 'Auto-fetch page limit (0 = all)', settings.autoFetchMaxPages).inp;
       const inAnim = mkCheck(general, 'Force animations', settings.forceAnimations).inp;
       const inSuk = mkCheck(general, 'Torrent search on posts', settings.sukebeiSearch).inp;

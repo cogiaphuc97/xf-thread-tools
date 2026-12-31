@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.52.2
+// @version      0.52.3
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links).
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -39,8 +39,8 @@
     chunkSize: 50,               // sorted-view render chunk
     rowCap: 500,                 // panel rows rendered before "show more" (Links tab)
     capBytes: DEFAULT_CAP_BYTES, // IndexedDB persistence cap
-    autoFetch: 1,                // 1 = fetch the thread in background on page load
-    autoFetchMaxPages: 0,        // 0 = auto-fetch all pages; >0 caps background auto-fetch at this page count (Resume/Sort fetch the rest)
+    autoFetch: 1,                // 1 = start fetching the thread when the panel/drawer is first opened
+    autoFetchMaxPages: 0,        // 0 = auto-fetch all pages; >0 caps auto-fetch at this page count (Resume/Sort fetch the rest)
     sukebeiSearch: 1,            // 1 = a per-post torrent-search bar on posts whose text carries media codes
     basePath: '',                // '' = auto-detect the subpath the thread route sits under; '/forum' style override for exotic mounts
     forceAnimations: 0,          // 1 = run UI animations even under prefers-reduced-motion
@@ -4515,6 +4515,7 @@
       let sorterPending = false;
       let seededPage = -1;             // page number seeded from the live DOM
       let currentRun = null;
+      let panelAutoFetchDone = false;  // first drawer open already decided the auto-fetch
       function orderedRecords() {
         const arr = Array.from(hub.records.values());
         arr.sort((a, b) => (a.pageN - b.pageN) || (a.seq - b.seq));
@@ -5504,6 +5505,22 @@
           }
         });
         return currentRun;
+      }
+
+      // First drawer open: the ONLY automatic fetch trigger. Page load/seed
+      // issues no script requests (avoids rate limits on threads the user never
+      // inspects); later opens stay hands-off after a Stop/partial.
+      function autoFetchOnPanelOpen() {
+        if (panelAutoFetchDone) return;
+        panelAutoFetchDone = true;
+        if (!settings.autoFetch || hub.meta.complete || currentRun || hub.fetchRunning) return;
+        const autoLimit = settings.autoFetchMaxPages || 0;
+        let needsAuto = autoLimit === 0;
+        if (autoLimit > 0) {
+          const autoPages = fetchPageList(hub.meta.pageCount, autoLimit, settings.mediaOrder === 'latest');
+          for (const n of autoPages) if (!hub.pagesDone.has(n)) { needsAuto = true; break; }
+        }
+        if (needsAuto) startFetchRun(false, settings.autoFetchMaxPages);
       }
 
       // Sort menu flip during a fetch: abort the current page walk and queue a
@@ -9696,7 +9713,7 @@
         const general = uiEl({ tag: 'div', className: 'xft-set-group' });
         const advRows = [];
 
-        const inAuto = mkCheck(general, 'Auto fetch on load', settings.autoFetch).inp;
+        const inAuto = mkCheck(general, 'Auto fetch on panel open', settings.autoFetch).inp;
         const inAutoMax = mkField(general, 'Auto-fetch page limit (0 = all)', settings.autoFetchMaxPages).inp;
         const inAnim = mkCheck(general, 'Force animations', settings.forceAnimations).inp;
         const inSuk = mkCheck(general, 'Torrent search on posts', settings.sukebeiSearch).inp;
@@ -10411,6 +10428,7 @@
         panel.ui({ open });
         if (open) {
           rowLimit = settings.rowCap;
+          autoFetchOnPanelOpen(); // lazy auto-fetch: starts on the first drawer open only
           renderPanelBody();
           ensure(false);
         }
@@ -11075,19 +11093,10 @@
         attachRepliesButtons();
         applySukebeiSetting();
         hideLiveUnlockStart(); // reaction-gated hidden sections on the current page
-        // background full-thread fetch: starts on page load, resumes partials,
-        // never waits for the user to open the panel (setting: autoFetch).
-        // A page limit caps the auto run; an already-paused limited thread
-        // (every page 1..limit cached) starts nothing — Resume/Sort fetch the rest.
-        if (settings.autoFetch && !hub.meta.complete && !currentRun) {
-          const autoLimit = settings.autoFetchMaxPages || 0;
-          let needsAuto = autoLimit === 0;
-          if (autoLimit > 0) {
-            const autoPages = fetchPageList(hub.meta.pageCount, autoLimit, settings.mediaOrder === 'latest');
-            for (const n of autoPages) if (!hub.pagesDone.has(n)) { needsAuto = true; break; }
-          }
-          if (needsAuto) startFetchRun(false, settings.autoFetchMaxPages);
-        }
+        // Full-thread auto-fetch is deferred until the panel is first opened
+        // (setPanelOpen -> autoFetchOnPanelOpen): visiting a thread issues no
+        // script page requests and cannot trip rate limits unless the user
+        // actually opens the media drawer.
       })();
   }
 // UMD export of the pure functions for node:test (no DOM / GM usage in them).

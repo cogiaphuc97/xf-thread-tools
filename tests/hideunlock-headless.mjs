@@ -285,6 +285,7 @@ async function main() {
       await sleep(200);
     }
     check('script boots on thread_view_type_article (edge button injected)', edge === true, 'edge=' + edge);
+    await ev(cdp, `(() => { const b = document.getElementById('xft-edge-btn'); if (b) b.click(); return true; })()`); // 0.52.3: auto-fetch starts on first drawer open
 
     // wait for: article starter post seeded on live page, page 2 fetched,
     // every locked post unlocked + extracted + restored
