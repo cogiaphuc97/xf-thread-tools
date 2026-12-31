@@ -394,7 +394,7 @@ input.xft-set-check:focus-visible{outline:none;box-shadow:var(--xft-focus-soft)}
 #xft-viewer.xft-vclose{animation:xft-out var(--xft-dur-fast) var(--xft-ease-in) both}
 .xft-viewer-bar{display:flex;gap:var(--xft-sp-4);align-items:center;color:hsl(var(--xft-c-on-scrim));font-size:var(--xft-fs-xs);height:var(--xft-size-xl);flex:none;white-space:nowrap;max-width:98vw;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;padding:0 var(--xft-sp-5);border:1px solid hsl(var(--xft-c-on-scrim)/.12);border-radius:var(--xft-r-lg);background:hsl(var(--xft-c-on-scrim)/.06);box-shadow:var(--xft-elev-2)}
 .xft-viewer-bar>span:first-child{font-family:var(--xft-font-mono);font-size:var(--xft-fs-2xs);color:hsl(var(--xft-c-on-scrim)/.7);font-variant-numeric:tabular-nums}
-.xft-viewer-bar>span:nth-child(2){flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;font-family:var(--xft-font-mono);font-size:var(--xft-fs-2xs)}
+.xft-viewer-bar>span:first-child{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;font-family:var(--xft-font-mono);font-size:var(--xft-fs-2xs)}
 #xft-viewer .xft-btn{height:var(--xft-size-md);padding:0 var(--xft-sp-4);border-radius:var(--xft-r-sm);background:hsl(var(--xft-c-on-scrim)/.14);color:hsl(var(--xft-c-on-scrim));border:1px solid hsl(var(--xft-c-on-scrim)/.2);box-shadow:none;font-size:var(--xft-fs-2xs);gap:var(--xft-sp-3)}
 #xft-viewer .xft-btn:hover{background:hsl(var(--xft-c-on-scrim)/.24);color:hsl(var(--xft-c-on-scrim))}
 #xft-viewer .xft-btn:disabled{opacity:.4}
@@ -490,6 +490,7 @@ article.xf-fetched{border:1px solid color-mix(in srgb,currentColor 18%,transpare
    (or the neutral fixture marker) are hidden, and never any #xft-* node. The
    root attribute also restores page scroll when the host locked body/html. */
 html[data-xft-tk-nowall="1"] [data-xft-tk-login="1"]:not([id^="xft-"]),
+html[data-xft-tk-nowall="1"] [data-xft-tk-hide="1"]:not([id^="xft-"]){display:none!important}
 html[data-xft-tk-nowall="1"] [role="dialog"][aria-modal="true"]:has(form input[type="password"]):not([id^="xft-"]),
 html[data-xft-tk-nowall="1"] [role="dialog"][aria-modal="true"]:has(form input[name="username"]):not([id^="xft-"]),
 html[data-xft-tk-nowall="1"] [role="dialog"][aria-modal="true"]:has(form input[autocomplete="username"]):not([id^="xft-"]){display:none!important}

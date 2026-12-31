@@ -81,7 +81,7 @@ const tkDlUi = {
 };
 
 function tkDlIsLocal() {
-  return typeof location !== 'undefined' && /^(localhost|127\.)/.test(String(location.hostname || ''));
+  return typeof location !== 'undefined' && /^(localhost|127\.0\.0\.1)$/.test(String(location.hostname || ''));
 }
 
 function tkDlCfg() {
@@ -107,6 +107,20 @@ function tkDlConfigPatch(patch) {
 
 function tkDlMB(n) {
   return ((Number(n) || 0) / 1048576).toFixed(1) + ' MB';
+}
+
+function tkDlCleanUrl(u) {
+  if (typeof u !== 'string') return '';
+  const s = u.trim();
+  if (!s) return '';
+  try {
+    const p = new URL(s);
+    if (p.protocol !== 'http:' && p.protocol !== 'https:') return '';
+    if (p.username || p.password) return '';
+    return s;
+  } catch (e) {
+    return '';
+  }
 }
 
 function tkDlUrlOrigin(url) {
@@ -165,6 +179,7 @@ function tkDlValidateBytes(u8) {
   if (!u8 || !u8.length) return 'empty response';
   const n = Math.min(u8.length, 64);
   let i = 0;
+  if (u8.length >= 3 && u8[0] === 0xef && u8[1] === 0xbb && u8[2] === 0xbf) i = 3;
   while (i < n && (u8[i] === 0x20 || u8[i] === 0x09 || u8[i] === 0x0a || u8[i] === 0x0d)) i++;
   if (i < n && u8[i] === 0x3c) return 'HTML response';
   return '';
@@ -766,9 +781,13 @@ function tkDlStream(job, ctx, url, cb) {
       if (setTotal && total > 0) job.total = total;
       const d = Math.max(0, loaded - prev);
       prev = loaded;
-      if (d > 0) {
-        job.loaded = (job.loaded || 0) + d;
-        tkDlSpeedWin.push({ t: performance.now(), b: d });
+      const cur = job.loaded || 0;
+      const cap = job.total > 0 ? job.total : Infinity;
+      const next = Math.min(cap, cur + d);
+      const add = Math.max(0, next - cur);
+      if (add > 0) {
+        job.loaded = next;
+        tkDlSpeedWin.push({ t: performance.now(), b: add });
         tkDlDashTick();
       }
     };
@@ -845,16 +864,37 @@ function tkDlStream(job, ctx, url, cb) {
     const plan = dlChunkPlan(total, cfg.chunkParts, cfg.chunkMin);
     if (!plan.length) { done({ why: 'empty response', status: 0, cls: 'perm' }); return; }
     job.total = total;
-    if (plan.length === 1 && r.blob.size === total) {
-      finishSuccess(r.blob, r.headers, 206);
+    job.loaded = Math.min(job.loaded || 0, total);
+    const probeBlob = r.blob;
+    const probeLen = probeBlob ? probeBlob.size : 0;
+    if (probeLen <= 0 || probeLen > total) {
+      done({ why: 'part size mismatch', status: 0, cls: 'trans' });
       return;
     }
-    const firstSpan = plan[0][1] - plan[0][0] + 1;
-    const reuse = plan[0][0] === 0 && r.blob.size === firstSpan;
-    const parts = new Array(plan.length);
-    let left = plan.length;
+    if (probeLen === total) {
+      finishSuccess(probeBlob, r.headers, 206);
+      return;
+    }
+    // Reuse the probe body as the prefix of byte 0..total-1 and fetch only
+    // the uncovered remainder of each planned part. This avoids discarding
+    // the probe (part0 != chunkMin) and avoids re-requesting a whole single-
+    // part file when chunkMin <= total <= 2*chunkMin.
+    const need = [];
+    for (let pi = 0; pi < plan.length; pi++) {
+      let ps = plan[pi][0];
+      const pe = plan[pi][1];
+      if (pe < probeLen) continue;
+      if (ps < probeLen) ps = probeLen;
+      if (ps > pe) continue;
+      need.push({ s: ps, e: pe });
+    }
+    if (!need.length) {
+      finishSuccess(probeBlob, r.headers, 206);
+      return;
+    }
+    const results = new Array(need.length);
+    let left = need.length;
     let dead = false;
-    if (reuse) { parts[0] = r.blob; left--; }
     const finishParts = (res) => {
       if (doneCalled) return;
       dead = true;
@@ -866,15 +906,10 @@ function tkDlStream(job, ctx, url, cb) {
         try { h.abort(); } catch (e) { /* ignore */ }
       }
     };
-    if (left === 0) {
-      dead = true;
-      finishSuccess(new Blob(parts), r.headers, 206);
-      return;
-    }
-    const runPart = (i) => {
+    const runSeg = (i) => {
       if (dead || !alive()) return;
-      const s = plan[i][0];
-      const e = plan[i][1];
+      const s = need[i].s;
+      const e = need[i].e;
       tkDlConnFetch(ctx, origin, url, {
         range: [s, e],
         noRef: noRefMode,
@@ -906,13 +941,13 @@ function tkDlStream(job, ctx, url, cb) {
             finishParts({ why: 'part size mismatch', status: 0, cls: 'trans' });
             return;
           }
-          parts[i] = rr.blob;
+          results[i] = rr.blob;
           if (--left === 0) {
             dead = true;
-            let sum = 0;
+            let sum = probeLen;
             let okAll = true;
-            for (let k = 0; k < plan.length; k++) {
-              const b = parts[k];
+            for (let k = 0; k < results.length; k++) {
+              const b = results[k];
               if (!b) okAll = false;
               else sum += b.size;
             }
@@ -920,7 +955,7 @@ function tkDlStream(job, ctx, url, cb) {
               finishParts({ why: 'part size mismatch', status: 0, cls: 'trans' });
               return;
             }
-            finishSuccess(new Blob(parts), r.headers, 206);
+            finishSuccess(new Blob([probeBlob].concat(results)), r.headers, 206);
           }
           return;
         }
@@ -928,10 +963,7 @@ function tkDlStream(job, ctx, url, cb) {
         finishParts(rr || { why: 'network', status: 0, cls: 'trans' });
       });
     };
-    for (let i = 0; i < plan.length; i++) {
-      if (reuse && i === 0) continue;
-      runPart(i);
-    }
+    for (let i = 0; i < need.length; i++) runSeg(i);
   });
 }
 
@@ -1169,6 +1201,8 @@ function tkDlZipError(err) {
   tkDlNet.conns = 0;
   tkDlNet.originFiles.clear();
   tkDlNet.originConns.clear();
+  for (const part of tkDlSealQ) for (const j of part) j.blob = null;
+  for (const j of tkDlPartJobs) j.blob = null;
   tkDlPartJobs = [];
   tkDlPartBytes = 0;
   tkDlSealQ = [];
@@ -1221,6 +1255,27 @@ function tkDlFinishFetch() {
 }
 
 // ---- public lifecycle ----------------------------------------------------
+function tkDlSafeEntry(rawEntry, postId, idx, kind, rawName) {
+  const defaultName = String(idx + 1).padStart(2, '0') + (kind === 'video' ? '.mp4' : '.jpg');
+  let name = sanitizeFileSeg(rawName || '');
+  if (!name || name === '.' || name === '..') name = defaultName;
+  const fallback = 'post_' + (sanitizeFileSeg(postId || 'post') || 'post') + '/' + name;
+  if (typeof rawEntry !== 'string') return fallback;
+  const raw = rawEntry.trim();
+  if (!raw) return fallback;
+  if (raw.charAt(0) === '/' || raw.indexOf('\\') >= 0 || /^[A-Za-z]:/.test(raw)) return fallback;
+  const segs = raw.split('/');
+  const out = [];
+  for (let i = 0; i < segs.length; i++) {
+    const seg = segs[i];
+    if (!seg || seg === '.' || seg === '..') return fallback;
+    const safe = sanitizeFileSeg(seg);
+    if (!safe || safe === '.' || safe === '..') return fallback;
+    out.push(safe);
+  }
+  return out.join('/');
+}
+
 function tkDlZipNameFromOpts(o) {
   const raw = o && typeof o.zipName === 'string' ? o.zipName.trim() : '';
   return (raw ? safeOuterName(raw) : 'media.zip') || 'media.zip';
@@ -1272,15 +1327,13 @@ function tkDlBegin(jobs, opts) {
         if (typeof c.source === 'string' && /watermark|download/i.test(c.source)) flagged = true;
         if (!flagged) u = typeof c.url === 'string' ? c.url : '';
       }
-      u = String(u || '').trim();
+      u = tkDlCleanUrl(u);
       if (!u || flagged) continue;
       if (cands.indexOf(u) < 0) cands.push(u);
     }
     const idx = Number.isFinite(Number(raw.index)) ? Math.max(0, Math.floor(Number(raw.index))) : 0;
     const postId = raw.postId !== undefined && raw.postId !== null ? String(raw.postId) : '';
-    const entry = raw.entry
-      ? String(raw.entry)
-      : ('post_' + sanitizeFileSeg(postId || 'post') + '/' + String(idx + 1).padStart(2, '0') + (kind === 'video' ? '.mp4' : '.jpg'));
+    const entry = tkDlSafeEntry(raw.entry, postId, idx, kind, raw.name ? String(raw.name) : '');
     const name = raw.name ? String(raw.name) : (entry.split('/').pop() || entry);
     const job = {
       key: key,

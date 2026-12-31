@@ -128,6 +128,9 @@ const STUB = `
         return;
       }
       clearTimeout(timeoutId);
+      if (o.onprogress && response) {
+        try { o.onprogress({ loaded: response.size || 0, total: response.size || 0 }); } catch (e) {}
+      }
       if (isNoAbort) {
         setTimeout(function () {
           release();
@@ -275,6 +278,22 @@ async function startEdge() {
       setTimeout(() => {
         try { send(req, res, rec, 200, bytes, 'video/mp4', { 'accept-ranges': 'bytes' }); } catch (e) {}
       }, 500);
+      return;
+    }
+    if (pathname.indexOf('/bomhtml/') === 0) {
+      const body = Buffer.concat([
+        Buffer.from([0xef, 0xbb, 0xbf]),
+        Buffer.from('<!doctype html><html><body>challenge</body></html>')
+      ]);
+      send(req, res, rec, 200, body, 'application/octet-stream', { 'accept-ranges': 'bytes' });
+      return;
+    }
+    if (pathname.indexOf('/big17/') === 0) {
+      sendBytes(req, res, rec, pathname, 17 * 4096, range, 'video/mp4');
+      return;
+    }
+    if (pathname.indexOf('/big40/') === 0) {
+      sendBytes(req, res, rec, pathname, 40 * 4096, range, 'video/mp4');
       return;
     }
     if (pathname.indexOf('/chunk/') === 0) {
@@ -495,6 +514,23 @@ async function main() {
     const s = await state();
     return s && (s.phase === 'done' || s.phase === 'stopped') && !s.running && !s.zipBusy ? s : null;
   }, ms || 30000);
+  const waitDoneTrack = async (ms) => {
+    let maxOver = 0;
+    let last = null;
+    const end = Date.now() + (ms || 30000);
+    while (Date.now() < end) {
+      const s = await state();
+      last = s;
+      if (s) {
+        for (const j of (s.jobs || [])) {
+          if (j.total > 0 && j.loaded > j.total) maxOver = Math.max(maxOver, j.loaded - j.total);
+        }
+        if ((s.phase === 'done' || s.phase === 'stopped') && !s.running && !s.zipBusy) return { s: s, maxOver: maxOver };
+      }
+      await sleep(15);
+    }
+    return { s: last, maxOver: maxOver };
+  };
   const waitSaves = async (n, ms) => {
     const end = Date.now() + (ms || 12000);
     let cur = [];
@@ -766,6 +802,60 @@ async function main() {
       s4c && s4c.done === 2 && s4c.fail === 0 && sv4c.length === 1 && sv4c[0].name === 'tk-nocr.zip' && riLog.length === 1 && riLog[0].status === 200 && nhLog.length === 2 && nhLog[0].status === 206 && nhLog[0].range !== '' && nhLog[1].status === 200 && nhLog[1].range === '' && m4c['post_rangeignore1/01.mp4'] === edgeHash('/rangeignore/full.mp4', 8192) && m4c['post_norangehdr1/01.mp4'] === edgeHash('/norangehdr/full.mp4', 16384),
       JSON.stringify({ s4c: s4c && { done: s4c.done, fail: s4c.fail }, ri: riLog.length, nh: nhLog.map((r) => ({ status: r.status, range: r.range })), entries: Object.keys(m4c) }));
 
+    // 4d: probe bytes reused as prefix; scaled 17MB-ish (plan len 1) and 40MB-ish (part0 > chunkMin) cases
+    await resetAll();
+    const big17Path = '/big17/x.mp4';
+    const big40Path = '/big40/x.mp4';
+    const big17Size = 17 * 4096;
+    const big40Size = 40 * 4096;
+    await setCfg({ chunkMin: 65536, chunkParts: 4, retryMax: 0 });
+    await ev(cdp, 'window.__gm.delay = 100; true');
+    const jobs4d1 = [job('big17:0', 'video', 'big17', 0, '01.mp4', 'post_big17/01.mp4', [edgeCand(big17Path)])];
+    await startRun(jobs4d1, { zipName: 'tk-big17.zip' });
+    const t4d1 = await waitDoneTrack(20000);
+    const sv4d1 = await waitSaves(1, 10000);
+    const log4d1 = edge.log.filter((r) => r.path.indexOf('/big17/') === 0);
+    const ranges4d1 = log4d1.map((r) => r.range).sort();
+    const expRanges4d1 = ['bytes=0-65535', 'bytes=65536-' + (big17Size - 1)].sort();
+    const reqBytes4d1 = log4d1.reduce((a, r) => {
+      const m = /^bytes=(\d+)-(\d+)$/.exec(r.range || '');
+      return a + (m ? (Number(m[2]) - Number(m[1]) + 1) : big17Size);
+    }, 0);
+    const m4d1 = entriesMap(sv4d1[0] && sv4d1[0].info);
+    check('S4d: 17MB-ish scaled total reuses probe prefix (no duplicate full-range request), exact bytes, loaded<=total',
+      t4d1.s && t4d1.s.done === 1 && t4d1.s.fail === 0 && t4d1.maxOver === 0
+        && log4d1.length === 2 && JSON.stringify(ranges4d1) === JSON.stringify(expRanges4d1)
+        && ranges4d1.indexOf('bytes=0-' + (big17Size - 1)) < 0
+        && reqBytes4d1 === big17Size
+        && m4d1['post_big17/01.mp4'] === edgeHash(big17Path, big17Size)
+        && sv4d1.length === 1 && sv4d1[0].name === 'tk-big17.zip',
+      JSON.stringify({ s: t4d1.s && { done: t4d1.s.done, fail: t4d1.s.fail, jobs: t4d1.s.jobs }, maxOver: t4d1.maxOver, ranges: ranges4d1, reqBytes: reqBytes4d1, want: big17Size, entries: Object.keys(m4d1) }));
+
+    await resetAll();
+    await setCfg({ chunkMin: 65536, chunkParts: 4, retryMax: 0 });
+    await ev(cdp, 'window.__gm.delay = 100; true');
+    const jobs4d2 = [job('big40:0', 'video', 'big40', 0, '01.mp4', 'post_big40/01.mp4', [edgeCand(big40Path)])];
+    await startRun(jobs4d2, { zipName: 'tk-big40.zip' });
+    const t4d2 = await waitDoneTrack(25000);
+    const sv4d2 = await waitSaves(1, 12000);
+    const log4d2 = edge.log.filter((r) => r.path.indexOf('/big40/') === 0);
+    const ranges4d2 = log4d2.map((r) => r.range).sort();
+    const expRanges4d2 = ['bytes=0-65535', 'bytes=65536-81919', 'bytes=81920-' + (big40Size - 1)].sort();
+    const reqBytes4d2 = log4d2.reduce((a, r) => {
+      const m = /^bytes=(\d+)-(\d+)$/.exec(r.range || '');
+      return a + (m ? (Number(m[2]) - Number(m[1]) + 1) : big40Size);
+    }, 0);
+    const m4d2 = entriesMap(sv4d2[0] && sv4d2[0].info);
+    check('S4d: 40MB-ish scaled total reuses probe as part0 prefix (no duplicate part0 request), exact bytes, loaded<=total',
+      t4d2.s && t4d2.s.done === 1 && t4d2.s.fail === 0 && t4d2.maxOver === 0
+        && log4d2.length === 3 && JSON.stringify(ranges4d2) === JSON.stringify(expRanges4d2)
+        && ranges4d2.indexOf('bytes=0-81919') < 0
+        && reqBytes4d2 === big40Size
+        && m4d2['post_big40/01.mp4'] === edgeHash(big40Path, big40Size)
+        && sv4d2.length === 1 && sv4d2[0].name === 'tk-big40.zip',
+      JSON.stringify({ s: t4d2.s && { done: t4d2.s.done, fail: t4d2.s.fail, jobs: t4d2.s.jobs }, maxOver: t4d2.maxOver, ranges: ranges4d2, reqBytes: reqBytes4d2, want: big40Size, entries: Object.keys(m4d2) }));
+    await ev(cdp, 'window.__gm.delay = 0; true');
+
     // ---------------- Scenario 5: zip split / limits ------------------------
     await resetAll();
     const spId = '7000000000000000501';
@@ -995,6 +1085,112 @@ async function main() {
     check('S8: empty run shows empty state, no zip',
       s8e && s8e.phase === 'done' && s8e.total === 0 && sv8e.length === 0 && u8e && u8e.bar && u8e.bar.vis && u8e.stats.indexOf('Nothing to download.') >= 0 && u8e.emptyVis === true && u8e.close === true && u8e.inlineBad.length === 0,
       JSON.stringify({ s8e: s8e && { phase: s8e.phase, total: s8e.total }, saves: sv8e.length, stats: u8e && u8e.stats, emptyVis: u8e && u8e.emptyVis, close: u8e && u8e.close }));
+
+    // ---------------- Scenario 10: BOM sniff, candidate URL safety, zip entry safety, zip error ----
+    await resetAll();
+    const bomId = '7000000000000000801';
+    const jobsBom1 = [
+      job('bomfallback:0', 'video', bomId, 0, '01.mp4', 'post_' + bomId + '/01.mp4', [
+        edgeCand('/bomhtml/challenge.mp4'), edgeCand('/file/clean.mp4')
+      ])
+    ];
+    await startRun(jobsBom1, { zipName: 'tk-bom1.zip' });
+    const sBom1 = await waitDone(12000);
+    const svBom1 = await waitSaves(1, 8000);
+    const bomLog1 = edge.log.filter((r) => r.path.indexOf('/bomhtml/') === 0);
+    const cleanLog1 = edge.log.filter((r) => r.path.indexOf('/file/clean.mp4') === 0);
+    const mBom1 = entriesMap(svBom1[0] && svBom1[0].info);
+    check('S10: BOM-prefixed HTML as octet-stream is rejected and falls back to the clean candidate',
+      sBom1 && sBom1.done === 1 && sBom1.fail === 0 && bomLog1.length === 1 && bomLog1[0].status === 200
+        && cleanLog1.length >= 1
+        && mBom1['post_' + bomId + '/01.mp4'] === edgeHash('/file/clean.mp4', 4096)
+        && Object.keys(mBom1).length === 1,
+      JSON.stringify({ s: sBom1 && { done: sBom1.done, fail: sBom1.fail, jobs: sBom1.jobs }, bomHits: bomLog1.length, cleanHits: cleanLog1.length, entries: Object.keys(mBom1) }));
+
+    await resetAll();
+    const bomId2 = '7000000000000000802';
+    const jobsBom2 = [
+      job('bomonly:0', 'video', bomId2, 0, '01.mp4', 'post_' + bomId2 + '/01.mp4', [edgeCand('/bomhtml/challenge.mp4')])
+    ];
+    await startRun(jobsBom2, { zipName: 'tk-bom2.zip' });
+    const sBom2 = await waitDone(12000);
+    const svBom2 = await saves();
+    const bomLog2 = edge.log.filter((r) => r.path.indexOf('/bomhtml/') === 0);
+    check('S10: BOM-prefixed HTML-only job fails visibly as HTML response with no zip',
+      sBom2 && sBom2.done === 0 && sBom2.fail === 1 && sBom2.jobs[0].errWhy === 'HTML response'
+        && svBom2.length === 0 && bomLog2.length === 1,
+      JSON.stringify({ s: sBom2 && { done: sBom2.done, fail: sBom2.fail, jobs: sBom2.jobs }, saves: svBom2.length, bomHits: bomLog2.length }));
+
+    // candidate URL safety + query preservation
+    await resetAll();
+    const badPort = edge.origin.replace(/^http:\/\//, '').split(':')[1];
+    const badHost = '127.0.0.1:' + badPort;
+    const jobsBadCand = [
+      job('badcand1:0', 'video', 'badcand1', 0, '01.mp4', 'post_badcand1/01.mp4', [
+        { url: 'javascript:alert(1)', source: 'bitrateInfo' },
+        { url: 'http://user:pass@' + badHost + '/file/x.mp4', source: 'bitrateInfo' },
+        { url: 'data:video/mp4;base64,AAAA', source: 'bitrateInfo' },
+        { url: '//' + badHost + '/file/x.mp4', source: 'bitrateInfo' }
+      ]),
+      job('badcand2:0', 'video', 'badcand2', 0, '02.mp4', 'post_badcand2/02.mp4', [
+        edgeCand('/file/ok.mp4?token=sig123', 'bitrateInfo')
+      ]),
+      job('badcand3:0', 'video', 'badcand3', 0, '03.mp4', 'post_badcand3/03.mp4', [
+        { url: 'http://u:p@' + badHost + '/file/cred.mp4', source: 'bitrateInfo' },
+        edgeCand('/file/clean3.mp4', 'bitrateInfo')
+      ])
+    ];
+    await startRun(jobsBadCand, { zipName: 'tk-candsafe.zip' });
+    const sBadCand = await waitDone(15000);
+    const svBadCand = await waitSaves(1, 10000);
+    const gBadCand = await gmSnap();
+    const mBadCand = entriesMap(svBadCand[0] && svBadCand[0].info);
+    const allUrlsBad = gBadCand.log.map((r) => r.url).join(' ');
+    const badJob1 = sBadCand && sBadCand.jobs.find((j) => j.key === 'badcand1:0');
+    check('S10: non-http(s)/credential candidate URLs are rejected before fetch; clean query signatures preserved',
+      sBadCand && sBadCand.done === 2 && sBadCand.fail === 1 && badJob1 && badJob1.state === 'fail' && badJob1.errWhy === 'no clean source'
+        && !/javascript:|data:|user:pass|u:p@|(?:^|\s)\/\/127\.0\.0\.1/.test(allUrlsBad)
+        && /\/file\/ok\.mp4\?token=sig123/.test(allUrlsBad)
+        && mBadCand['post_badcand2/02.mp4'] === edgeHash('/file/ok.mp4', 4096)
+        && mBadCand['post_badcand3/03.mp4'] === edgeHash('/file/clean3.mp4', 4096)
+        && Object.keys(mBadCand).length === 2,
+      JSON.stringify({ s: sBadCand && { done: sBadCand.done, fail: sBadCand.fail, jobs: sBadCand.jobs }, urls: gBadCand.log.map((r) => r.url), entries: Object.keys(mBadCand) }));
+
+    // malicious raw entry cannot traverse outside post dir
+    await resetAll();
+    const malPost = 'malpost1';
+    const jobsMalEntry = [
+      job('mal1:0', 'video', malPost, 0, '01.mp4', '../../evil1.mp4', [edgeCand('/file/01.mp4')]),
+      job('mal2:0', 'video', malPost, 1, '02.mp4', '/abs/evil2.mp4', [edgeCand('/file/01.mp4')]),
+      job('mal3:0', 'video', malPost, 2, '03.mp4', 'a\\..\\evil3.mp4', [edgeCand('/file/01.mp4')]),
+      job('mal4:0', 'video', malPost, 3, '04.mp4', 'post_ok/./evil4.mp4', [edgeCand('/file/01.mp4')]),
+      job('mal5:0', 'video', malPost, 4, '05.mp4', 'post_ok//evil5.mp4', [edgeCand('/file/01.mp4')])
+    ];
+    await startRun(jobsMalEntry, { zipName: 'tk-malentry.zip' });
+    const sMalEntry = await waitDone(15000);
+    const svMalEntry = await waitSaves(1, 10000);
+    const mMalEntry = entriesMap(svMalEntry[0] && svMalEntry[0].info);
+    const malNames = Object.keys(mMalEntry);
+    check('S10: malicious zip entry paths are rejected/derived under the sanitized post dir (no traversal saved)',
+      sMalEntry && sMalEntry.done === 5 && sMalEntry.fail === 0 && svMalEntry.length === 1 && malNames.length === 5
+        && malNames.every((n) => n.indexOf('..') < 0 && n.indexOf('/./') < 0 && n.indexOf('//') < 0 && n.indexOf('\\') < 0 && n.charAt(0) !== '/' && n.indexOf('post_' + malPost + '/') === 0)
+        && ['01.mp4', '02.mp4', '03.mp4', '04.mp4', '05.mp4'].every((n) => mMalEntry['post_' + malPost + '/' + n] === edgeHash('/file/01.mp4', 4096)),
+      JSON.stringify({ s: sMalEntry && { done: sMalEntry.done, fail: sMalEntry.fail, jobs: sMalEntry.jobs }, names: malNames, entries: mMalEntry }));
+
+    // zip error frees blob refs and arrays
+    await resetAll();
+    let longEntry = 'post_ziperr';
+    while (longEntry.length < 70000) longEntry += '/a';
+    longEntry += '/long.mp4';
+    const jobsZipErr = [job('ziperr:0', 'image', 'ziperr1', 0, '01.jpg', longEntry, [edgeCand('/file/ziperr.jpg')])];
+    await startRun(jobsZipErr, { zipName: 'tk-ziperr.zip' });
+    const sZipErr = await waitDone(12000);
+    const svZipErr = await saves();
+    check('S10: zip build error reports visibly, saves nothing, and frees held blob/array refs',
+      sZipErr && sZipErr.phase === 'done' && /^zip failed:/.test(sZipErr.lastErr || '')
+        && sZipErr.retainedBytes === 0 && sZipErr.held === 0 && sZipErr.partJobs === 0 && sZipErr.sealQ === 0
+        && svZipErr.length === 0,
+      JSON.stringify({ s: sZipErr && { phase: sZipErr.phase, lastErr: sZipErr.lastErr, retainedBytes: sZipErr.retainedBytes, held: sZipErr.held, partJobs: sZipErr.partJobs, sealQ: sZipErr.sealQ, done: sZipErr.done, fail: sZipErr.fail }, saves: svZipErr.length }));
 
     // ---------------- Scenario 9: clean console + local-only network ---------
     const errs9 = await ev(cdp, 'window.__errs.slice()');

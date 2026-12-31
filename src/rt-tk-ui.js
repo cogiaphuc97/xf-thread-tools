@@ -3,7 +3,7 @@
 // tkUiInit() is called from initTikTok() (rt-tk-boot.js). All elements come
 // from the shared ui* components; no inline style writes, no innerHTML.
 
-const TK_UI_LOCAL_RE = /^(localhost|127\.)/;
+const TK_UI_LOCAL_RE = /^(localhost|127\.0\.0\.1)$/;
 const TK_UI_GRID_GAP = 6;
 const TK_UI_HEAD_H = 30;
 
@@ -122,16 +122,57 @@ function tkWallContainsXft(el) {
   return false;
 }
 
+function tkWallMatchesLoginForm(el) {
+  if (!el || !el.getAttribute) return false;
+  if (el.getAttribute('role') !== 'dialog' || el.getAttribute('aria-modal') !== 'true') return false;
+  try {
+    return !!(el.querySelector('form input[type="password"]')
+      || el.querySelector('form input[name="username"]')
+      || el.querySelector('form input[autocomplete="username"]'));
+  } catch (e) { return false; }
+}
+
+function tkWallClearMarks() {
+  if (typeof document === 'undefined' || !document.querySelectorAll) return;
+  try {
+    const old = document.querySelectorAll('[data-xft-tk-hide="1"]');
+    for (let i = 0; i < old.length; i++) old[i].removeAttribute('data-xft-tk-hide');
+  } catch (e) { /* ignore */ }
+}
+
+function tkWallSyncMarks(matched) {
+  if (typeof document === 'undefined' || !document.querySelectorAll) return;
+  const seen = matched || new Set();
+  try {
+    const old = document.querySelectorAll('[data-xft-tk-hide="1"]');
+    for (let i = 0; i < old.length; i++) {
+      if (!seen.has(old[i])) old[i].removeAttribute('data-xft-tk-hide');
+    }
+    seen.forEach(function (el) {
+      if (el && el.getAttribute && el.getAttribute('data-xft-tk-hide') !== '1') el.setAttribute('data-xft-tk-hide', '1');
+    });
+  } catch (e) { /* ignore */ }
+}
+
 function tkWallFindOverlays() {
   if (typeof document === 'undefined' || !document.querySelectorAll) return false;
+  const matched = new Set();
+  const add = function (el) { if (el && !tkWallContainsXft(el)) matched.add(el); };
   for (let i = 0; i < TK_WALL_SELECTORS.length; i++) {
     let list;
     try { list = document.querySelectorAll(TK_WALL_SELECTORS[i]); } catch (e) { continue; }
-    for (let j = 0; j < list.length; j++) {
-      if (!tkWallContainsXft(list[j])) return true;
-    }
+    for (let j = 0; j < list.length; j++) add(list[j]);
   }
-  return false;
+  // Fallback when :has() is unsupported: match the same conservative dialog
+  // shape directly and mark it for the attribute-based CSS rule.
+  try {
+    const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+    for (let j = 0; j < dialogs.length; j++) {
+      if (tkWallMatchesLoginForm(dialogs[j])) add(dialogs[j]);
+    }
+  } catch (e) { /* ignore */ }
+  tkWallSyncMarks(matched);
+  return matched.size > 0;
 }
 
 function tkWallSetAttr(on) {
@@ -140,8 +181,9 @@ function tkWallSetAttr(on) {
     if (!html) return;
     if (on) {
       if (html.getAttribute('data-xft-tk-nowall') !== '1') html.setAttribute('data-xft-tk-nowall', '1');
-    } else if (html.hasAttribute('data-xft-tk-nowall')) {
-      html.removeAttribute('data-xft-tk-nowall');
+    } else {
+      if (html.hasAttribute('data-xft-tk-nowall')) html.removeAttribute('data-xft-tk-nowall');
+      tkWallClearMarks();
     }
   } catch (e) { /* ignore */ }
 }
@@ -261,8 +303,12 @@ function tkUiBuildEntries() {
     entries.push({ hdr: 'main', postId: String(p.id), count: shown.length });
     for (let j = 0; j < shown.length; j += 4) {
       const chunk = shown.slice(j, j + 4);
-      for (let k = 0; k < chunk.length; k++) items.push(chunk[k]);
-      entries.push({ row: chunk });
+      const idxs = [];
+      for (let k = 0; k < chunk.length; k++) {
+        idxs.push(items.length);
+        items.push(chunk[k]);
+      }
+      entries.push({ row: chunk, idxs: idxs });
     }
   }
   return { entries: entries, items: items };
@@ -482,15 +528,47 @@ function tkUiRenderBody() {
 
 // ---- viewer -----------------------------------------------------------------
 
-function tkUiViewerSigFor(items, idx) {
-  const it = items[idx];
+function tkUiViewerSigFor(it, idx) {
   if (!it) return '';
   const cands = Array.isArray(it.candidates) ? it.candidates : [];
   let cs = '';
-  for (let i = 0; i < cands.length; i++) cs += (cands[i] && cands[i].url ? cands[i].url : '') + ',';
-  const keys = [];
-  for (let i = 0; i < items.length; i++) keys.push(String(items[i].key));
-  return [idx, it.key, it.kind, it.poster || '', cs, keys.join('|')].join('#');
+  for (let i = 0; i < cands.length; i++) {
+    const c = cands[i];
+    cs += (typeof c === 'string' ? c : (c && c.url ? c.url : '')) + ',';
+  }
+  return [idx, it.key, it.kind, it.poster || '', cs].join('#');
+}
+
+function tkUiCleanCandUrl(u) {
+  if (typeof u !== 'string') return '';
+  const s = u.trim();
+  if (!s) return '';
+  try {
+    const p = new URL(s);
+    if (p.protocol !== 'http:' && p.protocol !== 'https:') return '';
+    if (p.username || p.password) return '';
+    return s;
+  } catch (e) {
+    return '';
+  }
+}
+
+function tkUiCandUsable(c) {
+  if (!c) return false;
+  if (typeof c === 'string') return !!tkUiCleanCandUrl(c);
+  if (typeof c !== 'object') return false;
+  if (!tkUiCleanCandUrl(c.url)) return false;
+  if (c.watermarked === true) return false;
+  if (c.invalid === true || c.unplayable === true) return false;
+  if (c.valid === false || c.valid === 0 || c.playable === false || c.playable === 0) return false;
+  const src = String(c.source || '').toLowerCase();
+  if (src && /watermark|download/.test(src)) return false;
+  return true;
+}
+
+function tkUiCandUrl(c) {
+  if (typeof c === 'string') return tkUiCleanCandUrl(c);
+  return c && typeof c === 'object' ? tkUiCleanCandUrl(c.url) : '';
 }
 
 function tkUiCloseViewer(instant) {
@@ -535,20 +613,28 @@ function tkUiOpenViewerAt(i) {
   tkUiCloseViewer(true);
   tkUiViewerIndex = i;
   tkUiViewerKey = String(it.key);
-  tkUiViewerSig = tkUiViewerSigFor(tkUiViewerItems, i);
+  tkUiViewerSig = tkUiViewerSigFor(it, i);
 
   const kind = it.kind === 'video' ? 'video' : 'image';
   const cands = [];
   let best = null;
   if (kind === 'video') best = tkPickPreview(it);
   else best = tkPickBestImage(it);
-  tkUiViewerPreviewUrl = best && best.url ? best.url : '';
-  if (best && best.url) cands.push(best.url);
+  const usable = [];
   const list = Array.isArray(it.candidates) ? it.candidates : [];
   for (let ci = 0; ci < list.length; ci++) {
-    const u = list[ci] && list[ci].url;
-    if (u && cands.indexOf(u) < 0) cands.push(u);
+    if (!tkUiCandUsable(list[ci])) continue;
+    const u = tkUiCandUrl(list[ci]);
+    if (u && usable.indexOf(u) < 0) usable.push(u);
   }
+  let bestUrl = '';
+  if (best && tkUiCandUsable(best)) bestUrl = tkUiCandUrl(best);
+  if (bestUrl && cands.indexOf(bestUrl) < 0) cands.push(bestUrl);
+  for (let ci = 0; ci < usable.length; ci++) {
+    if (cands.indexOf(usable[ci]) < 0) cands.push(usable[ci]);
+  }
+  if (!cands.length && bestUrl) cands.push(bestUrl);
+  tkUiViewerPreviewUrl = cands.length ? cands[0] : '';
 
   const v = uiSurface({ kind: 'viewer' });
   const mediaBox = uiMediaFrame({
@@ -597,12 +683,11 @@ function tkUiOpenViewerAt(i) {
 
   const pos = i + 1;
   const bar = uiEl({ tag: 'div', className: 'xft-viewer-bar', attrs: { title: 'Arrow keys to browse' } });
-  const infoPos = uiEl({ tag: 'span', children: String(pos) });
-  const infoTxt = uiEl({ tag: 'span', children: String(pos) + '/' + tkUiViewerItems.length + ' · #' + String(it.postId) + ' #' + ((Number(it.index) || 0) + 1) });
+  const infoTxt = uiEl({ tag: 'span', className: 'xft-vpos', children: String(pos) + '/' + tkUiViewerItems.length + ' · #' + String(it.postId) + ' #' + ((Number(it.index) || 0) + 1) });
   const prev = uiButton({ label: 'Prev', icon: 'chevron-left', disabled: i === 0, onClick: function () { tkUiOpenViewerAt(i - 1); } });
   const next = uiButton({ label: 'Next', icon: 'chevron-right', disabled: i === tkUiViewerItems.length - 1, onClick: function () { tkUiOpenViewerAt(i + 1); } });
   const close = uiButton({ label: 'Close', icon: 'x', iconOnly: true, onClick: function () { tkUiCloseViewer(); } });
-  bar.append(infoPos, infoTxt, prev, next, close);
+  bar.append(infoTxt, prev, next, close);
 
   const kids = [bar, stage];
   if (tkUiViewerItems.length > 1) {
@@ -611,7 +696,8 @@ function tkUiOpenViewerAt(i) {
     const to = Math.min(tkUiViewerItems.length, i + 16);
     for (let k = from; k < to; k++) {
       const t = tkUiViewerItems[k];
-      const tUrl = t.poster || tkUiDetailUrl(t) || '';
+      const isVideo = t.kind === 'video';
+      const tUrl = t.poster || (isVideo ? '' : (tkUiDetailUrl(t) || ''));
       const thumbKids = [];
       if (tUrl) {
         thumbKids.push(uiEl({
@@ -619,6 +705,8 @@ function tkUiOpenViewerAt(i) {
           className: 'xft-ok',
           attrs: { src: tUrl, alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' }
         }));
+      } else if (isVideo) {
+        thumbKids.push(uiEl({ tag: 'span', className: 'xft-tk-ph', children: uiIcon('play') }));
       }
       const th = uiMediaFrame({
         className: 'xft-vthumb' + (k === i ? ' xft-vthumb-active' : ''),
@@ -660,8 +748,11 @@ function tkUiSyncViewer() {
     if (String(items[i].key) === tkUiViewerKey) { idx = i; break; }
   }
   if (idx < 0) { tkUiCloseViewer(true); return; }
-  const sig = tkUiViewerSigFor(items, idx);
-  if (sig === tkUiViewerSig) return;
+  const sig = tkUiViewerSigFor(items[idx], idx);
+  if (sig === tkUiViewerSig) {
+    tkUiViewerItems = items;
+    return;
+  }
   tkUiViewerItems = items;
   tkUiOpenViewerAt(idx);
 }
@@ -672,7 +763,7 @@ function tkUiDlRunning() {
   try {
     if (typeof tkDlState === 'function') {
       const s = tkDlState();
-      return !!(s && (s.running || s.active));
+      return !!(s && (s.running || s.active || s.zipBusy || s.phase === 'zip'));
     }
   } catch (e) { /* ignore */ }
   return false;
@@ -717,12 +808,12 @@ function tkUiDownload(scope) {
   let engine = '';
   if (TK_UI_LOCAL_RE.test(String(location.hostname || '')) && typeof window !== 'undefined'
       && window.__XFT_TK_DL_STUB_FOR_TESTS && typeof window.__XFT_TK_DL_STUB_FOR_TESTS.start === 'function') {
-    window.__XFT_TK_DL_STUB_FOR_TESTS.start(plan.jobs, { zipName: zipName });
-    called = true;
+    const started = window.__XFT_TK_DL_STUB_FOR_TESTS.start(plan.jobs, { zipName: zipName });
+    called = started !== false;
     engine = 'stub';
   } else if (typeof tkDlInit === 'function' && typeof tkDlStart === 'function') {
-    tkDlStart(plan.jobs, { zipName: zipName });
-    called = true;
+    const started = tkDlStart(plan.jobs, { zipName: zipName });
+    called = started !== false;
     engine = 'engine';
   }
   const res = {
@@ -733,10 +824,10 @@ function tkUiDownload(scope) {
     zipName: zipName,
     called: called,
     engine: engine,
-    error: called ? '' : 'Download engine unavailable'
+    error: called ? '' : 'Download could not start'
   };
   tkUiLastDownload = res;
-  tkUiLocalNotice = called ? ('Queued ' + plan.total + ' file' + (plan.total === 1 ? '' : 's')) : 'Download engine unavailable';
+  tkUiLocalNotice = called ? ('Queued ' + plan.total + ' file' + (plan.total === 1 ? '' : 's')) : 'Download could not start';
   tkUiRenderNote();
   tkUiUpdateDownloadButtons();
   return res;
@@ -1022,9 +1113,9 @@ function tkUiInit() {
 
 // ---- test hook --------------------------------------------------------------
 
-function tkUiSeed(posts) {
-  if (!Array.isArray(posts)) return;
+function tkUiNormalizeSeedPosts(posts) {
   const normalized = [];
+  if (!Array.isArray(posts)) return normalized;
   for (let i = 0; i < posts.length; i++) {
     const p = posts[i];
     if (!p || typeof p !== 'object') continue;
@@ -1033,6 +1124,25 @@ function tkUiSeed(posts) {
     else model = tkNormalizeItemStruct(p);
     if (model && model.id !== undefined && model.id !== null) normalized.push(model);
   }
+  return normalized;
+}
+
+function tkUiAppendPosts(posts) {
+  const normalized = tkUiNormalizeSeedPosts(posts);
+  if (!normalized.length) return false;
+  for (let i = 0; i < normalized.length; i++) {
+    const id = String(normalized[i].id);
+    if (!tkHub.posts.has(id)) tkHub.order.push(id);
+    tkHub.posts.set(id, normalized[i]);
+  }
+  try { tkScanSyncCounts(); } catch (e) { /* ignore */ }
+  tkHubEmit();
+  return true;
+}
+
+function tkUiSeed(posts) {
+  if (!Array.isArray(posts)) return;
+  const normalized = tkUiNormalizeSeedPosts(posts);
   tkHub.posts.clear();
   tkHub.order = [];
   for (let i = 0; i < normalized.length; i++) {
@@ -1064,13 +1174,14 @@ function tkUiState() {
     const it = tkUiViewerItems[tkUiViewerIndex] || null;
     let pv = null;
     if (it) pv = it.kind === 'video' ? tkPickPreview(it) : tkPickBestImage(it);
+    const pvUrl = pv && tkUiCandUsable(pv) ? tkUiCandUrl(pv) : '';
     viewer = {
       open: true,
       index: tkUiViewerIndex,
       key: tkUiViewerKey,
       total: tkUiViewerItems.length,
       kind: it ? it.kind : '',
-      previewUrl: pv && pv.url ? pv.url : tkUiViewerPreviewUrl,
+      previewUrl: pvUrl || tkUiViewerPreviewUrl,
       poster: it ? (it.poster || '') : ''
     };
   }
@@ -1111,6 +1222,7 @@ function tkUiInstallTestHook() {
       close: function () { tkUiSetPanelOpen(false); },
       state: function () { return tkUiState(); },
       seed: function (posts) { tkUiSeed(posts); },
+      append: function (posts) { return tkUiAppendPosts(posts); },
       setSetting: function (obj) { return tkUiSetSetting(obj); },
       clickDownload: function (scope) { return tkUiDownload(scope || 'all'); }
     };

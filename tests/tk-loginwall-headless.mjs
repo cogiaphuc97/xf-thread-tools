@@ -152,7 +152,7 @@ async function main() {
       const edge = document.getElementById('xft-edge-btn');
       return {
         attr: html.getAttribute('data-xft-tk-nowall'),
-        ov: ov ? { display: getComputedStyle(ov).display, inDom: document.body.contains(ov) } : null,
+        ov: ov ? { display: getComputedStyle(ov).display, inDom: document.body.contains(ov), hide: ov.getAttribute('data-xft-tk-hide') } : null,
         bodyOverflow: getComputedStyle(body).overflow,
         panel: panel ? { display: getComputedStyle(panel).display, hidden: panel.hidden } : null,
         edge: edge ? { display: getComputedStyle(edge).display, cls: edge.className } : null,
@@ -185,7 +185,7 @@ async function main() {
       await sleep(220);
       const sOpen = await snap();
       check('1 default setting: login overlay hidden, body scroll restored, overlay/form kept in DOM, native video + #xft-panel unaffected',
-        s.attr === '1' && s.ov && s.ov.display === 'none' && s.ov.inDom
+        s.attr === '1' && s.ov && s.ov.display === 'none' && s.ov.inDom && s.ov.hide === '1'
           && s.bodyOverflow === 'auto'
           && s.panel && s.panel.display !== 'none' && s.panel.hidden === false && s.edge && s.edge.display !== 'none'
           && extra.vid && extra.vdisp !== 'none' && extra.vidInMain && extra.overlayInDom && extra.formInDom
@@ -254,12 +254,16 @@ async function main() {
         const d3 = document.createElement('div');
         d3.id = 'xft-fake-dialog'; d3.setAttribute('role', 'dialog'); d3.setAttribute('aria-modal', 'true');
         d3.innerHTML = '<form><input name="username"><input type="password"></form>';
-        document.body.appendChild(d1); document.body.appendChild(d2); document.body.appendChild(d3);
+        const d4 = document.createElement('div');
+        d4.id = 'login-dialog'; d4.setAttribute('role', 'dialog'); d4.setAttribute('aria-modal', 'true');
+        d4.innerHTML = '<form><input type="password"></form>';
+        document.body.appendChild(d1); document.body.appendChild(d2); document.body.appendChild(d3); document.body.appendChild(d4);
       })()`);
       await sleep(320);
       const dom = await ev(cdp, `(() => {
         const g = (id) => { const e = document.getElementById(id); return e ? getComputedStyle(e).display : null; };
-        return { arb: g('arb-dialog'), challenge: g('challenge-modal'), xftFake: g('xft-fake-dialog'), ov: (() => { const o = document.querySelector('.tk-login-overlay'); return o ? getComputedStyle(o).display : null; })() };
+        const h = (id) => { const e = document.getElementById(id); return e ? e.getAttribute('data-xft-tk-hide') : null; };
+        return { arb: g('arb-dialog'), challenge: g('challenge-modal'), xftFake: g('xft-fake-dialog'), loginDlg: g('login-dialog'), loginHide: h('login-dialog'), xftHide: h('xft-fake-dialog'), arbHide: h('arb-dialog'), challengeHide: h('challenge-modal'), ov: (() => { const o = document.querySelector('.tk-login-overlay'); return o ? getComputedStyle(o).display : null; })() };
       })()`);
       await ev(cdp, 'document.getElementById("xft-edge-btn").click()');
       await sleep(200);
@@ -269,9 +273,11 @@ async function main() {
         panel: (() => { const p = document.getElementById('xft-panel'); return p ? getComputedStyle(p).display : null; })(),
         viewer: (() => { const v = document.getElementById('xft-viewer'); return v ? getComputedStyle(v).display : null; })()
       })`);
-      check('3 conservative selector: arbitrary + challenge dialogs and spoofed #xft-* dialog stay visible; our panel/viewer never hidden',
+      check('3 conservative selector: arbitrary + challenge dialogs and spoofed #xft-* dialog stay visible; login dialog marked+hidden for :has fallback; our panel/viewer never hidden',
         s1.attr === '1' && s1.ov.display === 'none'
           && dom.arb !== 'none' && dom.challenge !== 'none' && dom.xftFake !== 'none' && dom.ov === 'none'
+          && dom.loginDlg === 'none' && dom.loginHide === '1'
+          && dom.xftHide === null && dom.arbHide === null && dom.challengeHide === null
           && opened.panel && opened.panel !== 'none' && opened.viewer && opened.viewer !== 'none',
         { base: s1, dom, opened });
       await recordConsole('3');
@@ -305,7 +311,9 @@ async function main() {
         passwordShape: uiSrc.includes('[role="dialog"][aria-modal="true"]:has(form input[type="password"])'),
         usernameShape: uiSrc.includes('[role="dialog"][aria-modal="true"]:has(form input[name="username"])'),
         wallCss: cssSrc.includes('html[data-xft-tk-nowall="1"] [data-xft-tk-login="1"]:not([id^="xft-"])')
+          && cssSrc.includes('html[data-xft-tk-nowall="1"] [data-xft-tk-hide="1"]:not([id^="xft-"])')
           && cssSrc.includes('html[data-xft-tk-nowall="1"] body{overflow:auto!important}'),
+        hasFallback: uiSrc.includes('tkWallMatchesLoginForm') && uiSrc.includes("setAttribute('data-xft-tk-hide', '1')") && uiSrc.includes('re-verified on a live logged-out page'),
         fixtureNeutral: fxSrc.includes('data-xft-tk-login="1"') && fxSrc.includes('role="dialog" aria-modal="true"'),
         observer: /new MutationObserver/.test(uiSrc) && /disconnect\(\)/.test(uiSrc),
         liveNote: /re-verified on a live logged-out page/.test(uiSrc),

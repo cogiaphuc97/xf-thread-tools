@@ -341,6 +341,103 @@ async function main() {
       await recordConsole('3');
     }
 
+    // ---------------- 3b) Grid metrics + scroll stability ----------------
+    {
+      await prepare(origin + '/@' + handle, { settings: { autoScan: 0, dismissLoginWall: 1, maxPosts: 0 } });
+      await ev(cdp, 'window.__XFT_TK_UI_FOR_TESTS.open()');
+      await sleep(120);
+      const seed = buildSeedPosts(origin, 50, 12, {});
+      await ev(cdp, 'window.__XFT_TK_UI_FOR_TESTS.seed(' + JSON.stringify(seed) + ')');
+      await sleep(180);
+      const geom = await ev(cdp, `(() => {
+        const body = document.querySelector('#xft-panel .xft-tk-body');
+        const grid = document.querySelector('#xft-panel .xft-tk-grid');
+        const row0 = grid.querySelector('.xft-tk-row');
+        const hdr0 = grid.querySelector('.xft-tk-hdr');
+        if (!body || !grid || !row0 || !hdr0) return { error: 'missing grid parts' };
+        const rowH = row0.getBoundingClientRect().height;
+        const hdrH = hdr0.getBoundingClientRect().height;
+        const gap = parseFloat(getComputedStyle(row0).marginBottom) || 6;
+        const posts = 50;
+        const postBlock = hdrH + 3 * rowH + 4 * gap;
+        const entryTop = function (p, sub) {
+          return p * postBlock + (sub === 0 ? 0 : (hdrH + gap) + (sub - 1) * (rowH + gap));
+        };
+        const gridOffset = grid.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop;
+        const maxScroll = Math.max(0, body.scrollHeight - body.clientHeight);
+        function expectedFor(gridY) {
+          if (gridY <= 0) return { p: 0, sub: 0 };
+          let p = Math.floor(gridY / postBlock);
+          if (p >= posts) return { p: posts - 1, sub: 3 };
+          let within = gridY - p * postBlock;
+          const tops = [0, hdrH + gap, hdrH + gap + (rowH + gap), hdrH + gap + 2 * (rowH + gap)];
+          const hs = [hdrH, rowH, rowH, rowH];
+          for (let sub = 0; sub < 4; sub++) {
+            if (within < tops[sub] + hs[sub]) return { p: p, sub: sub };
+          }
+          p += 1;
+          if (p >= posts) return { p: posts - 1, sub: 3 };
+          return { p: p, sub: 0 };
+        }
+        function audit() {
+          const scrollTop = body.scrollTop;
+          const gridY = scrollTop - gridOffset;
+          const exp = expectedFor(gridY);
+          const tileSub = exp.sub === 0 ? 1 : exp.sub;
+          const key = 'seedp' + exp.p + ':' + ((tileSub - 1) * 4);
+          const cell = grid.querySelector('[data-tk-key="' + key + '"]');
+          if (!cell) return { ok: false, why: 'missing expected tile', key: key, scrollTop: scrollTop, gridY: gridY, exp: exp };
+          const row = cell.closest('.xft-tk-row');
+          const actualTop = row.getBoundingClientRect().top - grid.getBoundingClientRect().top;
+          const wantTop = entryTop(exp.p, tileSub);
+          if (Math.abs(actualTop - wantTop) > 1.5) return { ok: false, why: 'row top mismatch', key: key, actualTop: actualTop, wantTop: wantTop, scrollTop: scrollTop, gridY: gridY };
+          const rows = Array.from(grid.querySelectorAll('.xft-tk-row'));
+          for (const r of rows) {
+            const c = r.querySelector('.xft-tk-cell');
+            const k = c ? (c.getAttribute('data-tk-key') || '') : '';
+            const m = /^seedp(\d+):(\d+)$/.exec(k);
+            if (!m) continue;
+            const rp = Number(m[1]);
+            const ri = Number(m[2]);
+            const rs = 1 + Math.floor(ri / 4);
+            const at = r.getBoundingClientRect().top - grid.getBoundingClientRect().top;
+            const wt = entryTop(rp, rs);
+            if (Math.abs(at - wt) > 1.5) return { ok: false, why: 'rendered row mismatch', key: k, at: at, wt: wt, scrollTop: scrollTop, gridY: gridY };
+          }
+          return { ok: true, key: key, scrollTop: scrollTop, gridY: gridY, top: actualTop, wantTop: wantTop };
+        }
+        const steps = [0, 700, 850, 620, 1300, 950, 750, 1400, 1100, 900];
+        const samples = [];
+        let cur = 0;
+        let ok = true;
+        let bad = null;
+        for (let i = 0; i < steps.length; i++) {
+          cur = i === 0 ? 0 : Math.min(maxScroll, cur + steps[i]);
+          body.scrollTop = cur;
+          body.dispatchEvent(new Event('scroll'));
+          const after = body.scrollTop;
+          const a = audit();
+          samples.push({ cur: cur, after: after, key: a.key, ok: a.ok, why: a.why || '', top: a.top, wantTop: a.wantTop });
+          if (!a.ok || Math.abs(after - Math.min(cur, maxScroll)) > 0.5) { ok = false; bad = samples[samples.length - 1]; break; }
+        }
+        const fixedScroll = Math.min(maxScroll, 5000);
+        body.scrollTop = fixedScroll;
+        body.dispatchEvent(new Event('scroll'));
+        const fixedAfter = body.scrollTop;
+        const fixedAudit = audit();
+        if (!fixedAudit.ok || Math.abs(fixedAfter - fixedScroll) > 0.5) { ok = false; bad = { fixed: true, fixedScroll: fixedScroll, fixedAfter: fixedAfter, audit: fixedAudit }; }
+        return { ok: ok, bad: bad, samples: samples, fixed: { scrollTop: fixedAfter, audit: fixedAudit }, rowH: rowH, hdrH: hdrH, gap: gap, gridOffset: gridOffset, maxScroll: maxScroll, scrollH: body.scrollHeight };
+      })()`);
+      const s = await ui();
+      check('3b grid metrics: row entries use row height; rendered rows/spacers align; tile key matches expected item index at fixed and incremental scrolls (600 seeded items)',
+        geom && geom.ok === true && geom.rowH > 20 && Math.abs(geom.rowH - geom.hdrH) > 0.5
+          && geom.fixed && geom.fixed.audit && geom.fixed.audit.ok === true && geom.fixed.audit.key.indexOf('seedp') === 0
+          && geom.samples && geom.samples.length >= 8 && geom.samples.every((x) => x.ok === true)
+          && s && s.itemCount === 600 && s.scrollH === undefined,
+        geom);
+      await recordConsole('3b');
+    }
+
     // ---------------- 4) Viewer ----------------
     {
       await prepare(origin + '/@' + handle, {});
@@ -384,11 +481,11 @@ async function main() {
       await sleep(140);
       const vSeed0 = await ui();
       const stripCount = await ev(cdp, 'document.querySelectorAll("#xft-viewer .xft-vthumb").length');
-      const info0 = await ev(cdp, 'document.querySelector("#xft-viewer .xft-viewer-bar span:nth-child(2)").textContent');
+      const info0 = await ev(cdp, 'document.querySelector("#xft-viewer .xft-viewer-bar span:first-child").textContent');
       await ev(cdp, '([...document.querySelectorAll("#xft-viewer .xft-viewer-bar button")].find(b => /Next/.test(b.textContent))).click()');
       await sleep(140);
       const vSeed1 = await ui();
-      const info1 = await ev(cdp, 'document.querySelector("#xft-viewer .xft-viewer-bar span:nth-child(2)").textContent');
+      const info1 = await ev(cdp, 'document.querySelector("#xft-viewer .xft-viewer-bar span:first-child").textContent');
       check('4 viewer: tile opens, image letterbox click + Esc close, video controls/clean preview (never watermark), bounded filmstrip, prev/next updates stage',
         done.ok && vImg.viewer.open && vImg.viewer.kind === 'image' && imgDom.viewer && imgDom.stage && imgDom.img
           && !closed1 && !closed2
@@ -399,6 +496,123 @@ async function main() {
           && /2\/100/.test(info1) && info0 !== info1,
         { done: done.ok, vImg: vImg && vImg.viewer, imgDom, closed: [closed1, closed2], vVid: vVid && vVid.viewer, vidDom, previewOk, vStill: vStill && vStill.viewer.open, seed: { v0: vSeed0 && vSeed0.viewer, stripCount, info0, v1: vSeed1 && vSeed1.viewer, info1 } });
       await recordConsole('4');
+    }
+
+    // ---------------- 4b) Viewer sync during scan + fallback filtering ----------------
+    {
+      await prepare(origin + '/@' + handle, { settings: { autoScan: 1, dismissLoginWall: 1, maxPosts: 0 }, mode: { apiDelayMs: { 2: 900, 3: 900 } } });
+      await ev(cdp, 'window.__XFT_TK_UI_FOR_TESTS.open()');
+      const firstVid = await waitUntil(async () => {
+        const r = await ev(cdp, `(() => {
+          const cell = document.querySelector('#xft-panel .xft-tk-cell[data-tk-kind="video"]');
+          const s = window.__XFT_TK_UI_FOR_TESTS.state();
+          return { cell: cell ? cell.getAttribute('data-tk-key') : '', scanning: s.scanning, posts: s.postCount };
+        })()`);
+        return r && r.cell && r.scanning ? { ok: true, value: r } : { ok: false, value: r };
+      }, 12000, 60);
+      let syncProbe = null;
+      if (firstVid.ok) {
+        const vidKey = firstVid.value.cell;
+        await ev(cdp, 'document.querySelector(\'#xft-panel [data-tk-key="' + vidKey + '"]\').click()');
+        await sleep(120);
+        const before = await ev(cdp, `(() => {
+          const v = document.querySelector('#xft-viewer video');
+          window.__tkVNode = v || null;
+          window.__tkVSrc = v ? v.src : '';
+          const s = window.__XFT_TK_UI_FOR_TESTS.state();
+          return { key: s.viewer.key, open: s.viewer.open, hasVideo: !!v, src: window.__tkVSrc, posts: s.postCount, scan: s.scan.state };
+        })()`);
+        const extra = buildSeedPosts(origin, 1, 2, {});
+        extra[0].id = 'appendedpost1';
+        extra[0].items[0].key = 'appendedpost1:0';
+        extra[0].items[0].postId = 'appendedpost1';
+        extra[0].items[1].key = 'appendedpost1:1';
+        extra[0].items[1].postId = 'appendedpost1';
+        const appended = await ev(cdp, 'window.__XFT_TK_UI_FOR_TESTS.append(' + JSON.stringify(extra) + ')');
+        await sleep(180);
+        const afterAppend = await ev(cdp, `(() => {
+          const v = document.querySelector('#xft-viewer video');
+          const s = window.__XFT_TK_UI_FOR_TESTS.state();
+          return { nodeSame: !!v && v === window.__tkVNode, srcSame: !!v && v.src === window.__tkVSrc, src: v ? v.src : '', open: s.viewer.open, key: s.viewer.key, posts: s.postCount, scan: s.scan.state };
+        })()`);
+        const done = await waitScanDone(25000);
+        const afterDone = await ev(cdp, `(() => {
+          const v = document.querySelector('#xft-viewer video');
+          const s = window.__XFT_TK_UI_FOR_TESTS.state();
+          return { nodeSame: !!v && v === window.__tkVNode, srcSame: !!v && v.src === window.__tkVSrc, src: v ? v.src : '', open: s.viewer.open, key: s.viewer.key, posts: s.postCount, scan: s.scan.state };
+        })()`);
+        syncProbe = { vidKey, before, appended, afterAppend, done: done.ok, afterDone };
+      }
+      check('4b viewer sync: open video during active scan + hub append keeps viewer open and the same video DOM node/src',
+        !!syncProbe && syncProbe.before.open && syncProbe.before.hasVideo && syncProbe.before.key === syncProbe.vidKey
+          && syncProbe.before.scan === 'scanning' && syncProbe.before.src.indexOf('.mp4') > 0
+          && syncProbe.appended === true && syncProbe.afterAppend.nodeSame === true && syncProbe.afterAppend.srcSame === true
+          && syncProbe.afterAppend.open === true && syncProbe.afterAppend.key === syncProbe.vidKey
+          && syncProbe.afterAppend.posts > syncProbe.before.posts
+          && syncProbe.done && syncProbe.afterDone.nodeSame === true && syncProbe.afterDone.srcSame === true && syncProbe.afterDone.open === true,
+        syncProbe);
+      await recordConsole('4b');
+
+      // fallback candidates, single info span, video filmstrip placeholder
+      await prepare(origin + '/@' + handle, { settings: { autoScan: 0, dismissLoginWall: 1, maxPosts: 0 } });
+      await ev(cdp, 'window.__XFT_TK_UI_FOR_TESTS.open()');
+      await sleep(100);
+      const v1 = videoIds[0];
+      const candPost = [{
+        id: 'vcand1', handle: 'seed', createTime: 0,
+        items: [
+          {
+            key: 'vcand1:0', postId: 'vcand1', index: 0, kind: 'video', poster: '', width: 1080, height: 1920,
+            candidates: [
+              { url: origin + '/media/' + v1 + '/watermarked.mp4', source: 'downloadAddr', watermarked: true, width: 1080, height: 1920, bitrate: 9000, codec: 'h264' },
+              { url: origin + '/media/' + v1 + '/1080-h264.mp4', source: 'bitrateInfo', width: 1080, height: 1920, bitrate: 5000, codec: 'h264' },
+              { url: origin + '/media/' + v1 + '/download.mp4', source: 'downloadAddr', width: 1080, height: 1920, bitrate: 8000, codec: 'h264' },
+              { url: 'javascript:alert(1)', source: 'bitrateInfo', codec: 'h264' },
+              { url: 'http://user:pass@example.invalid/v.mp4', source: 'bitrateInfo', codec: 'h264' },
+              { url: origin + '/media/' + v1 + '/540-h264.mp4', source: 'bitrateInfo', width: 720, height: 1280, bitrate: 3000, codec: 'h264' }
+            ],
+            playable: null, hasCleanSource: true
+          },
+          {
+            key: 'vcand1:1', postId: 'vcand1', index: 1, kind: 'video', poster: '', width: 1080, height: 1920,
+            candidates: [{ url: origin + '/media/' + v1 + '/other.mp4', source: 'bitrateInfo', width: 1080, height: 1920, bitrate: 1000, codec: 'h264' }],
+            playable: null, hasCleanSource: true
+          }
+        ]
+      }];
+      await ev(cdp, 'window.__XFT_TK_UI_FOR_TESTS.seed(' + JSON.stringify(candPost) + ')');
+      await sleep(140);
+      const vFall = await ev(cdp, `(() => {
+        const cell = document.querySelector('#xft-panel [data-tk-key="vcand1:0"]');
+        if (cell) cell.click();
+        const v = document.querySelector('#xft-viewer video');
+        const spans = document.querySelectorAll('#xft-viewer .xft-viewer-bar > span');
+        const thumbs = document.querySelectorAll('#xft-viewer .xft-vthumb');
+        const thumbImgs = document.querySelectorAll('#xft-viewer .xft-vthumb img');
+        const ph = document.querySelectorAll('#xft-viewer .xft-vthumb .xft-tk-ph');
+        const s = window.__XFT_TK_UI_FOR_TESTS.state();
+        const out = {
+          open: s.viewer.open, kind: s.viewer.kind, spans: spans.length, spanText: spans[0] ? spans[0].textContent : '',
+          thumbs: thumbs.length, thumbImgs: thumbImgs.length, ph: ph.length,
+          src: v ? (v.getAttribute('src') || '') : '', previewUrl: s.viewer.previewUrl, errs: window.__errs.slice()
+        };
+        if (v) {
+          v.dispatchEvent(new Event('error'));
+          out.srcAfter1 = v.getAttribute('src') || '';
+          v.dispatchEvent(new Event('error'));
+          out.srcAfter2 = v.getAttribute('src') || '';
+        }
+        return out;
+      })()`);
+      check('4b viewer candidates: fallback skips watermarked/download/bad/credential URLs; single info span; video without poster uses filmstrip placeholder (no preview <img>)',
+        vFall && vFall.open && vFall.kind === 'video'
+          && vFall.spans === 1 && /^1\/2 · #vcand1 #1$/.test(vFall.spanText)
+          && vFall.thumbs === 2 && vFall.thumbImgs === 0 && vFall.ph === 2
+          && /\/1080-h264\.mp4$/.test(vFall.src) && /\/540-h264\.mp4$/.test(vFall.srcAfter1) && /\/540-h264\.mp4$/.test(vFall.srcAfter2)
+          && !/watermark|download\.mp4|javascript|user:pass/i.test([vFall.src, vFall.srcAfter1, vFall.srcAfter2, vFall.previewUrl].join(' '))
+          && vFall.errs.length === 0,
+        vFall);
+      await recordConsole('4b-fallback');
     }
 
     // ---------------- 5) Filters + download handoff ----------------
@@ -451,6 +665,70 @@ async function main() {
           && hiddenRes === null && callsAfter === callsBefore,
         { done: done.ok, all: ad && { total: ad.total, zip: ad.zipName, engine: ad.engine }, vid: vd && { total: vd.total, keys: vd.keys }, sel: sd && { total: sd.total, keys: sd.keys, sel: selS.selected }, stubUsed, stubLens: [stub1.length, stub2.length, stub3.length], selBtns, hiddenSelBtns, hiddenRes, calls: [callsBefore, callsAfter] });
       await recordConsole('5');
+    }
+
+    // ---------------- 5b) Download start false + zip busy ----------------
+    {
+      await prepare(origin + '/@' + handle, { settings: { autoScan: 0, dismissLoginWall: 1, maxPosts: 0 } });
+      await ev(cdp, 'window.__XFT_TK_UI_FOR_TESTS.open()');
+      await sleep(100);
+      const seed = buildSeedPosts(origin, 1, 2, {});
+      await ev(cdp, 'window.__XFT_TK_UI_FOR_TESTS.seed(' + JSON.stringify(seed) + ')');
+      await sleep(120);
+      const falseProbe = await ev(cdp, `(() => {
+        window.__XFT_TK_DL_STUB_FOR_TESTS = { calls: 0, start: function () { this.calls += 1; return false; } };
+        const res = window.__XFT_TK_UI_FOR_TESTS.clickDownload('all');
+        const s = window.__XFT_TK_UI_FOR_TESTS.state();
+        const n = document.querySelector('#xft-panel > .xft-note');
+        return {
+          res: res ? { called: res.called, engine: res.engine, error: res.error, total: res.total } : null,
+          calls: window.__XFT_TK_DL_STUB_FOR_TESTS.calls,
+          note: n ? n.textContent : '',
+          noteDisp: n ? getComputedStyle(n).display : '',
+          last: s.lastDownload ? { called: s.lastDownload.called, error: s.lastDownload.error } : null
+        };
+      })()`);
+      const zipProbe = await ev(cdp, `(() => {
+        delete window.__XFT_TK_DL_STUB_FOR_TESTS;
+        window.__zprobe = null;
+        const H = window.__XFT_TK_DL_FOR_TESTS;
+        const job = {
+          key: 'zprobe:0', kind: 'image', postId: 'zprobe', index: 0, name: '01.jpg',
+          entry: 'post_zprobe/01.jpg',
+          candidates: [{ url: ${JSON.stringify(origin + '/media/' + photoIds[0] + '/img0-orig.jpg')}, source: 'image' }]
+        };
+        const started = H.start([job], {
+          zipName: 'zprobe.zip',
+          onUpdate: function (st) {
+            if (window.__zprobe || !st) return;
+            if (!(st.zipBusy || st.phase === 'zip')) return;
+            const r = window.__XFT_TK_UI_FOR_TESTS.clickDownload('all');
+            const ui = window.__XFT_TK_UI_FOR_TESTS.state();
+            const n = document.querySelector('#xft-panel > .xft-note');
+            window.__zprobe = {
+              phase: st.phase, zipBusy: st.zipBusy,
+              res: r === null ? null : { called: r.called, engine: r.engine },
+              note: n ? n.textContent : '',
+              last: ui.lastDownload ? { called: ui.lastDownload.called, engine: ui.lastDownload.engine } : null
+            };
+          }
+        });
+        return { started: started, immediate: window.__zprobe };
+      })()`);
+      const zp = await waitUntil(async () => {
+        const r = await ev(cdp, 'window.__zprobe');
+        return r ? { ok: true, value: r } : { ok: false };
+      }, 12000, 50);
+      check('5b download handoff: false tkDlStart is reported (not Queued) and zip/zipBusy blocks a second start',
+        falseProbe && falseProbe.res && falseProbe.res.called === false && falseProbe.res.engine === 'stub'
+          && falseProbe.calls === 1 && !/Queued/i.test(falseProbe.note) && /could not start/i.test(falseProbe.note)
+          && falseProbe.noteDisp !== 'none' && falseProbe.last && falseProbe.last.called === false
+          && zipProbe && zipProbe.started === true && zp.ok
+          && zp.value && zp.value.res === null && zp.value.zipBusy === true && zp.value.phase === 'zip'
+          && !/Queued/i.test(zp.value.note) && /already running/i.test(zp.value.note)
+          && zp.value.last && zp.value.last.called === false,
+        { falseProbe, zipProbe, zp: zp.value || null });
+      await recordConsole('5b');
     }
 
     // ---------------- 6) Settings ----------------
@@ -623,20 +901,25 @@ async function main() {
       styleInfo = info;
       const uiSrc = readFileSync(new URL('../src/rt-tk-ui.js', import.meta.url), 'utf8');
       const bootSrc = readFileSync(new URL('../src/rt-tk-boot.js', import.meta.url), 'utf8');
+      const dlSrc = readFileSync(new URL('../src/rt-tk-download.js', import.meta.url), 'utf8');
       const cssSrc = readFileSync(new URL('../src/ui/rt-uicss.js', import.meta.url), 'utf8');
+      const localExact = '/^(localhost|127\\.0\\.0\\.1)$/';
       const locks = {
         noCreate: !/document\.createElement/.test(uiSrc + bootSrc),
         noInner: !/innerHTML\s*=/.test(uiSrc + bootSrc),
         noStyle: !/\.style\./.test(uiSrc + bootSrc),
         noSelect: !/createElement\(\s*['"]select['"]/.test(uiSrc + bootSrc),
         hostRules: cssSrc.includes('#xft-panel [hidden],#xft-viewer [hidden],#xft-edge-btn[hidden],[class^="xft-"][hidden],[class*=" xft-"][hidden]{display:none!important}'),
-        usesComponents: /uiSurface\(\{\s*kind:\s*'panel'/.test(uiSrc) && /uiSurface\(\{\s*kind:\s*'viewer'/.test(uiSrc) && /uiEdgeTab\(/.test(uiSrc) && /uiMediaFrame\(/.test(uiSrc) && /uiCheckbox\(/.test(uiSrc) && /uiTabs\(/.test(uiSrc)
+        usesComponents: /uiSurface\(\{\s*kind:\s*'panel'/.test(uiSrc) && /uiSurface\(\{\s*kind:\s*'viewer'/.test(uiSrc) && /uiEdgeTab\(/.test(uiSrc) && /uiMediaFrame\(/.test(uiSrc) && /uiCheckbox\(/.test(uiSrc) && /uiTabs\(/.test(uiSrc),
+        localExact: uiSrc.includes('const TK_UI_LOCAL_RE = ' + localExact + ';')
+          && dlSrc.includes('.test(String(location.hostname || \'\'))') && dlSrc.indexOf('127\\.0\\.0\\.1') >= 0
+          && bootSrc.includes(localExact) && !/TK_UI_LOCAL_RE = \/\^\(localhost\|127\\\.\)\//.test(uiSrc)
       };
       check('9 console clean; tokens/panel 560/4-col grid/styles + host defence loaded; component locks green in source',
         allConsoleIssues.length === 0 && done.ok
           && info.panelWidth === 560 && info.panelDisplay !== 'none' && info.cols === 4 && info.colsVar === '4'
           && !!info.accent && !!info.dur && info.hostDef && info.nowallCss && info.panels === 1
-          && locks.noCreate && locks.noInner && locks.noStyle && locks.noSelect && locks.hostRules && locks.usesComponents,
+          && locks.noCreate && locks.noInner && locks.noStyle && locks.noSelect && locks.hostRules && locks.usesComponents && locks.localExact,
         { consoleIssues: allConsoleIssues, info, locks });
     }
 
