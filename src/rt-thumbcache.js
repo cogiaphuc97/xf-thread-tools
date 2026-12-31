@@ -3,6 +3,7 @@
     const thumbMem = new Map();      // key -> {url: objectURL, bytes}
     const thumbGifMem = new Map();   // key -> {url: objectURL, bytes} animated originals
     const thumbInflight = new Map(); // key -> [cbs] (coalesced fetches)
+    const thumbGifInflight = new Map(); // key -> [cbs] original-gif fetches (coalesced)
     const thumbNeg = new Set();      // session negatives: never re-fetch, never persist
     const thumbIdbMeta = new Map();  // key -> {bytes, hits, ts} (mirror of thumbsMeta)
     let thumbMemTotal = 0;
@@ -12,6 +13,7 @@
     let thumbScanned = false;
     let thumbScanP = null;
     let thumbPruneQueued = false;
+    let thumbGen = 0;                // incremented by thumbClearAll; stale async work checks it
 
     function thumbIdbStores() {
       const db = cache.db;
@@ -23,6 +25,7 @@
     // reset the memory layer and (unless clearDb === false, when the caller
     // clears the stores inside its own transaction) the persisted thumb stores
     function thumbClearAll(clearDb) {
+      thumbGen++;
       for (const map of [thumbMem, thumbGifMem]) {
         for (const v of map.values()) { try { if (v && v.url) URL.revokeObjectURL(v.url); } catch (e) {} }
         map.clear();
@@ -55,11 +58,13 @@
       if (thumbScanned || thumbScanP) return thumbScanP;
       const db = thumbIdbStores();
       if (!db) { thumbScanned = true; return Promise.resolve(); }
+      const gen = thumbGen;
       thumbScanP = new Promise((resolve) => {
         let tx;
         try { tx = db.transaction('thumbsMeta', 'readonly'); } catch (e) { thumbScanned = true; resolve(); return; }
         const req = tx.objectStore('thumbsMeta').openCursor();
         req.onsuccess = () => {
+          if (gen !== thumbGen) return; // cleared mid-scan — drop stale rows
           const cur = req.result;
           if (!cur) return;
           const v = cur.value;
@@ -67,16 +72,18 @@
           cur.continue();
         };
         req.onerror = () => {};
-        tx.oncomplete = () => { thumbScanned = true; resolve(); };
-        tx.onerror = () => { thumbScanned = true; resolve(); };
-        tx.onabort = () => { thumbScanned = true; resolve(); };
+        tx.oncomplete = () => { if (gen === thumbGen) thumbScanned = true; resolve(); };
+        tx.onerror = () => { if (gen === thumbGen) thumbScanned = true; resolve(); };
+        tx.onabort = () => { if (gen === thumbGen) thumbScanned = true; resolve(); };
       });
       return thumbScanP;
     }
     function thumbDbPut(key, blob, bytes) {
       const db = thumbIdbStores();
       if (!db) return;
+      const gen = thumbGen;
       const finish = () => {
+        if (gen !== thumbGen) return; // clear-all happened — never repopulate metadata
         const prev = thumbIdbMeta.get(key);
         thumbIdbTotal += bytes - (prev ? prev.bytes : 0);
         thumbIdbMeta.set(key, { key: key, bytes: bytes, hits: prev ? prev.hits + 1 : 0, ts: Date.now() });
@@ -84,6 +91,7 @@
           thumbPruneQueued = true;
           setTimeout(() => {
             thumbPruneQueued = false;
+            if (gen !== thumbGen) return;
             thumbDbPrune();
           }, 2000);
         }
@@ -93,13 +101,14 @@
         tx.objectStore('thumbs').put({ key: key, blob: blob });
         tx.objectStore('thumbsMeta').put({ key: key, bytes: bytes, hits: (thumbIdbMeta.get(key) || { hits: 0 }).hits, ts: Date.now() });
         tx.oncomplete = finish;
-        tx.onerror = () => { if (tx.error && /quota/i.test(String(tx.error && tx.error.name))) thumbIdbOk = false; };
-        tx.onabort = () => { if (tx.error && /quota/i.test(String(tx.error && tx.error.name))) thumbIdbOk = false; };
+        tx.onerror = () => { if (gen === thumbGen && tx.error && /quota/i.test(String(tx.error && tx.error.name))) thumbIdbOk = false; };
+        tx.onabort = () => { if (gen === thumbGen && tx.error && /quota/i.test(String(tx.error && tx.error.name))) thumbIdbOk = false; };
       } catch (e) { /* degraded mode — memory layer still serves */ }
     }
     function thumbDbPrune() {
       const db = thumbIdbStores();
       if (!db || !(thumbIdbTotal > THUMB_STORE_CAP)) return;
+      const gen = thumbGen;
       const drop = prunePlan(thumbIdbTotal, THUMB_STORE_CAP, Array.from(thumbIdbMeta.values()));
       if (!drop.length) return;
       try {
@@ -109,6 +118,7 @@
           tx.objectStore('thumbsMeta').delete(k);
         }
         tx.oncomplete = () => {
+          if (gen !== thumbGen) return;
           for (const k of drop) {
             const m = thumbIdbMeta.get(k);
             if (m) { thumbIdbTotal -= m.bytes; thumbIdbMeta.delete(k); }
@@ -158,8 +168,16 @@
     // cache-bust param needed: GM/fetch results never poison the byte cache
     // we build here — a ≤1px decode is discarded, not stored.
     function gmThumbBytes(url, noRef, cb) {
-      const ok = (b) => cb(b || null);
-      const fail = () => cb(null);
+      let tmr = 0;
+      let done = false;
+      const finish = (b) => {
+        if (done) return;
+        done = true;
+        if (tmr) clearTimeout(tmr);
+        cb(b || null);
+      };
+      const ok = (b) => finish(b);
+      const fail = () => finish(null);
       if (typeof GM_xmlhttpRequest === 'function') {
         try {
           const hdrs = {};
@@ -189,7 +207,7 @@
       const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
       if (ctl) {
         opts.signal = ctl.signal;
-        setTimeout(() => { try { ctl.abort(); } catch (e) {} }, 12000);
+        tmr = setTimeout(() => { try { ctl.abort(); } catch (e) {} fail(); }, 12000);
       }
       fetch(url, opts).then((r) => (r.ok ? r.blob() : null)).then(ok, fail);
     }
@@ -207,35 +225,42 @@
       if (typeof cv.convertToBlob === 'function') return cv.convertToBlob({ type: 'image/webp', quality: 0.82 });
       return new Promise((res) => cv.toBlob((b) => res(b), 'image/webp', 0.82));
     }
-    function thumbFetch(key, url, cbs) {
+    function thumbFetch(key, url, cbs, gen) {
+      const G = typeof gen === 'number' ? gen : thumbGen;
+      const notify = (u) => {
+        for (const cb of cbs) { try { cb(u); } catch (e) {} }
+      };
       const attempt = (noRef) => gmThumbBytes(url, noRef, (blob) => {
+        if (G !== thumbGen) { notify(null); return; } // cache cleared mid-fetch — drop stale result
         if (blob === null) {
           if (!noRef) { attempt(true); return; }
           thumbNeg.add(key); imgNetPunish(url); // adaptive: this origin throttles to 2/350 for a window
-          for (const cb of cbs) cb(null);
+          notify(null);
           return;
         }
         createImageBitmap(blob).then((bmp) => {
+          if (G !== thumbGen) { bmp.close(); notify(null); return; }
           if (bmp.width <= 1 || bmp.height <= 1) { // hotlink block pixel: valid 1x1 bytes, dead preview
             bmp.close();
             if (!noRef) { attempt(true); return; }
             thumbNeg.add(key); imgNetPunish(url); // adaptive: this origin throttles to 2/350 for a window
-            for (const cb of cbs) cb(null);
+            notify(null);
             return;
           }
           const animated = blob.type === 'image/gif' || isGifUrl(url);
           thumbEncode(bmp, blob, animated).then((thumb) => {
             bmp.close();
+            if (G !== thumbGen) { notify(null); return; }
             if (animated) gifMemPut(key, blob); // hover/viewer play the original bytes
             const memUrl = thumbMemPut(key, thumb);
             thumbDbPut(key, thumb, thumb.size | 0);
-            for (const cb of cbs) cb(memUrl);
-          }, () => { bmp.close(); for (const cb of cbs) cb(null); }); // the bitmap outlives a failed encode — close it (≈48MB at 4000px)
+            notify(memUrl);
+          }, () => { bmp.close(); notify(null); }); // the bitmap outlives a failed encode — close it (≈48MB at 4000px)
         }, () => {
           // undecodable bytes (HTML challenge page mid-queue): not worth a
           // no-referrer retry ladder round — the cell fallback handles it
-          thumbNeg.add(key); imgNetPunish(url); // adaptive: this origin throttles to 2/350 for a window
-          for (const cb of cbs) cb(null);
+          if (G === thumbGen) { thumbNeg.add(key); imgNetPunish(url); } // adaptive: this origin throttles to 2/350 for a window
+          notify(null);
         });
       });
       attempt(false);
@@ -262,42 +287,76 @@
       if (cbs) { if (cb) cbs.push(cb); return null; }
       cbs = cb ? [cb] : [];
       thumbInflight.set(key, cbs);
+      const gen = thumbGen;
       const settle = (u) => {
         thumbInflight.delete(key);
-        for (const fn of cbs) fn(u);
+        for (const fn of cbs) { try { fn(u); } catch (e) {} }
       };
+      const runFetch = () => runImgPageNet((done) => thumbFetch(key, url, [(u) => { try { settle(u); } finally { done(); } }], gen), url, el);
       const db = thumbIdbStores();
       if (db) {
         try {
           const req = db.transaction('thumbs', 'readonly').objectStore('thumbs').get(key);
           req.onsuccess = () => {
+            if (gen !== thumbGen) { settle(null); return; } // clear-all invalidated the read
             const rec = req.result;
             if (rec && rec.blob) {
               const m = thumbIdbMeta.get(key);
               if (m) { m.hits = (m.hits | 0) + 1; }
               settle(thumbMemPut(key, rec.blob));
             } else {
-              runImgPageNet((done) => thumbFetch(key, url, [(u) => { settle(u); done(); }]), url, el);
+              runFetch();
             }
           };
-          req.onerror = () => runImgPageNet((done) => thumbFetch(key, url, [(u) => { settle(u); done(); }]), url, el);
+          req.onerror = () => { runFetch(); };
           return null;
         } catch (e) { /* fall through to fetch */ }
       }
-      runImgPageNet((done) => thumbFetch(key, url, [(u) => { settle(u); done(); }]), url, el);
+      runFetch();
       return null;
     }
     // Animated-original accessor for hover-play / viewer: sync hit when the
     // original bytes are still in the gif LRU, else async fetch (rare: only
-    // after LRU eviction or an IDB-hydrated still). null = give up on anim.
+    // after LRU eviction or an IDB-hydrated still). Uses the same queued net,
+    // referer ladder and negative cache as thumbFetch so hovering cannot
+    // launch unthrottled repeat requests. null = give up on anim.
     function gifOriginalUrl(url, cb) {
       const key = thumbKey(String(url || ''));
       const hit = thumbGifMem.get(key);
       if (hit) { thumbGifMem.delete(key); thumbGifMem.set(key, hit); return hit.url; }
-      gmThumbBytes(url, false, (blob) => {
-        if (blob === null || (blob.type !== 'image/gif' && !isGifUrl(url))) { if (cb) cb(null); return; }
-        if (cb) cb(gifMemPut(key, blob));
-      });
+      if (thumbNeg.has(key)) { if (cb) setTimeout(() => cb(null), 0); return null; }
+      let cbs = thumbGifInflight.get(key);
+      if (cbs) { if (cb) cbs.push(cb); return null; }
+      cbs = cb ? [cb] : [];
+      thumbGifInflight.set(key, cbs);
+      const gen = thumbGen;
+      const settle = (u) => {
+        thumbGifInflight.delete(key);
+        for (const fn of cbs) { try { fn(u); } catch (e) {} }
+      };
+      runImgPageNet((done) => {
+        let finished = false;
+        const finish = (u) => {
+          if (finished) return; finished = true;
+          try { settle(u); } finally { done(); }
+        };
+        const attempt = (noRef) => gmThumbBytes(url, noRef, (blob) => {
+          if (gen !== thumbGen) { finish(null); return; }
+          if (blob === null) {
+            if (!noRef) { attempt(true); return; }
+            thumbNeg.add(key); imgNetPunish(url);
+            finish(null);
+            return;
+          }
+          if (blob.type !== 'image/gif' && !isGifUrl(url)) {
+            thumbNeg.add(key);
+            finish(null);
+            return;
+          }
+          finish(gifMemPut(key, blob));
+        });
+        attempt(false);
+      }, url, null);
       return null;
     }
     // cell hint: is this URL an animated original we can hover-play?

@@ -52,7 +52,12 @@
       const queue = [cb];
       embedPosterInflight.set(url, queue);
       let attempts = 0;
+      let settled = false;
       const finish = (poster) => {
+        if (settled) return;
+        settled = true;
+        const cbs = queue.slice();
+        embedPosterInflight.delete(url); // delete BEFORE fan-out (callback isolation)
         if (poster) {
           embedPosters[url] = poster;
           saveEmbedPosters();
@@ -64,8 +69,7 @@
           failedEmbedPosters.add(url);
           posterCooldown.set(url, Date.now() + 30000);
         }
-        for (const fn of queue) fn(poster || '');
-        embedPosterInflight.delete(url);
+        for (const fn of cbs) { try { fn(poster || ''); } catch (e) {} }
       };
       const attempt = () => {
         attempts++;
@@ -94,24 +98,25 @@
         };
         if (typeof GM_xmlhttpRequest === 'function') {
           runPosterNet((done) => {
+            let once = false;
+            const finish = (fn) => { if (once) return; once = true; done(); fn(); };
             try {
               GM_xmlhttpRequest({
                 method: 'GET',
                 url: url,
                 timeout: 10000,
-                onload: (r) => { done(); if (r && r.status && r.status !== 200) retryable(); else ok(r ? r.responseText : ''); },
-                onerror: () => { done(); retryable(); },
-                ontimeout: () => { done(); retryable(); }
+                onload: (r) => finish(() => { if (r && !netStatusOk(r.status | 0)) retryable(); else ok(r ? r.responseText : ''); }),
+                onerror: () => finish(retryable),
+                ontimeout: () => finish(retryable)
               });
-            } catch (e) { done(); retryable(); }
+            } catch (e) { finish(retryable); }
           });
           return;
         }
+        // fallback uses the shared leash: a hung fetch must settle so the
+        // poster queue slot is released and retryable() can fire
         runPosterNet((done) => {
-          fetch(url, { credentials: 'omit' })
-            .then((r) => r.text())
-            .then((t) => { done(); ok(t); })
-            .catch(() => { done(); retryable(); });
+          netFetchText(url, {}, (t) => { done(); ok(t); }, () => { done(); retryable(); });
         });
       };
       attempt();

@@ -175,3 +175,13 @@ test('parseRedgifsGif: hd preferred, poster passthrough', () => {
   assert.equal(parseRedgifsGif('{"gif":{}}'), null);
   assert.equal(parseRedgifsGif('not json'), null);
 });
+
+test('embed/carrier parsers reject HTTP error HTML bodies (no bogus carriers)', () => {
+  const err = '<!doctype html><html><head><title>500 Internal Server Error</title></head><body>oops</body></html>';
+  assert.equal(parseSignResponse(err), null);
+  assert.equal(parseSignToken(err), null);
+  assert.equal(parseVideoPage(err), null);
+  assert.equal(parseEmbedPoster(err), '');
+  assert.equal(parseViewApiResponse(err, 1000), null);
+  assert.equal(parseEmbedPoster('<html><head><title>403 Forbidden</title></head><body><meta property="og:image" content=""></body></html>'), '');
+});

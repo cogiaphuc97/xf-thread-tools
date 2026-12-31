@@ -1,7 +1,7 @@
 // Unit tests for the per-post replies lookup (src/replies.mjs, 0.25.0).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { repliesSearchUrl, parseRepliesPage } from '../src/replies.mjs';
+import { repliesSearchUrl, parseRepliesPage, isRepliesResultPage } from '../src/replies.mjs';
 
 test('repliesSearchUrl builds the XF2 search shape', () => {
   assert.equal(
@@ -12,6 +12,15 @@ test('repliesSearchUrl builds the XF2 search shape', () => {
   assert.equal(
     repliesSearchUrl('https://example.forum/', '5', '12'),
     'https://example.forum/search/1/?q=post-5&t=post&c[thread]=12&o=date'
+  );
+  // subpath forum: the effective base (origin + settings.basePath) prefixes /search
+  assert.equal(
+    repliesSearchUrl('https://example.forum/forum', '5', '12'),
+    'https://example.forum/forum/search/1/?q=post-5&t=post&c[thread]=12&o=date'
+  );
+  assert.equal(
+    repliesSearchUrl('https://example.forum/forum/', '5', '12'),
+    'https://example.forum/forum/search/1/?q=post-5&t=post&c[thread]=12&o=date'
   );
   // empty origin still yields the path shape (runtime always passes origin)
   assert.ok(repliesSearchUrl('', '5', '12').startsWith('/search/1/'));
@@ -84,4 +93,21 @@ test('parseRepliesPage decodes numeric entities in snippets', () => {
     '<a href="/threads/t.1/post-3/">x</a><div class="contentRow-snippet">&#9829; &lt;3 &quot;q&quot;</div></li>';
   const { rows } = parseRepliesPage(html);
   assert.equal(rows[0].snippet, '♥ <3 "q"');
+});
+
+test('isRepliesResultPage: valid result shell ok, HTML error/empty-garbage rejected', () => {
+  // valid result page with rows
+  assert.equal(isRepliesResultPage('<html><head><title>Search results</title></head><body>' +
+    '<ol class="block-body"><li class="block-row block-row--separated"><a href="/post-2">x</a></li></ol></body></html>'), true);
+  // valid zero-result page still carries the result shell
+  assert.equal(isRepliesResultPage('<html><head><title>Search</title></head><body>' +
+    '<div class="block-container"><ol class="block-body"></ol></div></body></html>'), true);
+  // HTTP error/challenge pages (even with forum layout chrome) are failures
+  assert.equal(isRepliesResultPage('<html><head><title>500 Internal Server Error</title></head>' +
+    '<body><div class="block-container">err</div></body></html>'), false);
+  assert.equal(isRepliesResultPage('<html><head><title>403 Forbidden</title></head><body>no</body></html>'), false);
+  assert.equal(isRepliesResultPage('<html><body><div class="block-body">500 Internal Server Error</div></body></html>'), false);
+  assert.equal(isRepliesResultPage('<html><head><title>Just a moment...</title></head><body>block-container</body></html>'), false);
+  assert.equal(isRepliesResultPage('{"error":"rate limited"}'), false);
+  assert.equal(isRepliesResultPage(''), false);
 });

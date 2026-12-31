@@ -120,36 +120,69 @@
         imgPageNet.last = Date.now() + wait;
         imgPageNet.originLast[job.origin] = Date.now() + wait;
         setTimeout(() => {
-          job.run(() => {
+          let released = false;
+          const release = () => {
+            if (released) return;
+            released = true;
             imgPageNet.active--;
             if (imgPageNet.perOrigin[job.origin] > 1) imgPageNet.perOrigin[job.origin]--;
             else delete imgPageNet.perOrigin[job.origin];
             pumpImgPageNet();
-          });
+          };
+          try { job.run(release); } catch (e) { release(); }
         }, wait);
       }
     }
     function imgPageGet(url, onOk, onErr) {
-      runImgPageNet((done) => gmGetText(url, (t) => { onOk(t); done(); }, () => { onErr(); imgNetPunish(url); done(); }), url, null);
+      runImgPageNet((done) => {
+        let released = false;
+        const release = () => { if (released) return; released = true; done(); };
+        gmGetText(url,
+          (t) => { try { onOk(t); } catch (e) {} finally { release(); } },
+          () => { try { onErr(); } catch (e) {} finally { imgNetPunish(url); release(); } });
+      }, url, null);
+    }
+    // Shape-based rejection of 200-status HTML error/challenge pages that
+    // would otherwise parse a logo <img> as an HQ candidate and poison the
+    // session cache.
+    function looksLikeHtmlErrorPage(text) {
+      const s = String(text || '');
+      if (!/^\s*</.test(s)) return false;
+      const pick = (re) => { const m = s.match(re); return m ? m[1].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase() : ''; };
+      const head = (pick(/<title[^>]*>([\s\S]*?)<\/title>/i) + ' ' + pick(/<h1[^>]*>([\s\S]*?)<\/h1>/i)).trim();
+      if (head) {
+        if (/(^|\b)(400|401|403|404|405|408|410|429|500|502|503|504)(\b|$)/.test(head)) return true;
+        if (/\b(forbidden|access denied|not found|error|internal server error|service unavailable|too many requests|bad gateway|gateway time-?out|just a moment|attention required|challenge|captcha)\b/.test(head)) return true;
+      }
+      const vis = s.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 400);
+      return /\b(403 forbidden|404 not found|500 internal server error|access denied|just a moment|attention required|too many requests|service unavailable)\b/.test(vis);
     }
     function resolveImagePage(pageUrl, embedded, cb, force) {
       const c = imgPageCache.get(pageUrl);
-      if (c !== undefined) { cb(c && c !== embedded ? c : ''); return; }
+      if (c !== undefined) { try { cb(c && c !== embedded ? c : ''); } catch (e) {} return; }
       // recent failure: grid cells wait out the cooldown (they are many);
       // force (viewer / download — user-initiated singles) goes straight
       // through to a fresh attempt
-      if (!force && Date.now() < (imgPageCooldown.get(pageUrl) || 0)) { cb(''); return; }
+      if (!force && Date.now() < (imgPageCooldown.get(pageUrl) || 0)) { try { cb(''); } catch (e) {} return; }
       if (imgPageInflight.has(pageUrl)) { imgPageInflight.get(pageUrl).push(cb); return; }
       const queue = [cb];
       imgPageInflight.set(pageUrl, queue);
+      let settled = false;
       const finish = (hit) => {
-        if (hit) imgPageCache.set(pageUrl, hit);
+        if (settled) return;
+        settled = true;
+        const valid = !!(hit && /^https?:\/\//i.test(String(hit)) && hit !== embedded);
+        if (valid) imgPageCache.set(pageUrl, hit);
         else {
           if (imgPageCooldown.size > 400) imgPageCooldown.delete(imgPageCooldown.keys().next().value);
           imgPageCooldown.set(pageUrl, Date.now() + 30000);
         }
+        // delete BEFORE fan-out; isolate each consumer so a throwing callback
+        // cannot skip later callbacks or leak the inflight map entry
+        const cbs = queue.slice();
         imgPageInflight.delete(pageUrl);
-        for (const fn of queue) fn(hit);
+        for (const fn of cbs) { try { fn(valid ? hit : ''); } catch (e) {} }
       };
       // route 1: the landing host's JSON data endpoint (<origin>/api/images/
       // <id>) — carries the direct original, no JS challenge to solve
@@ -157,6 +190,7 @@
       try { const u = new URL(pageUrl); api = u.origin + '/api/images/' + u.pathname.split('/').pop(); } catch (e) { /* keep '' */ }
       // route 2: the landing page HTML itself (og:image / img / link carriers)
       const viaPage = () => imgPageGet(pageUrl, (text) => {
+        if (looksLikeHtmlErrorPage(text)) { finish(''); return; }
         const cands = parseImagePage(text);
         let hit = '';
         for (const u of cands) {
@@ -167,7 +201,7 @@
       if (api) {
         imgPageGet(api, (text) => {
           const hit = parseImageApiResponse(text);
-          if (hit) finish(hit); else viaPage();
+          if (hit && hit !== embedded) finish(hit); else viaPage();
         }, viaPage);
       } else viaPage();
     }
