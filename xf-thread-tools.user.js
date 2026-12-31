@@ -2511,23 +2511,65 @@
       '&t=post&c[thread]=' + encodeURIComponent(threadId) + '&o=date';
   }
   
+  // Full error/challenge page shapes. Bare keywords ("error", "not found",
+  // "challenge", "access denied") appear in valid landing titles and in
+  // zero-result pages ("No results found"), so only complete status/reason
+  // titles, known challenge phrases, or short access-denied bodies match.
+  const HTML_ERR_STATUS = '(?:400|401|403|404|405|408|410|429|500|501|502|503|504)';
+  const HTML_ERR_REASON = '(?:bad request|unauthorized|access denied|forbidden|page not found|not found|method not allowed|request timeout|gone|too many requests|internal server error|not implemented|bad gateway|service unavailable|gateway time-?out|error)';
+  const HTML_ERR_SEP = '(?:\\s*[-\\u2013\\u2014|\\u00b7]\\s*)';
+  const HTML_ERR_STATUS_RE = new RegExp(
+    '^(?:http\\s+)?(?:error\\s+)?(?:status\\s+)?' + HTML_ERR_STATUS +
+    '(?:(?:\\s*[:\\-\\u2013\\u2014|\\u00b7]\\s*|\\s+)(?:page\\s+)?' + HTML_ERR_REASON + '\\b|' + HTML_ERR_SEP + '.*)?$'
+  );
+  const HTML_ERR_PHRASE_RE = new RegExp(
+    '^(?:access denied|forbidden|page not found|not found|internal server error|service unavailable|too many requests|bad gateway|gateway time-?out|bad request|unauthorized|just a moment|attention required|error)(?:' + HTML_ERR_SEP + '.*)?$'
+  );
+  const HTML_ERR_VIS_RE = new RegExp(
+    '^(?:http\\s+)?(?:error\\s+)?' + HTML_ERR_STATUS + '\\s+(?:page\\s+)?' + HTML_ERR_REASON + '\\b'
+  );
+  const HTML_ERR_CF_VIS_RE = /\b(?:just a moment(?:\.{1,3})?|attention required!?)\b/;
+  
+  function errHeadNormalize(raw) {
+    return String(raw || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase()
+      .replace(/[!?]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/\.+$/, '');
+  }
+  function errHeadMatch(raw) {
+    const h = errHeadNormalize(raw);
+    if (!h) return false;
+    const parts = [h].concat(h.split(/\s+[|\u2013\u2014\u00b7-]\s+/).map((x) => x.trim()).filter(Boolean));
+    return parts.some((x) => HTML_ERR_STATUS_RE.test(x) || HTML_ERR_PHRASE_RE.test(x));
+  }
+  
+  // Shape-based rejection of 200-status HTML error/challenge pages that would
+  // otherwise parse a logo <img> as an HQ candidate and poison the session
+  // cache. Shared by the image landing-page resolver and the replies lookup.
+  function looksLikeHtmlErrorPage(text) {
+    const s = String(text || '');
+    if (!/^\uFEFF?\s*</.test(s)) return false;
+    const pick = (re) => { const m = s.match(re); return m ? m[1] : ''; };
+    if (errHeadMatch(pick(/<title[^>]*>([\s\S]*?)<\/title>/i))) return true;
+    if (errHeadMatch(pick(/<h1[^>]*>([\s\S]*?)<\/h1>/i))) return true;
+    const visAll = s.replace(/<head[\s\S]*?<\/head>/gi, ' ')
+      .replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+    const vis = visAll.slice(0, 400);
+    if (HTML_ERR_VIS_RE.test(vis)) return true;
+    if (HTML_ERR_CF_VIS_RE.test(vis)) return true;
+    if (visAll.length <= 400 && /^access denied(?:[.!?]|\s*[-–—|·]\s*|$)/.test(visAll)) return true;
+    return false;
+  }
+  
   // Shape-based validity check for a search result response: a 200 HTML error
   // or challenge page must be treated as a fetch failure, never cached as
-  // "No replies found." A valid stock XF result page carries the result-list
-  // shell (block-body/block-container/contentRow-snippet or a reply row).
+  // "No replies found." A valid result page carries the stock result shell or
+  // a themed equivalent (search_results template marker / post result links);
+  // a valid zero-result page keeps that shell without any error language.
   function isRepliesResultPage(html) {
     const s = String(html || '');
     if (!s) return false;
-    const pick = (re) => { const m = s.match(re); return m ? m[1].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase() : ''; };
-    const head = (pick(/<title[^>]*>([\s\S]*?)<\/title>/i) + ' ' + pick(/<h1[^>]*>([\s\S]*?)<\/h1>/i)).trim();
-    if (head) {
-      if (/(^|\b)(400|401|403|404|405|408|410|429|500|502|503|504)(\b|$)/.test(head)) return false;
-      if (/\b(forbidden|access denied|not found|error|internal server error|service unavailable|too many requests|bad gateway|gateway time-?out|just a moment|attention required|challenge|captcha)\b/.test(head)) return false;
-    }
-    const vis = s.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ')
-      .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 400);
-    if (/\b(403 forbidden|404 not found|500 internal server error|access denied|just a moment|attention required|too many requests|service unavailable)\b/.test(vis)) return false;
-    return /class="[^"]*\b(?:block-row--separated|contentRow-snippet|block-body|block-container)\b/.test(s);
+    if (looksLikeHtmlErrorPage(s)) return false;
+    return /class="[^"]*\b(?:block-row--separated|contentRow-snippet|contentRow|block-body|block-container|searchResults|search-results|search_results)\b|data-template="[^"]*search[^"]*"|<a\b[^>]*href="[^"]*\/post-\d+/i.test(s);
   }
   
   const REPLY_ROW_RE = /<li\b[^>]*class="[^"]*\bblock-row--separated\b[^"]*"[^>]*>[\s\S]*?<\/li>/g;
@@ -4818,7 +4860,7 @@
         }
         if (drop.length) {
           recordsVersion += 1;
-          cache.removePosts(drop).catch(() => {});
+          cache.removePosts(drop, threadKey).catch(() => {});
         }
         return drop;
       }
@@ -5184,7 +5226,7 @@
       // check-hide in XF.ajax GET shape returns {status:'ok', html:{content,css,js}};
       // accept that, a JSON string html, or raw HTML. Retries once on an empty /
       // non-post body (transient challenge or render hiccup).
-      async function hideFetchUnlocked(ctl, postId) {
+      async function hideFetchUnlocked(ctl, postId, halt) {
         const baseUrl = hideCheckHideUrl(ctl, postId);
         const tok = hideCsrfToken();
         const qs = new URLSearchParams();
@@ -5193,14 +5235,30 @@
         qs.set('_xfRequestUri', location.pathname + location.search);
         if (tok) qs.set('_xfToken', tok);
         const url = baseUrl + '&' + qs.toString();
+        const isHalted = () => !!(halt && halt());
+        const haltRef = { get aborted() { return isHalted(); } };
         for (let attempt = 0; attempt < 3; attempt++) {
+          if (isHalted()) return null;
+          const actl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+          let watch = 0;
+          if (actl && halt) {
+            watch = setInterval(() => {
+              if (!isHalted()) return;
+              clearInterval(watch);
+              watch = 0;
+              try { actl.abort(); } catch (e) {}
+            }, 25);
+          }
           try {
             const res = await fetch(url, {
               credentials: 'include',
-              headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }
+              headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+              signal: actl ? actl.signal : undefined
             });
+            if (isHalted()) return null;
             if (res.ok) {
               const txt = await res.text();
+              if (isHalted()) return null;
               let html = '';
               if (/^\s*\{/.test(txt)) {
                 try {
@@ -5221,8 +5279,9 @@
                 }
               }
             }
-          } catch (e) { /* retry once */ }
-          if (attempt < 2) await sleep(attempt === 0 ? 400 : 1200);
+          } catch (e) { /* retry once */ } finally { if (watch) clearInterval(watch); }
+          if (isHalted()) return null;
+          if (attempt < 2) await sleepAbortable(attempt === 0 ? 400 : 1200, haltRef);
         }
         return null;
       }
@@ -5270,11 +5329,30 @@
       // back to it; when it had none, the site forbids removal, so the last
       // unlocked reaction stays active and the live DOM adopts that state.
       async function hideUnlockPostInner(art, pageN, seq, base, shouldStop, token, extStale, postId) {
-        const stale = () => hideUnlockStale(token) || !!(extStale && extStale());
-        if (stale()) return null;
+        const superseded = () => hideUnlockStale(token) || !!(extStale && extStale());
+        const aborted = () => !!(shouldStop && shouldStop());
+        const stale = () => superseded() || aborted();
+        const haltRef = { get aborted() { return stale(); } };
+        if (superseded()) return null;
         const ctl = hideReactionCtl(art);
         if (!ctl || !hideCsrfToken() || !hideLockedBlocks(art).length) return null;
         const original = hideOriginalReaction(art);
+        // Stop before a new cycle starts: do not run new switches, but a cycle
+        // that a Refresh already superseded may have left a reaction active —
+        // restore it (or let the caller surface the left-active note).
+        if (aborted()) {
+          const carried = hideSupersededActive.get(postId);
+          if (carried == null) return null;
+          hideSupersededActive.delete(postId);
+          let restored = false;
+          if (original != null) {
+            if (String(carried) === String(original)) restored = true;
+            else {
+              try { const back = await hideReactPost(ctl, original); restored = !!(back && back.ok); } catch (e) {}
+            }
+          }
+          return { rec: null, art: null, cur: carried, original: original, changed: true, restored: restored, unlockedRids: [] };
+        }
         const prior = base && base.hideUnlocked;
         if (prior && hideUnlockedFresh(prior, Date.now()) && hiddenBlocksCovered(hideBlockReqLists(art), prior.rids)) return null;
         // a superseded cycle may have switched the server to a reaction before
@@ -5312,9 +5390,9 @@
             if (stale()) break;
             if (!res || !res.ok) break;
             doneRids.push(rid);
-            if (settings.delayMs > 0) await sleep(settings.delayMs);
+            if (settings.delayMs > 0) await sleepAbortable(settings.delayMs, haltRef);
             if (stale()) break;
-            const next = await hideFetchUnlocked(ctl, postId);
+            const next = await hideFetchUnlocked(ctl, postId, stale);
             if (stale()) break;
             if (!next) break;
             artNow = next.art;
@@ -5324,8 +5402,8 @@
           }
           // a reaction switch without any unlocked fragment yet: one recovery
           // read while the required reaction is still active (before restore)
-          if (changed && !finalArt && !(shouldStop && shouldStop()) && !stale()) {
-            const rec2 = await hideFetchUnlocked(ctl, postId);
+          if (changed && !finalArt && !stale()) {
+            const rec2 = await hideFetchUnlocked(ctl, postId, stale);
             if (rec2 && !stale()) {
               finalArt = rec2.art;
               artNow = rec2.art;
@@ -5339,13 +5417,13 @@
           // cycle can continue/restore from the real server state, and let the
           // generation owner take over.
           if (changed && original != null && cur !== original) {
-            if (stale()) {
+            if (superseded()) {
               if (cur != null) hideSupersededActive.set(postId, cur);
             } else {
               try {
                 const back = await hideReactPost(ctl, original);
                 restoreOk = !!(back && back.ok);
-                if (stale()) {
+                if (superseded()) {
                   if (restoreOk) hideSupersededActive.delete(postId);
                   else if (cur != null) hideSupersededActive.set(postId, cur);
                 }
@@ -5353,9 +5431,9 @@
             }
           } else if (changed && original != null && cur === original) {
             restoreOk = true;
-          } else if (stale() && changed && cur != null) {
+          } else if (superseded() && changed && cur != null) {
             hideSupersededActive.set(postId, cur);
-          } else if (stale() && !changed && carriedInit != null) {
+          } else if (superseded() && !changed && carriedInit != null) {
             hideSupersededActive.set(postId, carriedInit);
           }
         }
@@ -5391,15 +5469,17 @@
           if (!base) continue;
           try {
             const res = await hideUnlockPost(art, pageN, base.seq || 0, base, shouldStop, token);
-            if ((shouldStop && shouldStop()) || hideUnlockStale(token)) break;
+            if (hideUnlockStale(token)) break; // superseded generation: no writes
+            // same user-visible note as the live path: a fetched-page unlock that
+            // left a required reaction active because none existed before — set
+            // it even when Stop interrupts the cycle before the page lands
+            if (res && hideUnlockLeavesReaction(res)) hub.hideReactionNote = true;
+            if (shouldStop && shouldStop()) break; // stopped: keep note parity, no rec write
             if (res && res.rec) {
               const i = recs.indexOf(base);
               if (i >= 0) recs[i] = res.rec;
               byId.set(pid, res.rec);
             }
-            // same user-visible note as the live path: a fetched-page unlock that
-            // left a required reaction active because none existed before
-            if (hideUnlockLeavesReaction(res)) hub.hideReactionNote = true;
           } catch (e) { /* an unlock failure never fails the page fetch */ }
         }
       }
@@ -5423,7 +5503,9 @@
         // A forced runFetch sets a new abortRef synchronously BEFORE its clear
         // await; an unclaimed live cycle from the previous generation is stale
         // then too, closing the gap before hideLiveUnlockStart(true) runs.
-        const stale = () => hideUnlockStale(token) || (!run.claimed && !!(hub.abortRef && hub.abortRef !== startAbortRef));
+        const superseded = () => hideUnlockStale(token) || (!run.claimed && !!(hub.abortRef && hub.abortRef !== startAbortRef));
+        const stopped = () => !!(hub.abortRef && hub.abortRef.aborted);
+        const stale = () => superseded() || stopped();
         run.promise = (async () => {
           const page = getCurrentPage();
           const opOnly = hideSiteOpOnly(document);
@@ -5438,17 +5520,15 @@
             const base = hub.records.get(pid);
             if (!base) continue;
             try {
-              const res = await hideUnlockPost(art, page, base.seq || 0, base, null, token, stale);
-              if (stale()) break;
+              const res = await hideUnlockPost(art, page, base.seq || 0, base, stopped, token, superseded);
+              if (superseded()) break;
+              if (res && hideUnlockLeavesReaction(res)) hub.hideReactionNote = true;
+              if (stopped()) break; // stopped: keep note/restore parity, no stale writes
               if (res && res.rec) {
-                // re-check right before the async writes (the await above may
-                // have outlived a Refresh generation)
-                if (stale()) break;
                 hub.records.set(pid, res.rec);
                 cachePutPosts([res.rec]);
                 changed = true;
               }
-              if (hideUnlockLeavesReaction(res)) hub.hideReactionNote = true;
               if (stale()) break;
               // server keeps an unlocked reaction when none existed before (or
               // the restore failed): mirror that real state onto the live post
@@ -5484,7 +5564,7 @@
               }
             } catch (e) { /* single-post failure is non-fatal */ }
           }
-          if (changed && !stale()) {
+          if (changed && !superseded()) {
             recordsVersion += 1;
             notify();
           }
@@ -5493,6 +5573,17 @@
         return run.promise;
       }
       // ---------- step 6: IndexedDB cache with 100 MB cap + memory fallback ----------
+      // Posts are keyed by (threadKey, postId) everywhere in the cache: same-origin
+      // subpath forums can reuse post ids, so bare postId would collide.
+      function postCacheKey(tk, pid) {
+        return (tk || '') + '\u0000' + pid;
+      }
+      function stripPostCacheKey(r) {
+        if (!r || typeof r !== 'object' || !('cacheKey' in r)) return r;
+        const c = Object.assign({}, r);
+        delete c.cacheKey;
+        return c;
+      }
       const cache = {
         mode: 'none',
         db: null,
@@ -5506,16 +5597,40 @@
         open() {
           return new Promise((resolve, reject) => {
             let req;
-            // v2 adds the preview-thumb stores (0.20.0); v1 databases upgrade
-            // in place — onupgradeneeded creates only what is missing
-            try { req = indexedDB.open('xf-thread-tools', 2); } catch (e) { reject(e); return; }
+            // v2 adds the preview-thumb stores (0.20.0); v3 keys posts by the
+            // composite cacheKey so same-origin subpath forums never collide.
+            // Older databases upgrade in place: v1/v2 posts are migrated with
+            // their original postId intact.
+            try { req = indexedDB.open('xf-thread-tools', 3); } catch (e) { reject(e); return; }
             // A pending open that never settles would hang boot forever with no
             // error anywhere — bail to the in-memory cache instead
             const bail = setTimeout(() => { try { req.transaction ? null : null; } catch (e) {} reject(new Error('open timeout')); }, 3000);
             req.onupgradeneeded = () => {
               const db = req.result;
+              const tx = req.transaction;
+              const createPosts = () => {
+                const st = db.createObjectStore('posts', { keyPath: 'cacheKey' });
+                st.createIndex('threadKey', 'threadKey');
+              };
               if (!db.objectStoreNames.contains('posts')) {
-                db.createObjectStore('posts', { keyPath: 'postId' }).createIndex('threadKey', 'threadKey');
+                createPosts();
+              } else {
+                let old = null;
+                try { old = tx.objectStore('posts'); } catch (e) { old = null; }
+                if (old && old.keyPath !== 'cacheKey') {
+                  const getReq = old.getAll();
+                  getReq.onsuccess = () => {
+                    const recs = getReq.result || [];
+                    db.deleteObjectStore('posts');
+                    createPosts();
+                    const st = tx.objectStore('posts');
+                    for (const r of recs) {
+                      if (!r || r.postId == null) continue;
+                      const tk = r.threadKey || '';
+                      st.put(Object.assign({}, r, { threadKey: tk, cacheKey: postCacheKey(tk, r.postId) }));
+                    }
+                  };
+                }
               }
               if (!db.objectStoreNames.contains('threads')) {
                 db.createObjectStore('threads', { keyPath: 'threadKey' });
@@ -5563,9 +5678,11 @@
               if (!cur) return;
               const r = cur.value;
               if (r && r.postId != null) {
+                const tk = r.threadKey || '';
+                const key = r.cacheKey || postCacheKey(tk, r.postId);
                 const b = measure(r);
-                bytes.set(r.postId, b);
-                owners.set(r.postId, r.threadKey || '');
+                bytes.set(key, b);
+                owners.set(key, tk);
                 total += b;
               }
               cur.continue();
@@ -5604,10 +5721,15 @@
         putPosts(recs) {
           const self = this;
           if (!recs.length) return Promise.resolve();
+          const stored = [];
           for (const r of recs) {
-            this.totalBytes = usagePut(this.bytesByPost, this.totalBytes, r.postId, measure(r));
-            this.postThread.set(r.postId, r.threadKey || '');
-            this.memPosts.set(r.postId, r);
+            const tk = r.threadKey || '';
+            const key = postCacheKey(tk, r.postId);
+            const rec = Object.assign({}, r, { threadKey: tk, cacheKey: key });
+            stored.push(rec);
+            this.totalBytes = usagePut(this.bytesByPost, this.totalBytes, key, measure(rec));
+            this.postThread.set(key, tk);
+            this.memPosts.set(key, rec);
           }
           const est = estimateSize(this.totalBytes, settings.capBytes);
           if (est.stopPersist && !this.stopPersist) {
@@ -5621,7 +5743,7 @@
             let tx;
             try { tx = self.db.transaction('posts', 'readwrite'); } catch (err) { self.degradeToMemory(err); resolve(); return; }
             const st = tx.objectStore('posts');
-            for (const r of recs) st.put(r); // keyPath postId -> dedupe (step 5b)
+            for (const r of stored) st.put(r); // keyPath cacheKey -> composite dedupe
             tx.oncomplete = () => resolve();
             tx.onerror = () => { self.degradeToMemory(tx.error); resolve(); };
             tx.onabort = () => { self.degradeToMemory(tx.error); resolve(); };
@@ -5638,7 +5760,7 @@
                 req = tx.objectStore('posts').index('threadKey').getAll(tk);
               } catch (err) { self.degradeToMemory(err); req = null; }
               if (!req) { resolve(self.memPostsFor(tk)); return; }
-              req.onsuccess = () => resolve(req.result || []);
+              req.onsuccess = () => resolve((req.result || []).map(stripPostCacheKey));
               req.onerror = () => { self.degradeToMemory(req.error); resolve(self.memPostsFor(tk)); };
             });
           }
@@ -5647,7 +5769,9 @@
 
         memPostsFor(tk) {
           const out = [];
-          for (const r of this.memPosts.values()) if (r.threadKey === tk) out.push(r);
+          for (const r of this.memPosts.values()) {
+            if ((r.threadKey || '') === tk) out.push(stripPostCacheKey(r));
+          }
           return out;
         },
 
@@ -5681,17 +5805,21 @@
         },
 
         // remove specific posts (thread shrink / out-of-range purge) with the
-        // same once-per-post byte accounting as clearThread
-        removePosts(ids) {
+        // same once-per-post byte accounting as clearThread; ids are scoped to tk
+        removePosts(ids, tk) {
           const self = this;
           const list = Array.isArray(ids) ? ids : [];
           if (!list.length) return Promise.resolve();
+          const owner = tk || '';
+          const keys = [];
           for (const pid of list) {
-            const r = this.memPosts.get(pid);
-            if (!this.bytesByPost.has(pid) && r) this.totalBytes = Math.max(0, this.totalBytes - measure(r));
-            else this.totalBytes = usageRemove(this.bytesByPost, this.totalBytes, pid);
-            this.postThread.delete(pid);
-            this.memPosts.delete(pid);
+            const key = postCacheKey(owner, pid);
+            keys.push(key);
+            const r = this.memPosts.get(key);
+            if (!this.bytesByPost.has(key) && r) this.totalBytes = Math.max(0, this.totalBytes - measure(r));
+            else this.totalBytes = usageRemove(this.bytesByPost, this.totalBytes, key);
+            this.postThread.delete(key);
+            this.memPosts.delete(key);
           }
           if (this.stopPersist) {
             const est = estimateSize(this.totalBytes, settings.capBytes);
@@ -5703,7 +5831,7 @@
             try { tx = self.db.transaction('posts', 'readwrite'); } catch (err) { self.degradeToMemory(err); resolve(); return; }
             try {
               const st = tx.objectStore('posts');
-              for (const pid of list) st.delete(pid);
+              for (const key of keys) st.delete(key);
             } catch (err) { self.degradeToMemory(err); resolve(); return; }
             tx.oncomplete = () => resolve();
             tx.onerror = () => { self.degradeToMemory(tx.error); resolve(); };
@@ -5713,17 +5841,17 @@
 
         clearThread(tk) {
           const self = this;
-          // capture removed ids once: loop 2 must not subtract a post a second
+          // capture removed keys once: loop 2 must not subtract a post a second
           // time after loop 1 already removed its bytesByPost entry
           const removed = new Set();
-          for (const [pid, owner] of Array.from(this.postThread.entries())) {
+          for (const [key, owner] of Array.from(this.postThread.entries())) {
             if (owner !== tk) continue;
-            removed.add(pid);
-            this.totalBytes = usageRemove(this.bytesByPost, this.totalBytes, pid);
-            this.postThread.delete(pid);
+            removed.add(key);
+            this.totalBytes = usageRemove(this.bytesByPost, this.totalBytes, key);
+            this.postThread.delete(key);
           }
           for (const [k, r] of Array.from(this.memPosts.entries())) {
-            if (r.threadKey === tk) {
+            if ((r.threadKey || '') === tk) {
               if (!removed.has(k) && !this.bytesByPost.has(k)) this.totalBytes = Math.max(0, this.totalBytes - measure(r));
               this.memPosts.delete(k);
             }
@@ -5847,7 +5975,13 @@
         hub.fetchRunning = true;
         hub.fetchNewestFirst = settings.mediaOrder === 'latest';
         hub.orderRestart = false;
-        hub.abortRef = makeAbortRef();
+        const abortRef = makeAbortRef();
+        hub.abortRef = abortRef;
+        // resetThreadRuntime supersedes an active run by clearing/replacing
+        // hub.abortRef: stop every loop/write and never clobber the reset or a
+        // newer run that may have started since.
+        const superseded = () => hub.abortRef !== abortRef;
+        const runAborted = () => !!abortRef.aborted || superseded();
         hub.meta.complete = false;
         // paint the busy state AT START (spinner + Stop enabled): waiting for
         // the first page's notify left Stop disabled through a whole page
@@ -5866,6 +6000,7 @@
           if (force) {
             // refresh deletes old records first
             await cache.clearThread(threadKey);
+            if (superseded()) return;
             hub.records.clear();
             hub.pagesDone.clear();
             hub.hideReactionNote = false;
@@ -5886,12 +6021,13 @@
             // after a clear-cache reset the live page was seeded memory-only —
             // persist it alongside the rest when a run next walks the thread
             const liveRecs = orderedRecords().filter((r) => r.pageN === seededPage);
-            if (liveRecs.length && liveRecs.some((r) => !cache.bytesByPost.has(r.postId))) cachePutPosts(liveRecs);
+            if (liveRecs.length && liveRecs.some((r) => !cache.bytesByPost.has(postCacheKey(threadKey, r.postId)))) cachePutPosts(liveRecs);
           }
           const purgedLive = purgeRecordsAbovePage(total);
           if (purgedLive.length) clearVRows();
           // reaction-gated sections of the live page (Refresh reseeds -> re-run)
           await hideLiveUnlockStart(!!force);
+          if (superseded()) return;
           // Sort: Latest walks the newest pages downward (pageCount → 1) so
           // arriving pages land BELOW the ones already on screen; default
           // ascends 1 → pageCount as before. fetchPageList carries the limit.
@@ -5925,7 +6061,7 @@
           notify();
           for (let i = 0; i < pages.length; i++) {
             const n = pages[i];
-            if (hub.abortRef && hub.abortRef.aborted) break;
+            if (runAborted()) break;
             if (n === seededPage) { hub.progress.done = i + 1; notify(); continue; }
             if (!force && hub.pagesDone.has(n)) { hub.progress.done = i + 1; notify(); continue; } // resume: page already cached
             let html = null;
@@ -5935,13 +6071,13 @@
             // retry. Abort still wins instantly.
             let partialWhy = '';
             for (let attempts = 0; html === null; attempts++) {
-              if (hub.abortRef && hub.abortRef.aborted) break;
+              if (runAborted()) break;
               let why = '';
               let retryAfter = -1;
               // one AbortController per attempt; the 15s leash covers BOTH the
               // response and its body read (res.text)
               const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-              if (ctl && hub.abortRef) hub.abortRef.link(ctl);
+              if (ctl) abortRef.link(ctl);
               let timedOut = false;
               const leash = ctl ? setTimeout(() => { timedOut = true; try { ctl.abort(); } catch (e) {} }, 15000) : 0;
               try {
@@ -5959,34 +6095,35 @@
                 why = timedOut ? 'network error (timeout)' : 'network error (' + ((err && err.message) || err) + ')';
               } finally {
                 clearTimeout(leash);
-                if (ctl && hub.abortRef) hub.abortRef.unlink(ctl);
+                if (ctl) abortRef.unlink(ctl);
               }
-              if (hub.abortRef && hub.abortRef.aborted) break;
+              if (runAborted()) break;
               if (html !== null) break;
               if (attempts >= 2) { partialWhy = why; break; }
               let waitMs = attempts === 0 ? 3000 : 8000; // challenges clear in seconds
               if (retryAfter >= 0) waitMs = retryAfter; // honor Retry-After (capped 30s)
-              await sleepAbortable(waitMs, hub.abortRef);
-              if (hub.abortRef && hub.abortRef.aborted) break;
+              await sleepAbortable(waitMs, abortRef);
+              if (runAborted()) break;
             }
-            if (hub.abortRef && hub.abortRef.aborted) break;
+            if (runAborted()) break;
             if (html === null) { warnOnce('fetch stopped: ' + (partialWhy || 'aborted') + ' on page ' + n); break; }
             const doc = new DOMParser().parseFromString(html, 'text/html');
             const recs = extractPostsFromDoc(doc, n);
-            await hideUnlockIntoDoc(doc, recs, n, () => hub.abortRef.aborted);
-            if (hub.abortRef && hub.abortRef.aborted) break;
+            await hideUnlockIntoDoc(doc, recs, n, () => runAborted());
+            if (runAborted()) break;
             for (const r of recs) hub.records.set(r.postId, r);
             recordsVersion += 1;
             cachePutPosts(recs);
             hub.pagesDone.add(n);
             hub.progress.done = i + 1;
             notify();
-            if (i < pages.length - 1 && hub.abortRef && !hub.abortRef.aborted && settings.delayMs > 0) {
-              await sleepAbortable(settings.delayMs, hub.abortRef);
-              if (hub.abortRef && hub.abortRef.aborted) break;
+            if (i < pages.length - 1 && !runAborted() && settings.delayMs > 0) {
+              await sleepAbortable(settings.delayMs, abortRef);
+              if (runAborted()) break;
             }
           }
-          const aborted = !!(hub.abortRef && hub.abortRef.aborted);
+          if (superseded()) return;
+          const aborted = runAborted();
           const reachedEnd = fetchEnd >= total;
           let covered = true;
           for (let p = 1; p <= total; p++) if (!hub.pagesDone.has(p)) { covered = false; break; }
@@ -6005,9 +6142,11 @@
           hub.meta.extractVersion = EXTRACT_VERSION;
           cache.putThreadMeta(hub.meta).catch(() => {});
         } finally {
-          hub.fetchRunning = false;
-          hub.abortRef = null;
-          notify();
+          if (!superseded()) {
+            hub.fetchRunning = false;
+            hub.abortRef = null;
+            notify();
+          }
         }
       }
 
@@ -6024,7 +6163,8 @@
       // sort flipped mid-walk, resumes the remaining pages in the new order.
       function startFetchRun(force, maxPages) {
         if (currentRun) return currentRun;
-        currentRun = runFetch(force, maxPages).catch(() => {}).then(() => {
+        const p = runFetch(force, maxPages).catch(() => {}).then(() => {
+          if (currentRun !== p) return; // resetThreadRuntime superseded this run
           currentRun = null;
           if (hub.orderRestart) {
             hub.orderRestart = false;
@@ -6032,6 +6172,7 @@
           }
           maybeStartSorter();
         });
+        currentRun = p;
         return currentRun;
       }
 
@@ -6112,9 +6253,10 @@
       }
 
       // sanitize cached post body markup before cloning into the live DOM:
-      // parse in an inert DOMParser document, drop script tags, event-handler
-      // (on*) attributes and javascript:/vbscript: URLs, keep safe markup/media
-      // and return a fragment built with importNode (never raw innerHTML)
+      // parse in an inert DOMParser document, drop script/active-content tags
+      // and event-handler (on*) attributes, and javascript:/vbscript:/data:
+      // URLs, keep safe markup/media and return a fragment built with
+      // importNode (never raw innerHTML)
       function safeBodyFragment(html) {
         const out = document.createDocumentFragment();
         const src = String(html || '');
@@ -6124,8 +6266,9 @@
         if (!root) return out;
         const badUrl = (v) => {
           const s = String(v || '').replace(/[\u0000-\u0020\u007f-\u009f]+/g, '').toLowerCase();
-          return s.indexOf('javascript:') === 0 || s.indexOf('vbscript:') === 0;
+          return s.indexOf('javascript:') === 0 || s.indexOf('vbscript:') === 0 || s.indexOf('data:') === 0;
         };
+        const dropTags = new Set(['script', 'iframe', 'object', 'embed', 'link', 'meta', 'style']);
         const urlAttrs = new Set(['href', 'src', 'xlink:href', 'action', 'formaction', 'poster', 'background', 'data', 'cite', 'srcset']);
         const cleanEl = (el) => {
           for (const attr of Array.from(el.attributes)) {
@@ -6144,7 +6287,7 @@
         const walk = (el) => {
           for (const child of Array.from(el.children)) {
             const tag = (child.tagName || '').toLowerCase();
-            if (tag === 'script') { child.remove(); continue; }
+            if (dropTags.has(tag)) { child.remove(); continue; }
             cleanEl(child);
             walk(child);
           }
@@ -7155,8 +7298,9 @@
           resolveViaPage();
         }
       }
-      // test-only steering surface for network/media probes (read at call time)
-      if (typeof window !== 'undefined') {
+      // test-only steering surface for network/media probes (read at call time);
+      // localhost-only so mutable helpers never exist on real sites
+      if (typeof window !== 'undefined' && typeof location !== 'undefined' && /^(localhost|127\.)/.test(location.hostname)) {
         window.__XFT_NET_FOR_TESTS = {
           gmGetText: gmGetText,
           gmPostJson: gmPostJson,
@@ -7329,22 +7473,9 @@
             () => { try { onErr(); } catch (e) {} finally { imgNetPunish(url); release(); } });
         }, url, null);
       }
-      // Shape-based rejection of 200-status HTML error/challenge pages that
-      // would otherwise parse a logo <img> as an HQ candidate and poison the
-      // session cache.
-      function looksLikeHtmlErrorPage(text) {
-        const s = String(text || '');
-        if (!/^\s*</.test(s)) return false;
-        const pick = (re) => { const m = s.match(re); return m ? m[1].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase() : ''; };
-        const head = (pick(/<title[^>]*>([\s\S]*?)<\/title>/i) + ' ' + pick(/<h1[^>]*>([\s\S]*?)<\/h1>/i)).trim();
-        if (head) {
-          if (/(^|\b)(400|401|403|404|405|408|410|429|500|502|503|504)(\b|$)/.test(head)) return true;
-          if (/\b(forbidden|access denied|not found|error|internal server error|service unavailable|too many requests|bad gateway|gateway time-?out|just a moment|attention required|challenge|captcha)\b/.test(head)) return true;
-        }
-        const vis = s.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<style[\s\S]*?<\/style>/gi, ' ')
-          .replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 400);
-        return /\b(403 forbidden|404 not found|500 internal server error|access denied|just a moment|attention required|too many requests|service unavailable)\b/.test(vis);
-      }
+      // HTML error/challenge pages are rejected by the shared pure shape check
+      // (looksLikeHtmlErrorPage in replies.mjs) so a logo <img> never poisons
+      // the session cache.
       function resolveImagePage(pageUrl, embedded, cb, force) {
         const c = imgPageCache.get(pageUrl);
         if (c !== undefined) { try { cb(c && c !== embedded ? c : ''); } catch (e) {} return; }
@@ -9137,7 +9268,7 @@
       function dlRunJob(job, origin) {
         job.state = 'run';
         job.loaded = 0; job.total = 0; job.spd = 0; job.badge = ''; job.errWhy = ''; job.noChunk = false; job._lastP = 0;
-        job.movedPage = false; job.xftNoRef = false;
+        job.movedPage = false; job._movedSrc = null; job.xftNoRef = false;
         const runSeq = dlRunSeq;
         updateDlDash();
         // per-job context: idempotent release, abortable handles, and an
@@ -9182,9 +9313,9 @@
       function dlAttempt(job, ci, tryN, release, ctx) {
         const seq = dlRunSeq;
         if (!dlIsCurrent(ctx, seq)) { release(); return; }
-        if (tryN === 0) job.xftNoRef = false; // per-candidate referer policy starts fresh
+        if (tryN === 0) { job.xftNoRef = false; job.movedPage = false; job._movedSrc = null; } // per-candidate state starts fresh
         job.loaded = 0; job.total = 0; job._lastP = 0;
-        dlSlotOriginSet(job, dlURLOrigin(job.cands[ci] || ''));
+        dlSlotOriginSet(job, dlURLOrigin(job._movedSrc || job.cands[ci] || ''));
         const failWith = (why, status, retryAfter, clsOverride) => {
           if (!dlIsCurrent(ctx, seq)) { release(); return; }
           const cls = clsOverride || dlFailClass(status);
@@ -9205,6 +9336,7 @@
             job.noChunk = false;
             job.xftNoRef = false;
             job.movedPage = false;
+            job._movedSrc = null;
             dlAttempt(job, ci + 1, 0, release, ctx);
             return;
           }
@@ -9233,8 +9365,12 @@
                     if (!dlIsCurrent(ctx, seq)) { release(); return; }
                     job.badge = '';
                     // unresolved/HTML-again is permanent for this candidate —
-                    // retrying the same URL just loops through the move again
+                    // retrying the same URL just loops through the move again.
+                    // A resolved URL keeps the remaining retry budget: a
+                    // transient failure on the resolved stream retries it, not
+                    // the original HTML page.
                     if (!src) { failWith('moved page unresolved', 0, 0, 'perm'); return; }
+                    job._movedSrc = src;
                     stream(src);
                   });
                   return;
@@ -9295,6 +9431,12 @@
             failWith(r.why || 'failed', r.status | 0, r.retryAfter | 0, r.cls);
           });
         };
+        if (job._movedSrc) {
+          // retry the resolved stream URL directly instead of re-hitting the
+          // original candidate (which answers HTML and would re-resolve/loop)
+          stream(job._movedSrc);
+          return;
+        }
         if (job.page) {
           // landing-page HQ: resolve the original, fall back to the embedded
           job.badge = '…';
@@ -9858,6 +10000,7 @@
           j.state = 'queue';
           j.xftNoRef = false;
           j.movedPage = false;
+          j._movedSrc = null;
           if (o.dirOf) j.dir = o.dirOf(j);
         }
         dlRunSeq++;
@@ -10700,11 +10843,28 @@
         noteEl.ui({ hidden: !notes.length, children: notes.join(' ') });
       }
 
+      // Invalidate any in-flight live hide-unlock cycle: bump the generation
+      // (rt-hide checks it before every POST/cache/DOM write) and drop the run
+      // handle so a new cycle can start cleanly after a reset.
+      function invalidateLiveHideUnlock() {
+        hideUnlockGen += 1;
+        liveHiddenRun = null;
+      }
+
       // Runtime-only reset used after a cache clear (SPEC-02): drop every
       // in-memory record/meta/notice, recycle the virtualized grid and scroll
       // state, allow the next drawer open to decide auto-fetch again, and
       // re-seed the live page so the panel immediately reflects the thread.
       function resetThreadRuntime() {
+        // in-flight side effects must not repopulate the just-cleared cache or
+        // race the fresh state: stop live hide-unlock + abort any active fetch
+        invalidateLiveHideUnlock();
+        if (hub.abortRef) {
+          try { hub.abortRef.aborted = true; } catch (e) {}
+        }
+        hub.abortRef = null;
+        hub.fetchRunning = false;
+        currentRun = null;
         hub.records.clear();
         const pageCount = hideSiteOpOnly(document) ? 1 : getPageCount();
         hub.meta = { threadKey: threadKey, pageCount: pageCount, extractVersion: EXTRACT_VERSION, postIds: [], fetchedAt: 0, complete: false };
@@ -10716,8 +10876,6 @@
         hub.capNotice = false;
         hub.orderRestart = false;
         hub.fetchNewestFirst = false;
-        hub.abortRef = null;
-        currentRun = null;
         recordsVersion += 1;
         posMap = null;
         posMapVersion = -1;
@@ -10779,6 +10937,9 @@
         }
         if (cacheClearConfirmAt && Date.now() - cacheClearConfirmAt < 3000) {
           resetCacheClearBtn();
+          // stop in-flight live unlock before clearing so it cannot write back
+          // into the cache between clearAll() and resetThreadRuntime()
+          if (typeof invalidateLiveHideUnlock === 'function') invalidateLiveHideUnlock();
           Promise.resolve(cache.clearAll()).then(() => {
             // SPEC-02 R6: clear live runtime too (ghost records, grid, auto-fetch
             // latch) via the SPEC-01 helper when built; fallback rerenders.
@@ -12239,7 +12400,7 @@
             else keptRecs.push(r);
           }
           for (const r of keptRecs) hub.records.set(r.postId, r);
-          if (droppedRecs.length) await cache.removePosts(droppedRecs);
+          if (droppedRecs.length) await cache.removePosts(droppedRecs, threadKey);
           recordsVersion += 1;
           hub.meta = Object.assign({ threadKey: threadKey, pageCount: pageCount, postIds: [], pagesDone: [], fetchedAt: 0, complete: false }, savedMeta);
           hub.meta.threadKey = threadKey;
@@ -12282,22 +12443,24 @@
         }
         injectToolbar();
         buildPanel();
-        // test-only steering surface (same convention as __XFT_UI_FOR_TESTS)
-        window.__XFT_FETCH_FOR_TESTS = {
-          hub: hub,
-          cache: cache,
-          resetThreadRuntime: resetThreadRuntime,
-          renderPanelBody: renderPanelBody,
-          bumpRecords: () => { recordsVersion += 1; },
-          state: () => ({
-            recordsVersion: recordsVersion,
-            panelAutoFetchDone: panelAutoFetchDone,
-            hadSavedCache: hadSavedCache,
-            sorterPending: sorterPending,
-            currentRun: !!currentRun,
-            lastPanelSignature: lastPanelSignature
-          })
-        };
+        // test-only steering surface (same localhost gate as __XFT_DL_FOR_TESTS)
+        if (/^(localhost|127\.)/.test(location.hostname)) {
+          window.__XFT_FETCH_FOR_TESTS = {
+            hub: hub,
+            cache: cache,
+            resetThreadRuntime: resetThreadRuntime,
+            renderPanelBody: renderPanelBody,
+            bumpRecords: () => { recordsVersion += 1; },
+            state: () => ({
+              recordsVersion: recordsVersion,
+              panelAutoFetchDone: panelAutoFetchDone,
+              hadSavedCache: hadSavedCache,
+              sorterPending: sorterPending,
+              currentRun: !!currentRun,
+              lastPanelSignature: lastPanelSignature
+            })
+          };
+        }
         applyAnimOverride();
         updateProgressText();
         attachRepliesButtons();
