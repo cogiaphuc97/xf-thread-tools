@@ -124,7 +124,7 @@ test('retryableJobIndexes: failed mode picks fail only; remaining picks every no
   assert.deepEqual(retryableJobIndexes(null, 'remaining'), []);
 });
 test('resetJobForRetry: strips runtime fields, resets state, preserves identity; input untouched', () => {
-  const job = { cands: ['https://c.test/a.jpg'], kind: 'image', page: '', album: 'https://a.test/a/x', name: '001_a.jpg', dir: 'Pics', state: 'fail', loaded: 99, total: 100, spd: 10, badge: 'retry 1/2', errWhy: 'HTTP 500', blob: new Uint8Array(3), _ctx: {}, _rowEl: {}, _lastP: 2, noChunk: true, movedPage: true };
+  const job = { cands: ['https://c.test/a.jpg'], kind: 'image', page: '', album: 'https://a.test/a/x', name: '001_a.jpg', dir: 'Pics', state: 'fail', loaded: 99, total: 100, spd: 10, badge: 'retry 1/2', errWhy: 'HTTP 500', blob: new Uint8Array(3), _ctx: {}, _rowEl: {}, _lastP: 2, noChunk: true, movedPage: true, xftNoRef: true };
   const out = resetJobForRetry(job);
   assert.equal(out.state, 'queue');
   assert.equal(out.loaded, 0);
@@ -134,6 +134,7 @@ test('resetJobForRetry: strips runtime fields, resets state, preserves identity;
   assert.equal(out.errWhy, '');
   assert.equal(out.noChunk, false);
   assert.equal(out.movedPage, false);
+  assert.equal(out.xftNoRef, false); // per-candidate referer policy resets on retry
   assert.equal(out.blob, undefined);
   assert.equal(out._ctx, undefined);
   assert.equal(out._rowEl, undefined);

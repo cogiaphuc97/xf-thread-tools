@@ -110,14 +110,49 @@ export function zipCentralEntry(nameU8, crc, size, dt, offset) {
 export function zipEocd(count, cdSize, cdOffset) {
   return concatU8([u32le(0x06054b50), u16le(0), u16le(0), u16le(count), u16le(count), u32le(cdSize), u32le(cdOffset), u16le(0)]);
 }
+// Zip format safety limits (no zip64): the 16-bit EOCD entry count and the
+// 32-bit local-header offsets/sizes both wrap silently past their bounds, so
+// every archive is validated before a single byte is written. The headroom
+// leaves room for local headers, the central directory and the EOCD around a
+// single maximum-size file.
+export const ZIP_MAX_ENTRIES = 0xFFFF;       // <= 65535 entries per archive
+export const ZIP_MAX_ARCHIVE = 0xFFFFFFFF;   // 32-bit offsets/sizes ceiling
+export const ZIP_HEADROOM = 65536;           // header/central-dir/EOCD safety margin
+export const ZIP_MAX_FILE_BYTES = ZIP_MAX_ARCHIVE - ZIP_HEADROOM;
+// Exact single-entry ceiling: local header + name + bytes + central entry + EOCD.
+export function zipMaxEntrySize(name) {
+  const nl = new TextEncoder().encode(String(name || '')).length;
+  return Math.max(0, ZIP_MAX_ARCHIVE - 22 - 30 - 46 - 2 * nl);
+}
+// Validate an archive plan before writing. entries: [{ name, size }] (or a
+// name string / size number each). Returns a clear error string or null.
+export function zipLimitError(entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  if (list.length > ZIP_MAX_ENTRIES) return 'zip entry limit exceeded (' + list.length + ' entries; max ' + ZIP_MAX_ENTRIES + ', no zip64)';
+  const enc = new TextEncoder();
+  let total = 22; // EOCD
+  for (const f of list) {
+    const name = typeof f === 'string' ? f : String(f && f.name != null ? f.name : '');
+    const size = typeof f === 'number' ? f : Number(f && f.size) || 0;
+    if (!(size >= 0) || size > ZIP_MAX_ARCHIVE) return 'entry "' + name + '" exceeds the 4 GB zip limit';
+    const nl = enc.encode(name).length;
+    if (nl > 0xFFFF) return 'entry name exceeds the 65535-byte zip limit';
+    total += 30 + nl + size + 46 + nl;
+  }
+  if (total > ZIP_MAX_ARCHIVE) return 'zip exceeds the 4 GB offset limit (' + total + ' bytes; no zip64)';
+  return null;
+}
 // files: [{ name, data: Uint8Array }] -> Uint8Array of the whole zip.
 export function zipStoreU8(files) {
+  const list = Array.isArray(files) ? files : [];
+  const bad = zipLimitError(list.map((f) => ({ name: f.name, size: f.data ? f.data.length : 0 })));
+  if (bad) throw new Error(bad);
   const enc = new TextEncoder();
   const dt = dosDateTime(new Date());
   const parts = [];
   const cds = [];
   let off = 0;
-  for (const f of files) {
+  for (const f of list) {
     const nameU8 = enc.encode(f.name);
     const crc = crc32(f.data);
     const lh = zipLocalHeader(nameU8, crc, f.data.length, dt);
@@ -126,7 +161,7 @@ export function zipStoreU8(files) {
     off += lh.length + f.data.length;
   }
   const cd = concatU8(cds);
-  return concatU8(parts.concat([cd, zipEocd(files.length, cd.length, off)]));
+  return concatU8(parts.concat([cd, zipEocd(list.length, cd.length, off)]));
 }
 
 
