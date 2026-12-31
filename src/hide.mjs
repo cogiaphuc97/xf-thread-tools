@@ -85,3 +85,10 @@ export function hideUnlockedFresh(unlocked, now, ttlMs) {
   const ttl = ttlMs == null ? HIDE_UNLOCK_TTL_MS : ttlMs;
   return at > 0 && t >= at && (t - at) < ttl;
 }
+
+// True when an unlock cycle switched away from "no reaction" (or otherwise
+// left a required reaction active because the site forbids removal). Shared by
+// the live and fetched paths so both surface the same user-visible note.
+export function hideUnlockLeavesReaction(res) {
+  return !!(res && res.changed && res.original == null);
+}

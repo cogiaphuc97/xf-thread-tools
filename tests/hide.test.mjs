@@ -1,7 +1,7 @@
 // Unit tests for reaction-gated hidden-section helpers (src/hide.mjs, 0.45.0).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { hiddenReactionPick, mergePostRecord, hiddenBlocksCovered, hideUnlockedFresh, HIDE_UNLOCK_TTL_MS } from '../src/hide.mjs';
+import { hiddenReactionPick, mergePostRecord, hiddenBlocksCovered, hideUnlockedFresh, hideUnlockLeavesReaction, HIDE_UNLOCK_TTL_MS } from '../src/hide.mjs';
 
 test('hiddenReactionPick picks the first required id not original and not tried', () => {
   assert.equal(hiddenReactionPick(['2'], '6', []), '2');
@@ -61,4 +61,10 @@ test('hideUnlockedFresh: TTL bounds and malformed metadata', () => {
   assert.equal(hideUnlockedFresh({ rids: [], at: now }, now, 1000), false);
   assert.equal(hideUnlockedFresh(null, now, 1000), false);
   assert.equal(hideUnlockedFresh({ rids: ['1'], at: 1 }, 1 + HIDE_UNLOCK_TTL_MS + 1), false);
+});
+test('hideUnlockLeavesReaction: only a changed cycle with no prior reaction leaves one active', () => {
+  assert.equal(hideUnlockLeavesReaction({ changed: true, original: null }), true);
+  assert.equal(hideUnlockLeavesReaction({ changed: true, original: '6' }), false);
+  assert.equal(hideUnlockLeavesReaction({ changed: false, original: null }), false);
+  assert.equal(hideUnlockLeavesReaction(null), false);
 });
