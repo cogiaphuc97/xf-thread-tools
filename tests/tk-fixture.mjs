@@ -256,6 +256,8 @@ export async function startTkFixture(options = {}) {
     marker: true,
     loginModal: false,
     ssrMode: 'ok',
+    omitHasMore: false,
+    extraSsrScript: false,
     shortToken: 'short_abc123',
     shortPostId: null,
     apiDelayMs: null,
@@ -363,6 +365,7 @@ export async function startTkFixture(options = {}) {
     const ssrList = cfg.ssrItems === false ? [] : page1.map((d) => buildPost(d, origin, cfg.handle));
     const ssrHasMore = cfg.ssrItems === false ? false : hasMoreAfter(cfg.ssrCount);
     let itemScope = { statusCode: 0, itemList: ssrList, hasMore: ssrHasMore, cursor: cfg.ssrItems === false ? '' : 'cursor_1' };
+    if (cfg.omitHasMore) delete itemScope.hasMore;
     if (cfg.ssrMode && cfg.ssrMode !== 'ok') {
       const gate = gateBody(cfg.ssrMode);
       if (gate) itemScope = gate;
@@ -384,7 +387,8 @@ export async function startTkFixture(options = {}) {
     const body = '<main class="tk-wrap"><div class="tk-grid">' + links + '</div></main>' +
       (cfg.loginModal ? '<div class="tk-login-overlay" data-xft-tk-login="1" role="dialog" aria-modal="true"><div class="tk-login-dialog"><form class="tk-login-form"><input name="username" autocomplete="off"><button type="submit">Log in</button></form></div></div>' : '');
     const head = cfg.marker === false ? '' :
-      '<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">' + escapeScriptJson(JSON.stringify(ssrObj)) + '</script>';
+      '<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">' + escapeScriptJson(JSON.stringify(ssrObj)) + '</script>' +
+      (cfg.extraSsrScript ? '<script id="__FRONTITY_CONNECT_STATE__" type="application/json">' + escapeScriptJson(JSON.stringify({ source: { data: { userInfo: { user: { id: '9000000002', uniqueId: cfg.handle } } } } })) + '</script>' : '');
     let extra = '';
     if (cfg.marker !== false) {
       const pageCfg = {
@@ -534,6 +538,25 @@ export async function startTkFixture(options = {}) {
     let pathname = rawPath;
     try { pathname = decodeURIComponent(rawPath); } catch (e) {}
 
+    if (pathname === '/api/unrelated') {
+      const status = Number(url.searchParams.get('status')) || 401;
+      stats.hits.push({ path: pathname, method: req.method, status: status });
+      sendJson(res, status, { ok: false, error: 'unrelated' });
+      return;
+    }
+
+    if (pathname === '/api/large-json') {
+      stats.hits.push({ path: pathname, method: req.method, status: 200 });
+      try {
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.write('{"statusCode":0,"itemList":[{"id":"7999999999999999999","imagePost":{"images":[{}]}}],"pad":"');
+        const chunk = 'x'.repeat(64 * 1024);
+        for (let i = 0; i < 72; i++) res.write(chunk);
+        res.end('"}');
+      } catch (e) { /* client gone */ }
+      return;
+    }
+
     if (pathname.indexOf('/api/item-list') === 0) {
       const page = Number(url.searchParams.get('page') || '2') || 2;
       const via = url.searchParams.get('via') || '';
@@ -572,7 +595,9 @@ export async function startTkFixture(options = {}) {
         }
         const hasMore = cfg.hasMore !== null && cfg.hasMore !== undefined ? !!cfg.hasMore : (offset + cfg.pageSize < defs.length);
         rec.status = 200;
-        sendJson(res, 200, { statusCode: 0, itemList: itemList, hasMore: hasMore, cursor: 'cursor_' + page });
+        const body = { statusCode: 0, itemList: itemList, hasMore: hasMore, cursor: 'cursor_' + page };
+        if (cfg.omitHasMore) delete body.hasMore;
+        sendJson(res, 200, body);
       };
       const d = delayFor(page);
       if (d > 0) {

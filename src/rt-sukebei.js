@@ -280,7 +280,7 @@ function attachSukebeiButtons() {
 }
 
 // test hook: the result parser against a real search page (read at call time)
-if (typeof window !== 'undefined') {
+if (typeof window !== 'undefined' && typeof XFT_PAGE !== 'undefined' && XFT_PAGE === 'xf') {
   window.__XFT_SUKEBEI_FOR_TESTS = { parse: (text) => sukParseRows(new DOMParser().parseFromString(text, 'text/html')) };
 }
 

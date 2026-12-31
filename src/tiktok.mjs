@@ -299,17 +299,17 @@ export function tkParseRehydration(input) {
   let obj = input;
   if (typeof input === 'string') {
     const s = input.trim();
-    if (!s) return { posts: [], user: null, state: 'empty', hasMore: false, rawStatus: null };
+    if (!s) return { posts: [], user: null, state: 'empty', hasMore: null, hasMoreSeen: false, rawStatus: null };
     try { obj = JSON.parse(s); } catch (e) {
-      return { posts: [], user: null, state: 'error', hasMore: false, rawStatus: null };
+      return { posts: [], user: null, state: 'error', hasMore: null, hasMoreSeen: false, rawStatus: null };
     }
   }
-  if (obj === null || obj === undefined) return { posts: [], user: null, state: 'empty', hasMore: false, rawStatus: null };
+  if (obj === null || obj === undefined) return { posts: [], user: null, state: 'empty', hasMore: null, hasMoreSeen: false, rawStatus: null };
   if (Array.isArray(obj)) {
     addListToAcc(obj, acc);
     return finishRehydration(acc);
   }
-  if (!isObj(obj)) return { posts: [], user: null, state: 'error', hasMore: false, rawStatus: null };
+  if (!isObj(obj)) return { posts: [], user: null, state: 'error', hasMore: null, hasMoreSeen: false, rawStatus: null };
 
   const def = obj.__DEFAULT_SCOPE__;
   if (isObj(def)) {
@@ -370,16 +370,16 @@ function finishRehydration(acc) {
       state = tkClassifyStatus({ statusCode: st.statusCode, statusMsg: st.statusMsg || acc.statusMsg || '', hasItems: false }).state;
     } else state = 'empty';
   }
-  return { posts: acc.posts, user: acc.user, state: state, hasMore: !!acc.hasMore, rawStatus: acc.rawStatus };
+  return { posts: acc.posts, user: acc.user, state: state, hasMore: acc.hasMoreSeen ? !!acc.hasMore : null, hasMoreSeen: acc.hasMoreSeen, rawStatus: acc.rawStatus };
 }
 
 // ---- item list / detail parsing --------------------------------------------
 export function tkParseItemListResponse(obj) {
   let o = obj;
   if (typeof o === 'string') {
-    try { o = JSON.parse(o); } catch (e) { return { posts: [], hasMore: false, cursor: '', state: 'error' }; }
+    try { o = JSON.parse(o); } catch (e) { return { posts: [], hasMore: null, hasMoreSeen: false, cursor: '', state: 'error' }; }
   }
-  if (!isObj(o)) return { posts: [], hasMore: false, cursor: '', state: 'error' };
+  if (!isObj(o)) return { posts: [], hasMore: null, hasMoreSeen: false, cursor: '', state: 'error' };
   const acc = newAcc();
   let root = o;
   const hasRootList = Array.isArray(o.itemList) || Array.isArray(o.item_list) || Array.isArray(o.items);
@@ -403,21 +403,21 @@ export function tkParseItemListResponse(obj) {
   else if (acc.badStatus) state = tkClassifyStatus({ statusCode: acc.badStatus.statusCode, statusMsg: acc.badStatus.statusMsg || acc.statusMsg || '', hasItems: false }).state;
   else if (list !== null || acc.okStatus) state = 'empty';
   else state = 'error';
-  return { posts: acc.posts, hasMore: !!acc.hasMore, cursor: acc.cursor, state: state };
+  return { posts: acc.posts, hasMore: acc.hasMoreSeen ? !!acc.hasMore : null, hasMoreSeen: acc.hasMoreSeen, cursor: acc.cursor, state: state };
 }
 
 export function tkParseDetailResponse(obj) {
   let o = obj;
   if (typeof o === 'string') {
-    try { o = JSON.parse(o); } catch (e) { return { posts: [], state: 'error' }; }
+    try { o = JSON.parse(o); } catch (e) { return { posts: [], state: 'error', hasMore: null, hasMoreSeen: false }; }
   }
-  if (o === null || o === undefined) return { posts: [], state: 'error' };
+  if (o === null || o === undefined) return { posts: [], state: 'error', hasMore: null, hasMoreSeen: false };
   const acc = newAcc();
   if (Array.isArray(o)) {
     addListToAcc(o, acc);
-    return { posts: acc.posts, state: acc.posts.length ? 'ok' : 'empty' };
+    return { posts: acc.posts, state: acc.posts.length ? 'ok' : 'empty', hasMore: null, hasMoreSeen: false };
   }
-  if (!isObj(o)) return { posts: [], state: 'error' };
+  if (!isObj(o)) return { posts: [], state: 'error', hasMore: null, hasMoreSeen: false };
   noteStatusInfo(acc, o);
   const containers = [o];
   if (isObj(o.data)) containers.push(o.data);
@@ -427,13 +427,14 @@ export function tkParseDetailResponse(obj) {
     extractContainer(c, acc);
   }
   extractItemEntry(o, acc);
-  if (acc.posts.length > 0) return { posts: acc.posts, state: 'ok' };
+  const more = { hasMore: acc.hasMoreSeen ? !!acc.hasMore : null, hasMoreSeen: acc.hasMoreSeen };
+  if (acc.posts.length > 0) return Object.assign({ posts: acc.posts, state: 'ok' }, more);
   const st = acc.badStatus || acc.okStatus;
   if (st) {
     const state = tkClassifyStatus({ statusCode: st.statusCode, statusMsg: st.statusMsg || acc.statusMsg || '', hasItems: false }).state;
-    return { posts: [], state: state };
+    return Object.assign({ posts: [], state: state }, more);
   }
-  return { posts: [], state: 'empty' };
+  return Object.assign({ posts: [], state: 'empty' }, more);
 }
 
 // ---- status classification --------------------------------------------------
@@ -602,32 +603,73 @@ function extractVideoCandidates(video) {
   return stableSortCands(out);
 }
 
+function imageMarkerTier(url, explicitOriginal) {
+  if (explicitOriginal) return 2;
+  const s = String(url || '').toLowerCase();
+  if (/(^|[\/_.-])(orig|original|origin|raw)([\/_.?-]|$)/.test(s)) return 2;
+  return 1;
+}
+
+function cmpImageCand(a, b) {
+  const aa = numOr0(a.width) * numOr0(a.height);
+  const ba = numOr0(b.width) * numOr0(b.height);
+  if (aa !== ba) return ba - aa;
+  const at = imageMarkerTier(a.url, a.original);
+  const bt = imageMarkerTier(b.url, b.original);
+  if (at !== bt) return bt - at;
+  return 0;
+}
+
+function collectImageEntries(v, out, ctx) {
+  const cw = ctx && ctx.width ? ctx.width : 0;
+  const ch = ctx && ctx.height ? ctx.height : 0;
+  const corig = !!(ctx && ctx.original);
+  if (typeof v === 'string') {
+    const u = cleanUrl(v);
+    if (u) out.push({ url: u, width: cw, height: ch, original: corig });
+    return;
+  }
+  if (!v) return;
+  if (Array.isArray(v)) {
+    for (const x of v) collectImageEntries(x, out, ctx);
+    return;
+  }
+  if (!isObj(v)) return;
+  const wRaw = v.width !== undefined ? v.width : (v.Width !== undefined ? v.Width : (v.w !== undefined ? v.w : cw));
+  const hRaw = v.height !== undefined ? v.height : (v.Height !== undefined ? v.Height : (v.h !== undefined ? v.h : ch));
+  const w = numOr0(wRaw) || cw;
+  const h = numOr0(hRaw) || ch;
+  const q = String(v.quality || v.role || v.type || '').toLowerCase();
+  const orig = v.isOriginal === true || v.original === true || v.is_original === true
+    || /^(orig|original|origin|source|high|hd)$/.test(q) || corig;
+  const next = { width: w, height: h, original: orig };
+  for (const k of ['src', 'url', 'Url', 'uri', 'Uri']) {
+    if (typeof v[k] === 'string') collectImageEntries(v[k], out, next);
+  }
+  for (const k of ['UrlList', 'urlList', 'url_list', 'urls', 'Urls', 'imageURL', 'ImageURL']) {
+    if (v[k] !== undefined) collectImageEntries(v[k], out, next);
+  }
+}
+
 function extractImageCandidates(img) {
-  const out = [];
-  const seen = new Set();
   const iu = img.imageURL !== undefined ? img.imageURL
     : (img.image_url !== undefined ? img.image_url
       : (img.ImageURL !== undefined ? img.ImageURL : undefined));
-  const rawUrls = [];
-  if (typeof iu === 'string') {
-    const u = cleanUrl(iu);
-    if (u) rawUrls.push(u);
-  } else if (isObj(iu)) {
-    if (iu.urlList !== undefined) collectUrlStrings(iu.urlList, rawUrls);
-    if (iu.UrlList !== undefined) collectUrlStrings(iu.UrlList, rawUrls);
-    if (iu.url_list !== undefined) collectUrlStrings(iu.url_list, rawUrls);
-    for (const k of ['url', 'Url', 'src', 'uri', 'Uri']) if (iu[k] !== undefined) collectUrlStrings(iu[k], rawUrls);
-  }
-  if (img.urlList !== undefined) collectUrlStrings(img.urlList, rawUrls);
-  if (img.UrlList !== undefined) collectUrlStrings(img.UrlList, rawUrls);
-  if (img.url_list !== undefined) collectUrlStrings(img.url_list, rawUrls);
   const iw = numOr0(img.width !== undefined ? img.width : (isObj(iu) ? (iu.width !== undefined ? iu.width : iu.Width) : 0));
   const ih = numOr0(img.height !== undefined ? img.height : (isObj(iu) ? (iu.height !== undefined ? iu.height : iu.Height) : 0));
-  for (const raws of rawUrls) {
-    const u = cleanUrl(raws);
-    if (!u || seen.has(u)) continue;
-    seen.add(u);
-    out.push({ url: u, width: iw, height: ih, bitrate: 0, codec: '', size: 0, source: 'image' });
+  const raw = [];
+  if (iu !== undefined) collectImageEntries(iu, raw, { width: iw, height: ih, original: false });
+  for (const k of ['urlList', 'UrlList', 'url_list']) {
+    if (img[k] !== undefined) collectImageEntries(img[k], raw, { width: iw, height: ih, original: false });
+  }
+  const ordered = raw.map((e, i) => ({ e: e, i: i })).sort((x, y) => cmpImageCand(x.e, y.e) || (x.i - y.i));
+  const out = [];
+  const seen = new Set();
+  for (const x of ordered) {
+    const e = x.e;
+    if (!e.url || seen.has(e.url)) continue;
+    seen.add(e.url);
+    out.push({ url: e.url, width: e.width, height: e.height, bitrate: 0, codec: '', size: 0, source: 'image', original: !!e.original });
   }
   return out;
 }

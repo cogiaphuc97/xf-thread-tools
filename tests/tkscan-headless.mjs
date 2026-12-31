@@ -41,7 +41,9 @@ try {
   var __xo = XMLHttpRequest.prototype.open;
   XMLHttpRequest.prototype.open = function (m, u) { window.__net.push(String(u)); return __xo.apply(this, arguments); };
 } catch (e) {}
+window.__gmKeys = [];
 window.GM_getValue = function (k, d) {
+  window.__gmKeys.push(String(k));
   const v = localStorage.getItem('xft_' + k);
   return v === null ? d : JSON.parse(v);
 };
@@ -156,6 +158,8 @@ const BASE_MODE = () => ({
   marker: true,
   loginModal: false,
   ssrMode: 'ok',
+  omitHasMore: false,
+  extraSsrScript: false,
   apiDelayMs: null
 });
 
@@ -249,6 +253,12 @@ async function main() {
           && s.posts[0].items.length === 1 && s.posts[1].items.length === 0
           && s.scan.state === 'idle' && st.apiHits === 0 && st.detailHits === 0 && st.mediaHits === 0,
         { route: s && s.route, order: s && s.order, items: s && s.posts.map((p) => p.items.length), scan: s && s.scan, api: st.apiHits, detail: st.detailHits });
+      const gated = await ev(cdp, `({
+        suk: typeof window.__XFT_SUKEBEI_FOR_TESTS,
+        aiRead: (window.__gmKeys || []).indexOf('xfThreadTools:aiChat') >= 0
+      })`);
+      check('1b TK page gates XF-only top-level side effects (no sukebei hook, no aiChat GM read)',
+        gated.suk === 'undefined' && gated.aiRead === false, gated);
       await recordConsole('1');
     }
 
@@ -349,6 +359,14 @@ async function main() {
         && sStopped.scan.state === 'stopped'
         && sStopped.order.indexOf(ids[2]) < 0
         && hitsAfterLate === hitsAfterStop;
+      // Stop barrier: a request issued AFTER Stop uses the current gen but must not mutate the stopped store.
+      const barrierFetch = await ev(cdp, `window.fetch('/api/item-list?handle=${encodeURIComponent(handle)}&page=2&via=fetch').then(r => r.text()).then(t => ({ ok: true, len: t.length }))`);
+      await sleep(300);
+      const sBarrier = await snap();
+      const barrierOk = barrierFetch && barrierFetch.ok && sBarrier.scan.state === 'stopped'
+        && sBarrier.order.length === sStopped.order.length
+        && sBarrier.version === sStopped.version
+        && sBarrier.posts.every((p, i) => p.items.length === sStopped.posts[i].items.length);
       // Resume continues and fills everything (late page skipped -> placeholders via detail fallback)
       await ev(cdp, 'window.__XFT_TK_SCAN_FOR_TESTS.start({ manual: true })');
       const resumed = await waitState((s) => s.scan.state === 'done', 30000);
@@ -385,9 +403,9 @@ async function main() {
       const hitsAfterIdle = fx.stats().apiHits;
       const resetOk = afterReset.state === 'idle' && afterReset.notice === '' && afterReset.errorKind === '' && !afterReset.cap
         && afterReset.items[0] === 1 && afterReset.items.slice(1).every((n) => n === 0) && hitsAfterIdle === hitsBeforeIdle;
-      check('4 stop/resume/rescan/reset: stop keeps data, late response ignored, resume reloads all, rescan clears+reloads, reset idle+reparsed',
-        stopOk && resumeOk && rescanOk && resetOk,
-        { stopOk, hits: [hitsAfterStop, hitsAfterLate], stopState: sStopped.scan.state, stopOrder: stoppedNow.order.length, resumeOk, resumed: { ok: resumed.ok, order: sResumed && sResumed.order.length, items: resumedItems }, rescanOk, rescanStart, rescanItems, resetOk, afterReset });
+      check('4 stop/resume/rescan/reset: stop keeps data, late responses ignored (incl. post-Stop request), resume reloads all, rescan clears+reloads, reset idle+reparsed',
+        stopOk && barrierOk && resumeOk && rescanOk && resetOk,
+        { stopOk, barrierOk, hits: [hitsAfterStop, hitsAfterLate], stopState: sStopped.scan.state, stopOrder: stoppedNow.order.length, resumeOk, resumed: { ok: resumed.ok, order: sResumed && sResumed.order.length, items: resumedItems }, rescanOk, rescanStart, rescanItems, resetOk, afterReset });
       await recordConsole('4');
     }
 
@@ -561,6 +579,7 @@ async function main() {
     {
       await prepare(origin + '/@' + handle, { ssrItems: false, omitItemStruct: true, hasMore: false, domLinksCount: 2, detailMode: 'ok' });
       const pre = await snap();
+      await ev(cdp, `(document.querySelectorAll('a.tk-card') || []).forEach(a => a.remove())`);
       await ev(cdp, 'window.__XFT_TK_SCAN_FOR_TESTS.start({ manual: true })');
       const fb = await waitState((s) => s.scan.state === 'done', 20000);
       const sf = await snap();
@@ -569,10 +588,12 @@ async function main() {
       if (sf) for (const p of sf.posts) fbItems += p.items.length;
       await sleep(1400);
       const detailStill = fx.stats().detailHits;
+      const photoDetailHit = stF.hits.some((h) => String(h.path || '').indexOf('/@' + encodeURIComponent(handle) + '/photo/' + ids[1]) === 0);
       const fbOk = pre.order.length === 2 && pre.posts.every((p) => p.items.length === 0)
         && fb.ok && sf.order.length === 2 && sf.order[0] === ids[0] && sf.order[1] === ids[1]
         && sf.posts[0].items.length === 1 && sf.posts[1].items.length === 3 && fbItems === 4
         && stF.apiHits === 0 && stF.detailHits === 2 && detailStill === 2
+        && photoDetailHit
         && sf.scan.state === 'done' && sf.scan.notice === '';
 
       // detail 429: stop with rate notice, bounded one request
@@ -591,6 +612,125 @@ async function main() {
         fbOk && rateOk,
         { fbOk, preItems: pre.posts.map((p) => p.items.length), fb: { state: sf && sf.scan.state, items: sf && sf.posts.map((p) => p.items.length), api: stF.apiHits, detail: [stF.detailHits, detailStill] }, rateOk, rate: { state: sr && sr.scan.state, kind: sr && sr.scan.errorKind, notice: sr && sr.scan.notice, hits: [hits1, hits2] } });
       await recordConsole('10');
+    }
+
+    // ---------------- 12) hasMore absent + second SSR script without page flags ----------------
+    {
+      // SSR + API responses omit hasMore: scan must keep scrolling until all pages load.
+      await prepare(origin + '/@' + handle, { omitHasMore: true, extraSsrScript: true, transport: 'fetch' });
+      await sleep(120);
+      const init = await snap();
+      await ev(cdp, 'window.__XFT_TK_SCAN_FOR_TESTS.start({ manual: true })');
+      const loaded = await waitState((s) => s.order.length === 6 && s.posts.every((p) => p.items.length > 0), 15000);
+      const s = await snap();
+      const st = fx.stats();
+      const items = s.posts.reduce((n, p) => n + p.items.length, 0);
+      await ev(cdp, 'window.__XFT_TK_SCAN_FOR_TESTS.stop()');
+      const absentOk = init.scan.hasMore === true && init.scan.hasMoreSeen === false
+        && loaded.ok && s.order.length === 6 && items === 12
+        && s.scan.hasMore === true && s.scan.hasMoreSeen === false
+        && st.apiHits >= 3 && s.scan.state === 'scanning';
+
+      // SSR hasMore:true followed by a second script without page flags keeps true.
+      await prepare(origin + '/@' + handle, { ssrCount: 1, extraSsrScript: true, transport: 'fetch' });
+      await sleep(120);
+      const s2 = await snap();
+      const secondOk = s2.scan.hasMore === true && s2.scan.hasMoreSeen === true;
+      check('12 hasMore: absent flags stay unseen and scanning continues through pages; second SSR script without flags keeps true hasMore',
+        absentOk && secondOk,
+        { init: init.scan, loaded: { ok: loaded.ok, order: s && s.order.length, items, api: st.apiHits }, absentOk, second: s2.scan, secondOk });
+      await recordConsole('12');
+    }
+
+    // ---------------- 13) unrelated failing JSON before scan; auto-scan still starts ----------------
+    {
+      await prepare(origin + '/@' + handle, { transport: 'fetch' });
+      const stray = await ev(cdp, `(async () => {
+        const out = [];
+        for (const st of [401, 403, 429, 500]) {
+          const r = await window.fetch('/api/unrelated?status=' + st);
+          out.push({ st: r.status, text: await r.text() });
+        }
+        return out;
+      })()`);
+      await sleep(200);
+      const idle = await snap();
+      await ev(cdp, 'window.__XFT_TK_SCAN_FOR_TESTS.start({ manual: false })');
+      const auto = await waitState((s) => s.scan.state === 'done', 25000);
+      const s = await snap();
+      let items = 0;
+      if (s) for (const p of s.posts) items += p.items.length;
+      check('13 unrelated failing JSON (401/403/429/500) at idle does not pause/error; auto-scan from idle loads all posts',
+        stray.length === 4 && stray.every((x) => x.st >= 400)
+          && idle.scan.state === 'idle' && idle.scan.errorKind === '' && idle.scan.notice === ''
+          && auto.ok && s.order.length === 6 && items === 12 && s.scan.state === 'done',
+        { stray: stray.map((x) => x.st), idle: idle.scan, auto: { ok: auto.ok, state: s && s.scan.state, order: s && s.order.length, items } });
+      await recordConsole('13');
+    }
+
+    // ---------------- 14) maxPosts trims SSR/DOM posts at init/start ----------------
+    {
+      fx.setMode(Object.assign(BASE_MODE(), { ssrCount: 4, domLinksCount: 4, transport: 'fetch' }));
+      await goto(origin + '/@' + handle);
+      await ev(cdp, 'localStorage.clear()');
+      await ev(cdp, `localStorage.setItem('xft_xfThreadTools:tkSettings', JSON.stringify({ maxPosts: 2, autoScan: 1, dismissLoginWall: 1 }))`);
+      fx.reset();
+      await inject();
+      await ev(cdp, 'window.__XFT_TK_SCAN_FOR_TESTS.init()');
+      const sInit = await snap();
+      await ev(cdp, 'window.__XFT_TK_SCAN_FOR_TESTS.start({ manual: true })');
+      const capDone = await waitState((s) => s.scan.state === 'done' && s.scan.capReached === true, 6000);
+      const sCap = await snap();
+      const api0 = fx.stats().apiHits;
+      const capOk = sInit.order.length === 2 && sInit.order[0] === ids[0] && sInit.order[1] === ids[1]
+        && capDone.ok && sCap.order.length === 2 && sCap.order[0] === ids[0] && sCap.order[1] === ids[1]
+        && sCap.scan.capReached === true && api0 === 0;
+      check('14 maxPosts=2 trims SSR > maxPosts at init/start (profile order), cap reached with no API requests',
+        capOk, { init: { order: sInit.order.length, ids: sInit.order }, start: { order: sCap.order.length, ids: sCap.order, scan: sCap.scan }, api: api0 });
+      await recordConsole('14');
+    }
+
+    // ---------------- 15) wall-clock scan deadlines (main + detail fallback) ----------------
+    {
+      await prepare(origin + '/@' + handle, { transport: 'fetch', apiDelayMs: { 2: 1600 } });
+      await ev(cdp, 'window.__XFT_TK_SCAN_FOR_TESTS.config({ deadlineMs: 150 })');
+      await ev(cdp, 'window.__XFT_TK_SCAN_FOR_TESTS.start({ manual: true })');
+      const mainDone = await waitState((s) => s.scan.state === 'done', 2500);
+      const sMain = await snap();
+      const apiAt = fx.stats().apiHits;
+      const mainOk = mainDone.ok && sMain.scan.state === 'done' && /time limit/i.test(sMain.scan.notice || '')
+        && sMain.scan.errorKind === '' && apiAt <= 1;
+
+      await prepare(origin + '/@' + handle, { ssrItems: false, omitItemStruct: true, hasMore: false, domLinksCount: 2, detailMode: 'ok' });
+      await ev(cdp, 'window.__XFT_TK_SCAN_FOR_TESTS.config({ fallbackDeadlineMs: 500 })');
+      await ev(cdp, 'window.__XFT_TK_SCAN_FOR_TESTS.start({ manual: true })');
+      const fbDone = await waitState((s) => s.scan.state === 'done', 4000);
+      const sFb = await snap();
+      const detailAt = fx.stats().detailHits;
+      const fbOk = fbDone.ok && sFb.scan.state === 'done' && /time limit/i.test(sFb.scan.notice || '')
+        && sFb.scan.errorKind === '' && detailAt === 1;
+      check('15 wall-clock deadline ends main scroll loop and detail fallback with bounded work',
+        mainOk && fbOk,
+        { mainOk, main: { state: sMain && sMain.scan.state, notice: sMain && sMain.scan.notice, api: apiAt }, fbOk, fallback: { state: sFb && sFb.scan.state, notice: sFb && sFb.scan.notice, detail: detailAt } });
+      await recordConsole('15');
+    }
+
+    // ---------------- 16) oversized chunked JSON capture is bounded and ignored ----------------
+    {
+      await prepare(origin + '/@' + handle, { transport: 'fetch' });
+      const before = await snap();
+      const big = await ev(cdp, `window.fetch('/api/large-json').then(r => r.text()).then(t => ({ status: 200, len: t.length }))`);
+      await sleep(350);
+      const after = await snap();
+      const c = await pageClean();
+      const bigOk = big && big.len > 4 * 1024 * 1024
+        && after.order.length === before.order.length
+        && after.order.indexOf('7999999999999999999') < 0
+        && after.version === before.version
+        && c.errs.length === 0 && c.warns.length === 0;
+      check('16 chunked JSON > 4MB reads bounded (no crash, no capture), page fetch intact',
+        bigOk, { len: big && big.len, order: after.order.length, version: [before.version, after.version], errs: c.errs, warns: c.warns });
+      await recordConsole('16');
     }
 
     // ---------------- 11) console cleanliness / hostname / data hygiene ----------------

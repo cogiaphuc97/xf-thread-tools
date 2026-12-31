@@ -95,6 +95,23 @@ test('meta: version stays 0.53.0, generic hostless matches, unsafeWindow grant',
   }
 });
 
+test('security: TK hook host gate anchored; XF-only top-level side effects gated; unused xfRouteOk removed', () => {
+  const scan = read('src/rt-tk-scan.js');
+  assert.match(scan, /\/\^\(localhost\|127\\\.0\\\.0\\\.1\)\$\/\.test\(String\(location\.hostname \|\| ''\)\)/);
+  assert.equal(scan.indexOf('/^(localhost|127\\.)/.test'), -1, 'old loose host gate must not remain');
+  const hostRe = /^(localhost|127\.0\.0\.1)$/;
+  assert.equal(hostRe.test('localhost'), true);
+  assert.equal(hostRe.test('127.0.0.1'), true);
+  assert.equal(hostRe.test('localhost.attacker.invalid'), false);
+  assert.equal(hostRe.test('127.0.0.1.attacker.invalid'), false);
+  const ai = read('src/rt-aitab.js');
+  assert.match(ai, /if \(typeof XFT_PAGE !== 'undefined' && XFT_PAGE === 'xf'\) \{\s*\(function aiRestoreChat\(\)/);
+  const suk = read('src/rt-sukebei.js');
+  assert.match(suk, /if \(typeof window !== 'undefined' && typeof XFT_PAGE !== 'undefined' && XFT_PAGE === 'xf'\) \{\s*window\.__XFT_SUKEBEI_FOR_TESTS/);
+  const settings = read('src/rt-settings.js');
+  assert.doesNotMatch(settings, /xfRouteOk/);
+});
+
 test('build succeeds and the bundle carries the platform shell', () => {
   execFileSync(process.execPath, [path.join(ROOT, 'scripts/build.mjs')], { cwd: ROOT, stdio: 'pipe' });
   const bundlePath = path.join(ROOT, 'xf-thread-tools.user.js');

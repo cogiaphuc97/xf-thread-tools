@@ -43,12 +43,14 @@
         GM_setValue(AI_CHAT_KEY, trimAiChatStore(store));
       } catch (e) { /* GM storage unavailable: keep session memory */ }
     }
-    (function aiRestoreChat() {
-      const store = aiLoadStore();
-      if (Object.prototype.hasOwnProperty.call(store, threadKey) && store[threadKey] && Array.isArray(store[threadKey].msgs)) {
-        aiChat.msgs = trimAiHistory(store[threadKey].msgs);
-      }
-    })();
+    if (typeof XFT_PAGE !== 'undefined' && XFT_PAGE === 'xf') {
+      (function aiRestoreChat() {
+        const store = aiLoadStore();
+        if (Object.prototype.hasOwnProperty.call(store, threadKey) && store[threadKey] && Array.isArray(store[threadKey].msgs)) {
+          aiChat.msgs = trimAiHistory(store[threadKey].msgs);
+        }
+      })();
+    }
 
     function aiCfgReady() {
       return !!settings.aiModel && !(settings.aiProvider === 'openai' && !settings.aiKey);

@@ -80,7 +80,6 @@
     // Non-XF pages (TikTok shell) boot the same main() scope: fall back to an
     // empty route instead of aborting, so no top-level XF code dereferences
     // null. On XF thread routes the inferred values are unchanged.
-    const xfRouteOk = !!foundRoute;
     const route = foundRoute || { prefix: '', seg: '', id: '', base: '' };
     const threadId = route.id;
     // basePath '' = auto: page-walk URLs reuse the subpath the thread was

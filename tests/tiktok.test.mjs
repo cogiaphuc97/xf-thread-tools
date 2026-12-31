@@ -172,6 +172,7 @@ test('tkParseRehydration: profile initial item list + user detail scope', () => 
   assert.deepEqual(r.posts.map((p) => p.id), ['7000000000000000001', '7000000000000000002']);
   assert.deepEqual(r.user, { id: '42', handle: 'demo_user', secUid: 'sec_abc' });
   assert.equal(r.hasMore, true);
+  assert.equal(r.hasMoreSeen, true);
   assert.equal(r.rawStatus, 0);
 });
 
@@ -181,7 +182,8 @@ test('tkParseRehydration: single post detail scope + object input', () => {
   assert.equal(r.state, 'ok');
   assert.equal(r.posts.length, 1);
   assert.equal(r.posts[0].items.length, 1);
-  assert.equal(r.hasMore, false);
+  assert.equal(r.hasMore, null);
+  assert.equal(r.hasMoreSeen, false);
   assert.equal(r.user, null);
 });
 
@@ -193,7 +195,7 @@ test('tkParseRehydration: embed frontity-style videoList', () => {
 
 test('tkParseRehydration: malformed JSON, empty, missing nested keys, error status', () => {
   const bad = tkParseRehydration('{not json');
-  assert.deepEqual(bad, { posts: [], user: null, state: 'error', hasMore: false, rawStatus: null });
+  assert.deepEqual(bad, { posts: [], user: null, state: 'error', hasMore: null, hasMoreSeen: false, rawStatus: null });
   assert.equal(tkParseRehydration('').state, 'empty');
   assert.equal(tkParseRehydration('   ').state, 'empty');
   assert.equal(tkParseRehydration(null).state, 'empty');
@@ -213,12 +215,13 @@ test('tkParseItemListResponse: pagination, dedup within response', () => {
   assert.equal(r.state, 'ok');
   assert.deepEqual(r.posts.map((p) => p.id), ['7000000000000000001', '7000000000000000002']);
   assert.equal(r.hasMore, true);
+  assert.equal(r.hasMoreSeen, true);
   assert.equal(r.cursor, 'next_1');
 });
 
 test('tkParseItemListResponse: empty ok is empty, error status / invalid is error', () => {
   const empty = tkParseItemListResponse({ statusCode: 0, itemList: [], hasMore: false, cursor: '' });
-  assert.deepEqual(empty, { posts: [], hasMore: false, cursor: '', state: 'empty' });
+  assert.deepEqual(empty, { posts: [], hasMore: false, hasMoreSeen: true, cursor: '', state: 'empty' });
   assert.equal(tkParseItemListResponse({ statusCode: 5, itemList: [] }).state, 'error');
   assert.equal(tkParseItemListResponse(null).state, 'error');
   assert.equal(tkParseItemListResponse('{bad').state, 'error');
@@ -227,7 +230,25 @@ test('tkParseItemListResponse: empty ok is empty, error status / invalid is erro
   assert.equal(wrapped.state, 'ok');
   assert.equal(wrapped.posts.length, 1);
   assert.equal(wrapped.hasMore, true);
+  assert.equal(wrapped.hasMoreSeen, true);
   assert.equal(wrapped.cursor, 'c2');
+});
+
+test('tkParseRehydration/tkParseItemListResponse: absent hasMore exposed as unseen (null), not false', () => {
+  const reh = tkParseRehydration({ __DEFAULT_SCOPE__: { 'webapp.item-list': { statusCode: 0, itemList: [videoItem()] } } });
+  assert.equal(reh.state, 'ok');
+  assert.equal(reh.hasMore, null);
+  assert.equal(reh.hasMoreSeen, false);
+  const listAbsent = tkParseItemListResponse({ statusCode: 0, itemList: [videoItem()] });
+  assert.equal(listAbsent.state, 'ok');
+  assert.equal(listAbsent.hasMore, null);
+  assert.equal(listAbsent.hasMoreSeen, false);
+  const listFalse = tkParseItemListResponse({ statusCode: 0, itemList: [], hasMore: false });
+  assert.equal(listFalse.hasMore, false);
+  assert.equal(listFalse.hasMoreSeen, true);
+  const det = tkParseDetailResponse(videoItem());
+  assert.equal(det.hasMore, null);
+  assert.equal(det.hasMoreSeen, false);
 });
 
 test('tkParseDetailResponse: direct item, wrappers, list, empty and error', () => {
@@ -410,6 +431,57 @@ test('tkNormalizeItemStruct: candidate URL filtering rejects non-http/invalid UR
     imagePost: { images: [{ imageURL: { urlList: ['//x.test/a.jpg', 'blob:https://x.test/1', H + '/real.jpg?sig=z'] } }] }
   });
   assert.deepEqual(img.items[0].candidates.map((c) => c.url), [H + '/real.jpg?sig=z']);
+});
+
+test('tkNormalizeItemStruct: image candidates rank largest declared dimensions, then original markers, raw order tie-break', () => {
+  const raw = {
+    id: '7350000000000000001',
+    imagePost: {
+      images: [{
+        imageURL: {
+          width: 720, height: 900,
+          urlList: [
+            H + '/plain-a.jpg',
+            { url: H + '/large-1.jpg', width: 1080, height: 1350 },
+            H + '/plain-b.jpg',
+            { url: H + '/large-2.jpg', width: 1080, height: 1350 },
+            'not-a-url'
+          ]
+        }
+      }]
+    }
+  };
+  const it = tkNormalizeItemStruct(raw).items[0];
+  assert.deepEqual(it.candidates.map((c) => c.url), [
+    H + '/large-1.jpg', H + '/large-2.jpg', H + '/plain-a.jpg', H + '/plain-b.jpg'
+  ]);
+  assert.deepEqual(it.candidates.map((c) => c.width), [1080, 1080, 720, 720]);
+  assert.deepEqual(it.candidates.map((c) => c.height), [1350, 1350, 900, 900]);
+  assert.equal(it.poster, H + '/large-1.jpg');
+  assert.equal(it.width, 1080);
+  assert.equal(it.height, 1350);
+  assert.equal(tkPickBestImage(it).url, H + '/large-1.jpg');
+
+  const marked = tkNormalizeItemStruct({
+    id: '7350000000000000002',
+    imagePost: {
+      images: [{ imageURL: { urlList: [H + '/img-mid.jpg', H + '/img-orig.jpg', H + '/img-other.jpg'] } }]
+    }
+  }).items[0];
+  assert.deepEqual(marked.candidates.map((c) => c.url), [H + '/img-orig.jpg', H + '/img-mid.jpg', H + '/img-other.jpg']);
+  assert.equal(marked.poster, H + '/img-orig.jpg');
+
+  const explicit = tkNormalizeItemStruct({
+    id: '7350000000000000003',
+    imagePost: {
+      images: [{ imageURL: { urlList: [
+        { url: H + '/thumb-a.jpg', width: 320, height: 400 },
+        { url: H + '/thumb-b.jpg', width: 1080, height: 1350, original: false }
+      ] } }]
+    }
+  }).items[0];
+  assert.deepEqual(explicit.candidates.map((c) => c.url), [H + '/thumb-b.jpg', H + '/thumb-a.jpg']);
+  assert.equal(explicit.candidates[0].original, false);
 });
 
 test('tkNormalizeItemStruct: malformed/junk/ad/live entries ignored', () => {
