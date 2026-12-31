@@ -49,18 +49,35 @@
       stallState.set(url, st);
       const step = () => {
         st.tries++;
+        // same referer ladder as loadSwapImg: page-default first, then ONE
+        // no-referrer retry cache-busted so a poisoned cache entry replays;
+        // a ≤1px block pixel on either axis counts as failure
+        let noRef = false;
+        let attemptDone = false;
         const probe = new Image();
-        probe.referrerPolicy = 'no-referrer';
-        probe.onload = () => {
-          noteOriginResult(url, true);
-          stallState.delete(url);
-          recoverInPlace(url);
+        const attemptFail = () => {
+          if (attemptDone || !stallState.has(url)) return;
+          if (noRef) {
+            attemptDone = true;
+            noteOriginResult(url, false);
+            if (st.tries >= STALL_LADDER.length) { stallState.delete(url); retireUrl(url); }
+            else st.timer = setTimeout(step, STALL_LADDER[st.tries]);
+            return;
+          }
+          noRef = true;
+          probe.referrerPolicy = 'no-referrer';
+          probe.src = url + (url.indexOf('?') === -1 ? '?' : '&') + 'xftref=1';
         };
-        probe.onerror = () => {
-          noteOriginResult(url, false);
-          if (st.tries >= STALL_LADDER.length) { stallState.delete(url); retireUrl(url); }
-          else st.timer = setTimeout(step, STALL_LADDER[st.tries]);
-        };
+        probe.addEventListener('load', () => {
+          if (attemptDone || !stallState.has(url)) return;
+          if (probe.naturalWidth > 1 && probe.naturalHeight > 1) {
+            attemptDone = true;
+            noteOriginResult(url, true);
+            stallState.delete(url);
+            recoverInPlace(url);
+          } else attemptFail();
+        });
+        probe.addEventListener('error', attemptFail);
         probe.src = url;
       };
       st.timer = setTimeout(step, STALL_LADDER[0]);
@@ -108,9 +125,25 @@
       }
       if (n) popSuppressUntil = performance.now() + 450;
     }
+    // original media URL for a loaded element: thumb cells carry blob:
+    // objectURLs in src, so credit the cell/thumb dataset.xftUrl or the
+    // explicit source URL instead of the blob:/forum origin
+    function mediaSourceUrl(el, explicit) {
+      if (explicit && !/^blob:/i.test(String(explicit))) return String(explicit);
+      if (el && el.dataset && el.dataset.xftUrl) return el.dataset.xftUrl;
+      const host = el && el.closest ? el.closest('[data-xft-url]') : null;
+      if (host && host.dataset && host.dataset.xftUrl) return host.dataset.xftUrl;
+      try {
+        const st = el && typeof el.ui === 'function' ? el.ui() : null;
+        if (st && st.url && !/^blob:/i.test(String(st.url))) return String(st.url);
+      } catch (e) { /* keep looking */ }
+      const src = el && (el.currentSrc || el.src) || '';
+      return /^blob:/i.test(src) ? '' : src;
+    }
     // loaded media: fade the element in and stop the cell/slot shimmer
-    function markMediaLoaded(el) {
-      if (el.tagName === 'IMG') noteOriginResult(el.src, true);
+    function markMediaLoaded(el, url) {
+      const src = mediaSourceUrl(el, url);
+      if ((el.tagName === 'IMG' || el.tagName === 'VIDEO') && src) noteOriginResult(src, true);
       el.classList.add('xft-ok');
       const host = el.closest('.xft-cell, .xft-vslot, .xft-embed-host');
       if (host) {

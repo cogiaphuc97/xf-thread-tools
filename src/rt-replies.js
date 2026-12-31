@@ -28,6 +28,17 @@ function attachRepliesButtons() {
 function onRepliesToggle(btn, host, pid) {
   let wrap = host.querySelector('.xft-rwrap[data-xft-pid="' + pid + '"]');
   if (wrap) {
+    const state = wrap.dataset.xftState || '';
+    if (state === 'error') {
+      // failed wrap stays retryable: an explicit click starts a fresh fetch
+      // (clear the cooldown marker; the error was never cached as rows)
+      repliesCool.delete(pid);
+      wrap.ui({ attrs: { hidden: null } });
+      btn.ui({ label: 'Hide replies' });
+      loadReplies(wrap, pid);
+      return;
+    }
+    if (state === 'loading') return;
     const hidden = wrap.hasAttribute('hidden');
     // the wrap is a uiEl: the attribute goes through ui() (attrs: null removes)
     wrap.ui({ attrs: { hidden: hidden ? null : '' } });
@@ -35,15 +46,23 @@ function onRepliesToggle(btn, host, pid) {
     return;
   }
   wrap = uiEl({ tag: 'div', className: 'xft-rwrap', attrs: { 'data-xft-pid': pid } });
-  wrap.appendChild(repliesLine('Loading replies…'));
   host.appendChild(wrap);
   btn.ui({ label: 'Hide replies' });
   if (repliesCache.has(pid)) { renderReplies(wrap, repliesCache.get(pid), false, ''); return; }
   if (Date.now() - (repliesCool.get(pid) || 0) < REPLIES_COOL_MS) { renderRepliesError(wrap); return; }
-  const url = repliesSearchUrl(location.origin, pid, threadId);
+  loadReplies(wrap, pid);
+}
+
+function loadReplies(wrap, pid) {
+  wrap.dataset.xftState = 'loading';
+  wrap.replaceChildren(repliesLine('Loading replies…'));
+  // effective forum base (SPEC-02): subpath installs search under /base/search/1/
+  const url = repliesSearchUrl(location.origin + (settings.basePath || ''), pid, threadId);
   let settled = false;
   const done = (html) => {
     if (settled) return; settled = true;
+    // 200 HTML error/challenge pages carry no result shell — failure, not empty
+    if (!isRepliesResultPage(html)) { repliesCool.set(pid, Date.now()); renderRepliesError(wrap); return; }
     const parsed = parseRepliesPage(html);
     // a post matching its own reference is not a reply to itself
     const rows = parsed.rows.filter((r) => r.postId !== pid);
@@ -65,6 +84,7 @@ function repliesLine(text) {
 }
 
 function renderReplies(wrap, rows, more, searchUrl) {
+  wrap.dataset.xftState = 'ok';
   wrap.replaceChildren();
   if (!rows.length) {
     wrap.appendChild(repliesLine('No replies found.'));
@@ -97,6 +117,7 @@ function snippetCell(text) {
 }
 
 function renderRepliesError(wrap) {
+  wrap.dataset.xftState = 'error';
   wrap.replaceChildren();
   wrap.appendChild(repliesLine('Replies unavailable — try again shortly.'));
 }

@@ -71,3 +71,11 @@ test('netPick: originCaps override shrinks a saturated origin', () => {
   // a capped at 2 with 2 in flight -> b starts despite lower priority
   assert.equal(netPick(q, 2, { 'a.test': 2 }, { originCaps: { 'a.test': 2 } }), 1);
 });
+
+test('netPick: penalty cap is per-origin; healthy origin keeps the global cap', () => {
+  const q = [job('a.test', 0, 0), job('b.test', 1, 0), job('c.test', 2, 0)];
+  // a penalized to 2 and saturated; b/c still eligible under the default 4
+  assert.equal(netPick(q, 3, { 'a.test': 2, 'b.test': 1 }, { global: 12, perOrigin: 4, originCaps: { 'a.test': 2 } }), 1);
+  assert.equal(netPick(q, 3, { 'a.test': 2, 'b.test': 4, 'c.test': 4 }, { global: 12, perOrigin: 4, originCaps: { 'a.test': 2 } }), -1);
+  assert.equal(netPick([], 0, {}, {}), -1);
+});

@@ -19,28 +19,71 @@
     // (Bearer) -> {src (hd>sd>silent), poster}. Token cached per API origin
     // (10 min, the documented temporary lifetime). Uses gofileJsonGet for
     // the headered GET (shared scope, defined in rt-albums).
+    // Shared status/leash helpers: success is 2xx/3xx only, and every fetch
+    // fallback gets an AbortController timeout leash cleared on settle so a
+    // hung request can never strand a queue slot or inflight map entry.
+    const NET_TEXT_TIMEOUT_MS = 10000;
+    function netStatusOk(st) { const n = st | 0; return n >= 200 && n < 400; }
+    function netFetchText(url, opts, onOk, onErr, timeoutMs) {
+      const ms = timeoutMs > 0 ? timeoutMs : NET_TEXT_TIMEOUT_MS;
+      const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+      let settled = false;
+      let timer = 0;
+      const finishOk = (text, status) => {
+        if (settled) return; settled = true;
+        if (timer) clearTimeout(timer);
+        try { onOk(text, status); } catch (e) { /* callback isolation */ }
+      };
+      const finishErr = (status, err) => {
+        if (settled) return; settled = true;
+        if (timer) clearTimeout(timer);
+        try { onErr(status, err); } catch (e) { /* callback isolation */ }
+      };
+      timer = setTimeout(() => {
+        if (ctl) { try { ctl.abort(); } catch (e) {} }
+        finishErr(0, 'timeout');
+      }, ms);
+      let p;
+      try {
+        p = fetch(url, Object.assign({ credentials: 'omit' }, opts || {}, { signal: ctl ? ctl.signal : undefined }));
+      } catch (e) { finishErr(0, e); return; }
+      p.then((r) => {
+        const st = (r && r.status) | 0;
+        if (!netStatusOk(st)) {
+          try { if (r && r.body && r.body.cancel) r.body.cancel(); } catch (e) {}
+          finishErr(st, 'http ' + st);
+          return;
+        }
+        return r.text().then((t) => finishOk(t, st));
+      }).catch((e) => finishErr(0, e));
+    }
     // GM-or-fetch GET with CUSTOM HEADERS and a status split (2xx-3xx ok,
     // anything else fails): auth-carrying JSON APIs (gofile contents,
     // gif-host media APIs). Same single-shot shape as gmGetText.
+    // Contract for SPEC-06 callers (rt-albums gofile): onOk receives
+    // (text, status); onFail receives (status, error) for non-2xx/3xx,
+    // timeout (0, 'timeout') or network errors — a caller holding an auth
+    // token must drop it on any onFail and re-authenticate after cooldown.
     function gmHeaderedJsonGet(u, headers, onOk, onFail) {
       if (typeof GM_xmlhttpRequest === 'function') {
         try {
+          let settled = false;
+          const ok = (t, s) => { if (settled) return; settled = true; try { onOk(t, s); } catch (e) {} };
+          const err = (s, e) => { if (settled) return; settled = true; try { onFail(s, e); } catch (e2) {} };
           GM_xmlhttpRequest({
-            method: 'GET', url: u, timeout: 10000, headers: headers,
+            method: 'GET', url: u, timeout: NET_TEXT_TIMEOUT_MS, headers: headers,
             onload: (r) => {
-              const st = (r && r.status) || 0;
-              if (st >= 200 && st < 400) onOk((r && r.responseText) || '');
-              else onFail();
+              const st = (r && r.status) | 0;
+              if (netStatusOk(st)) ok((r && r.responseText) || '', st);
+              else err(st);
             },
-            onerror: onFail, ontimeout: onFail
+            onerror: () => err(0, 'network'),
+            ontimeout: () => err(0, 'timeout')
           });
           return;
         } catch (e) { /* fall through to fetch */ }
       }
-      fetch(u, { credentials: 'omit', headers: headers })
-        .then((r) => { if (!r.ok) throw new Error('http ' + r.status); return r.text(); })
-        .then(onOk)
-        .catch(onFail);
+      netFetchText(u, { headers: headers }, onOk, onFail);
     }
 
     const redgifsTokens = new Map(); // apiOrigin -> {tok, exp}
@@ -83,29 +126,34 @@
     }
 
     // GM-or-fetch GET returning responseText; single-shot, no queue (stream
-    // resolution is click-driven, one URL at a time)
+    // resolution is click-driven, one URL at a time). Status-aware: onOk
+    // fires only for 2xx/3xx and receives (text, status); HTTP errors,
+    // network errors and timeouts go onErr(status, error). SPEC-06 callers
+    // (e.g. token-backed APIs) treat any onErr as failure and drop tokens.
     function gmGetText(url, onOk, onErr) {
       if (typeof GM_xmlhttpRequest === 'function') {
         try {
+          let settled = false;
+          const ok = (t, s) => { if (settled) return; settled = true; try { onOk(t, s); } catch (e) {} };
+          const err = (s, e) => { if (settled) return; settled = true; try { onErr(s, e); } catch (e2) {} };
           GM_xmlhttpRequest({
             method: 'GET',
             url: url,
-            timeout: 10000,
-            onload: (r) => onOk(r && r.responseText || ''),
-            onerror: onErr,
-            ontimeout: onErr
+            timeout: NET_TEXT_TIMEOUT_MS,
+            onload: (r) => {
+              const st = (r && r.status) | 0;
+              if (netStatusOk(st)) ok((r && r.responseText) || '', st);
+              else err(st);
+            },
+            onerror: () => err(0, 'network'),
+            ontimeout: () => err(0, 'timeout')
           });
           return;
         } catch (e) { /* fall through to fetch */ }
       }
       // the fetch fallback needs its own leash: a hung connection would hold
       // an imgPageNet slot forever and starve every queued resolve after it
-      const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-      if (ctl) setTimeout(() => { try { ctl.abort(); } catch (e) {} }, 10000);
-      fetch(url, { credentials: 'omit', signal: ctl ? ctl.signal : undefined })
-        .then((r) => r.text())
-        .then(onOk)
-        .catch(onErr);
+      netFetchText(url, {}, onOk, onErr);
     }
     // GM-or-fetch POST with a JSON body, same single-shot shape as gmGetText;
     // used by token endpoints that only accept POSTed {file_slug}-style bodies
@@ -113,25 +161,27 @@
       const data = JSON.stringify(body || {});
       if (typeof GM_xmlhttpRequest === 'function') {
         try {
+          let settled = false;
+          const ok = (t, s) => { if (settled) return; settled = true; try { onOk(t, s); } catch (e) {} };
+          const err = (s, e) => { if (settled) return; settled = true; try { onErr(s, e); } catch (e2) {} };
           GM_xmlhttpRequest({
             method: 'POST',
             url: url,
-            timeout: 10000,
+            timeout: NET_TEXT_TIMEOUT_MS,
             headers: { 'Content-Type': 'application/json' },
             data: data,
-            onload: (r) => onOk(r && r.responseText || ''),
-            onerror: onErr,
-            ontimeout: onErr
+            onload: (r) => {
+              const st = (r && r.status) | 0;
+              if (netStatusOk(st)) ok((r && r.responseText) || '', st);
+              else err(st);
+            },
+            onerror: () => err(0, 'network'),
+            ontimeout: () => err(0, 'timeout')
           });
           return;
         } catch (e) { /* fall through to fetch */ }
       }
-      const ctl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-      if (ctl) setTimeout(() => { try { ctl.abort(); } catch (e) {} }, 10000);
-      fetch(url, { method: 'POST', credentials: 'omit', headers: { 'Content-Type': 'application/json' }, body: data, signal: ctl ? ctl.signal : undefined })
-        .then((r) => r.text())
-        .then(onOk)
-        .catch(onErr);
+      netFetchText(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: data }, onOk, onErr);
     }
     function resolveEmbedStream(url, cb) {
       const now = Math.floor(Date.now() / 1000);
@@ -145,15 +195,20 @@
       if (embedStreamInflight.has(url)) { embedStreamInflight.get(url).push(cb); return; }
       const queue = [cb];
       embedStreamInflight.set(url, queue);
+      let settled = false;
       const finish = (hit) => {
+        if (settled) return;
+        settled = true;
+        // snapshot + delete BEFORE fan-out: one throwing consumer cannot
+        // leak the inflight entry or block the remaining callbacks
+        const cbs = queue.slice();
+        embedStreamInflight.delete(url);
         if (hit) {
           embedStreams[url] = { url: hit.url, exp: hit.exp || (now + 600) };
           saveEmbedStreams();
-          for (const fn of queue) fn(hit.url);
-        } else {
-          for (const fn of queue) fn('');
         }
-        embedStreamInflight.delete(url);
+        const out = hit ? hit.url : '';
+        for (const fn of cbs) { try { fn(out); } catch (e) {} }
       };
       // carrier -> direct stream: sign when the page says so (bunkr-style
       // {token, ex} appended by the caller), plain src otherwise
@@ -196,4 +251,36 @@
       } else {
         resolveViaPage();
       }
+    }
+    // test-only steering surface for network/media probes (read at call time)
+    if (typeof window !== 'undefined') {
+      window.__XFT_NET_FOR_TESTS = {
+        gmGetText: gmGetText,
+        gmPostJson: gmPostJson,
+        gmHeaderedJsonGet: gmHeaderedJsonGet,
+        imgPageGet: imgPageGet,
+        resolveImagePage: resolveImagePage,
+        resolveEmbedStream: resolveEmbedStream,
+        fetchEmbedPoster: fetchEmbedPoster,
+        ensureEmbedPoster: ensureEmbedPoster,
+        thumbFor: thumbFor,
+        gifOriginalUrl: gifOriginalUrl,
+        thumbClearAll: thumbClearAll,
+        thumbDbPut: thumbDbPut,
+        enterStall: enterStall,
+        stallHas: (u) => stallState.has(u),
+        imgPageHas: (u) => imgPageCache.has(u),
+        state: () => ({
+          imgActive: imgPageNet.active,
+          imgQueue: imgPageNet.queue.length,
+          imgInflight: imgPageInflight.size,
+          streamInflight: embedStreamInflight.size,
+          posterInflight: embedPosterInflight.size,
+          stalls: stallState.size,
+          thumbMem: thumbMem.size,
+          thumbGifMem: thumbGifMem.size,
+          thumbIdbMeta: thumbIdbMeta.size,
+          thumbIdbTotal: thumbIdbTotal
+        })
+      };
     }

@@ -10,6 +10,7 @@
 // (headless) + the BUILT bundle. Not part of npm test.
 import { spawn } from 'node:child_process';
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
+import http from 'node:http';
 import { startFixtureServer } from './fixture-server.mjs';
 
 const CHROME = '/opt/google/chrome/chrome';
@@ -90,12 +91,64 @@ async function pageWs() {
   throw new Error('chrome devtools endpoint never came up');
 }
 
+// second fixture: subpath forum (effective basePath /forum), search responses
+// driven by post id — post 1 ok, post 2 fails once (500) then succeeds, post 3
+// hangs (timeout). Read-only use: self-contained, fixture-server untouched.
+function startRepliesSubpathServer() {
+  const hits = { subpath: 0, root: 0, per: {}, slow: 0, paths: [] };
+  const row = (id) => `<li class="block-row block-row--separated js-inlineModContainer" data-author="u${id}">
+    <div class="contentRow"><div class="contentRow-main">
+      <h3 class="contentRow-title"><a href="/forum/threads/777/post-${id}/">thread</a></h3>
+      <div class="contentRow-minor"><time class="u-dt" datetime="2026-01-0${id % 9 + 1}T01:02:03+00:00">Jan ${id % 9 + 1}, 2026</time></div>
+      <div class="contentRow-snippet">reply ${id}</div>
+    </div></div></li>`;
+  const searchPage = (ids) => `<!doctype html><html><head><title>Search</title></head><body>` +
+    `<div class="block"><div class="block-container"><ol class="block-body">${ids.map(row).join('')}</ol></div></div></body></html>`;
+  const threadHtml = `<!doctype html><html id="XF" data-template="thread_view"><head><meta charset="utf-8"><title>subpath thread</title></head><body>` +
+    `<h1 class="p-title-value">subpath thread</h1>` +
+    [1, 2, 3].map((n) => `<article class="message message--post" data-content="post-${n}">` +
+      `<div class="message-inner"><div class="message-cell"><div class="message-main js-quickEditTarget">` +
+      `<header><a class="username message-name">u${n}</a></header>` +
+      `<div class="message-body"><div class="bbWrapper">post ${n}</div></div>` +
+      `</div></div></div></article>`).join('') + `</body></html>`;
+  const srv = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://127.0.0.1');
+    hits.paths.push(u.pathname);
+    if (u.pathname === '/forum/threads/777/') {
+      res.setHeader('content-type', 'text/html; charset=utf-8'); res.end(threadHtml); return;
+    }
+    if (u.pathname === '/threads/777/') {
+      res.setHeader('content-type', 'text/html; charset=utf-8'); res.end(threadHtml); return;
+    }
+    if (u.pathname === '/forum/search/1/' || u.pathname === '/search/1/') {
+      if (u.pathname === '/forum/search/1/') hits.subpath++; else hits.root++;
+      const q = (u.searchParams.get('q') || '').match(/^post-(\d+)$/);
+      const k = q ? q[1] : '';
+      hits.per[k] = (hits.per[k] || 0) + 1;
+      if (k === '3') { hits.slow++; return; } // never answer -> GM timeout
+      if (k === '2' && hits.per[k] === 1) {
+        res.statusCode = 500;
+        res.setHeader('content-type', 'text/html; charset=utf-8');
+        res.end('<!doctype html><html><head><title>500 Internal Server Error</title></head><body>err</body></html>');
+        return;
+      }
+      res.setHeader('content-type', 'text/html; charset=utf-8');
+      res.end(k === '2' ? searchPage([3]) : searchPage([2]));
+      return;
+    }
+    res.statusCode = 404; res.end('nope');
+  });
+  return new Promise((resolve) => srv.listen(0, '127.0.0.1', () =>
+    resolve({ server: srv, port: srv.address().port, hits })));
+}
+
 async function main() {
   rmSync(TMP, { recursive: true, force: true });
   mkdirSync(TMP + '/profile', { recursive: true });
   // 1 page x 4 posts: replies(post K) = K+1, K+2 while they exist —
   // post 1 -> rows for 2 and 3; post 4 -> none
   const fx = await startFixtureServer({ pages: 1, perPage: 4, imgUrl: (n) => '/img/' + n + '.png' });
+  const sub = await startRepliesSubpathServer();
 
   const chrome = spawn(CHROME, [
     '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
@@ -170,12 +223,66 @@ async function main() {
     }
     check('post 4 shows "No replies found."', empty.indexOf('No replies found.') !== -1, JSON.stringify(empty));
 
+    // ---- subpath forum: search URL carries effective basePath; 500 error is
+    // not cached empty and the next click retries; hung request times out ----
+    await cdp.send('Page.navigate', { url: `http://127.0.0.1:${sub.port}/forum/threads/777/` });
+    await sleep(1400);
+    await ev(cdp, `localStorage.setItem('xft_xfThreadTools:settings', JSON.stringify({ autoFetch: 0, delayMs: 120, rowCap: 500, chunkSize: 50 })); true`);
+    const inj2 = await cdp.send('Runtime.evaluate', { expression: inject });
+    if (inj2.exceptionDetails) console.log('INJECT 2 EXCEPTION:', JSON.stringify((inj2.exceptionDetails.exception || {}).description || '').slice(0, 600));
+    await sleep(1400);
+
+    const btnSel = (pid) => `[...document.querySelectorAll('.xft-rbtn')].find((b) => b.dataset.xftPid === '${pid}')`;
+    const wrapText = (pid) => `(() => { const w = document.querySelector('.xft-rwrap[data-xft-pid="${pid}"]'); return w ? { text: w.textContent, state: w.dataset.xftState || '', rows: w.querySelectorAll('.xft-rrow:not(.xft-rhead)').length, nums: [...w.querySelectorAll('.xft-rrow:not(.xft-rhead) .xft-rnum a')].map((a) => a.textContent) } : null; })()`;
+
+    await ev(cdp, btnSel('1') + '.click(); true');
+    let st1 = null;
+    for (let i = 0; i < 40; i++) {
+      st1 = await ev(cdp, wrapText('1'));
+      if (st1 && st1.rows >= 1) break;
+      await sleep(200);
+    }
+    check('subpath search hits /forum/search/1/ (not root /search/1/)', sub.hits.subpath >= 1 && sub.hits.root === 0,
+      JSON.stringify({ subpath: sub.hits.subpath, root: sub.hits.root, paths: sub.hits.paths }));
+    check('subpath forum renders reply rows', !!st1 && st1.rows === 1 && st1.nums[0] === '#2', JSON.stringify(st1));
+
+    await ev(cdp, btnSel('2') + '.click(); true');
+    let st2 = null;
+    for (let i = 0; i < 40; i++) {
+      st2 = await ev(cdp, wrapText('2'));
+      if (st2 && st2.state === 'error') break;
+      await sleep(200);
+    }
+    check('HTTP 500 shows error (not cached empty rows)', !!st2 && st2.state === 'error' && st2.rows === 0 && /Replies unavailable/.test(st2.text), JSON.stringify(st2));
+    // next click on the failed wrap retries immediately -> second request succeeds
+    await ev(cdp, btnSel('2') + '.click(); true');
+    let st2b = null;
+    for (let i = 0; i < 40; i++) {
+      st2b = await ev(cdp, wrapText('2'));
+      if (st2b && st2b.rows === 1) break;
+      await sleep(200);
+    }
+    check('failed wrap retry after error fetches again and renders', !!st2b && st2b.rows === 1 && st2b.nums[0] === '#3' && sub.hits.per['2'] === 2,
+      JSON.stringify({ st2b, per2: sub.hits.per['2'] }));
+
+    await ev(cdp, btnSel('3') + '.click(); true');
+    let st3 = null;
+    const tTimeout = Date.now();
+    for (let i = 0; i < 80; i++) {
+      st3 = await ev(cdp, wrapText('3'));
+      if (st3 && st3.state === 'error') break;
+      await sleep(250);
+    }
+    check('hung request resolves to error on timeout', !!st3 && st3.state === 'error' && /Replies unavailable/.test(st3.text) && sub.hits.slow >= 1 && (Date.now() - tTimeout) >= 9000,
+      JSON.stringify({ st3, slow: sub.hits.slow, ms: Date.now() - tTimeout }));
+
     const fails = results.filter((r) => !r.ok).length;
     console.log(fails ? '\n' + fails + ' FAIL' : '\nALL PASS');
     process.exitCode = fails ? 1 : 0;
   } finally {
     try { chrome.kill('SIGKILL'); } catch (e) {}
     rmSync(TMP, { recursive: true, force: true });
+    try { sub.server.closeAllConnections && sub.server.closeAllConnections(); sub.server.close(); } catch (e) {}
     await fx.close();
   }
 }
