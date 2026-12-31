@@ -3675,6 +3675,7 @@
     const o = isObj(opts) ? opts : {};
     const keyFilter = Array.isArray(o.keys) ? new Set(o.keys.map((k) => String(k))) : null;
     const postIdFilter = o.postId !== undefined && o.postId !== null && String(o.postId) !== '' ? String(o.postId) : '';
+    const grouped = o.groupByPost === true || Number(o.groupByPost) === 1;
     const jobs = [];
     const seen = new Set();
     for (const post of asArray(posts)) {
@@ -3690,8 +3691,19 @@
         if (seen.has(key)) continue;
         seen.add(key);
         const kind = item.kind === 'video' ? 'video' : 'image';
-        const dir = 'post_' + sanitizeFileSeg(itemPid);
-        const name = String(index + 1).padStart(2, '0') + (kind === 'video' ? '.mp4' : '.jpg');
+        const safePid = sanitizeFileSeg(itemPid) || 'post';
+        const nn = String(index + 1).padStart(2, '0');
+        const ext = kind === 'video' ? '.mp4' : '.jpg';
+        const typeDir = kind === 'video' ? 'Videos' : 'Pics';
+        let dir;
+        let name;
+        if (grouped) {
+          dir = 'post_' + safePid + '/' + typeDir;
+          name = nn + ext;
+        } else {
+          dir = typeDir;
+          name = 'post_' + safePid + '_' + nn + ext;
+        }
         const entry = dir + '/' + name;
         const cands = Array.isArray(item.candidates) ? item.candidates.slice() : [];
         const job = { key: key, kind: kind, postId: itemPid, index: index, name: name, dir: dir, entry: entry, candidates: cands };
@@ -3704,20 +3716,17 @@
   
   function tkZipName(opts) {
     const o = isObj(opts) ? opts : {};
-    const tagRaw = o.siteTag !== undefined && o.siteTag !== null && String(o.siteTag).trim() !== '' ? String(o.siteTag) : 'Site';
-    const tag = cleanThreadTitle(safeOuterName(tagRaw).replace(/^@+/, '')) || 'Site';
-    const handleRaw = o.handle !== undefined && o.handle !== null ? String(o.handle).replace(/^@+/, '') : '';
+    const handleRaw = o.handle !== undefined && o.handle !== null ? String(o.handle).trim().replace(/^@+/, '') : '';
     const handle = cleanThreadTitle(safeOuterName(handleRaw)) || '';
     const pidRaw = o.postId !== undefined && o.postId !== null && String(o.postId) !== ''
       ? String(o.postId)
       : (o.id !== undefined && o.id !== null ? String(o.id) : '');
     const target = cleanThreadTitle(safeOuterName(pidRaw)) || '';
-    let inner = 'media';
-    if (handle && target) inner = '@' + handle + ' - ' + target;
-    else if (handle) inner = '@' + handle + ' - media';
-    else if (target) inner = target;
-    let base = safeOuterName('[' + tag + '] ' + inner).slice(0, 146).trim();
-    if (!base) base = '[Site] media';
+    let base = 'TikTok';
+    if (handle && target) base = '@' + handle + ' - ' + target + ' - TikTok';
+    else if (handle) base = '@' + handle + ' - TikTok';
+    else if (target) base = target + ' - TikTok';
+    base = safeOuterName(base).slice(0, 146).trim() || 'TikTok';
     return { zipName: base + '.zip' };
   }
   /* ==== runtime guard ==== */
@@ -14735,13 +14744,6 @@
     return { entries: entries, items: items };
   }
 
-  function tkUiSiteTag() {
-    try {
-      if (typeof siteTagFromHost === 'function' && typeof location !== 'undefined') return siteTagFromHost(location.hostname);
-    } catch (e) { /* ignore */ }
-    return 'Site';
-  }
-
   function tkUiDetailUrl(it) {
     if (!it) return '';
     if (it.kind === 'video') {
@@ -15221,9 +15223,9 @@
     const route = tkHub.route || {};
     const handle = (tkHub.profile && tkHub.profile.handle) || route.handle || '';
     const postId = (route.kind === 'post' || route.kind === 'embed') ? (route.postId || '') : '';
-    const siteTag = tkUiSiteTag();
-    const plan = tkBuildDownloadJobs(tkUiHubPosts(), { keys: keys, handle: handle, siteTag: siteTag });
-    const z = tkZipName({ handle: handle, postId: postId, siteTag: siteTag });
+    const groupByPost = tkUiSettings().groupByPost;
+    const plan = tkBuildDownloadJobs(tkUiHubPosts(), { keys: keys, handle: handle, groupByPost: groupByPost });
+    const z = tkZipName({ handle: handle, postId: postId });
     const zipName = z && z.zipName ? z.zipName : 'media.zip';
     let called = false;
     let engine = '';
