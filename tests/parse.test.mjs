@@ -1,7 +1,8 @@
 // Unit tests for the parse module (src/parse.mjs). Regrouped to mirror the src/ split.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { applyLinkFilters, applyMediaFilters, autoFetchPageLimit, estimateSize, extractDomain, fetchPageList, filterLinks, groupLinkItems, hostKey, orderItems, parseReactionCount, partitionLinks, sortPosts, usagePut, usageRemove } from '../src/parse.mjs';
+import { applyLinkFilters, applyMediaFilters, autoFetchPageLimit, estimateSize, extractDomain, fetchPageList, filterLinks, groupLinkItems, hostKey, normalizeAlbumHosts, orderItems, pageFromPathname, parseReactionCount, partitionLinks, safeDecodeRouteSeg, sortPosts, threadKeyFor, usagePut, usageRemove } from '../src/parse.mjs';
+import { DEFAULT_SETTINGS } from '../src/config.mjs';
 
 
 // ---- parseReactionCount (AC6, live-observed forms) ----
@@ -337,4 +338,57 @@ test('fetchPageList: default walks 1..limit; newestFirst walks the newest limit 
   assert.deepEqual(fetchPageList(1, 0, true), [1]);
   assert.deepEqual(fetchPageList(0, 3, true), []);
   assert.deepEqual(fetchPageList(-1, 3, false), []);
+});
+
+// ---- SPEC-02: thread identity, route decode/page, album-host normalization ----
+test('threadKeyFor: stable for same parts; differs by origin, base, prefix, id; delimiter-safe', () => {
+  const base = ['https://example.test:8443', '/forumA', 'threads', '777'];
+  const k = threadKeyFor(...base);
+  assert.equal(threadKeyFor(...base), k);
+  assert.notEqual(threadKeyFor('https://other.test:8443', '/forumA', 'threads', '777'), k);
+  assert.notEqual(threadKeyFor('http://example.test:8443', '/forumA', 'threads', '777'), k);
+  assert.notEqual(threadKeyFor('https://example.test:8443', '/forumB', 'threads', '777'), k);
+  assert.notEqual(threadKeyFor('https://example.test:8443', '/forumA', 't', '777'), k);
+  assert.notEqual(threadKeyFor('https://example.test:8443', '/forumA', 'threads', '778'), k);
+  // components cannot bleed into each other through delimiter text
+  assert.notEqual(threadKeyFor('https://a.test', '/x|y', 'threads', '1'), threadKeyFor('https://a.test', '/x', 'y|threads', '1'));
+});
+
+test('safeDecodeRouteSeg: decodes valid escapes, returns raw segment on malformed encoding', () => {
+  assert.equal(safeDecodeRouteSeg('slug%20one.123'), 'slug one.123');
+  assert.equal(safeDecodeRouteSeg('%E2%9C%93.1'), '✓.1');
+  assert.equal(safeDecodeRouteSeg('foo%ZZ.1'), 'foo%ZZ.1');
+  assert.equal(safeDecodeRouteSeg('%E0%A4%A.1'), '%E0%A4%A.1');
+  assert.equal(safeDecodeRouteSeg(''), '');
+  assert.equal(safeDecodeRouteSeg(null), '');
+});
+
+test('pageFromPathname: only terminal /page-N counts; slug text is page 1', () => {
+  assert.equal(pageFromPathname('/threads/777/'), 1);
+  assert.equal(pageFromPathname('/threads/777/page-2'), 2);
+  assert.equal(pageFromPathname('/threads/777/page-2/'), 2);
+  assert.equal(pageFromPathname('/forumA/threads/777/page-12/'), 12);
+  assert.equal(pageFromPathname('/threads/page-2-title.123'), 1);
+  assert.equal(pageFromPathname('/threads/page-2-title.123/'), 1);
+  assert.equal(pageFromPathname('/threads/777/page-2-title'), 1);
+  assert.equal(pageFromPathname('/threads/777/page-2/extra'), 1);
+  assert.equal(pageFromPathname('/threads/777/page-2?x=1'), 1);
+  assert.equal(pageFromPathname(''), 1);
+  assert.equal(pageFromPathname(null), 1);
+});
+
+test('normalizeAlbumHosts: blank/absent -> defaults, none -> [], case/wildcard/dupes normalized', () => {
+  const defaults = DEFAULT_SETTINGS.albumHosts.slice();
+  assert.deepEqual(normalizeAlbumHosts(undefined), defaults);
+  assert.deepEqual(normalizeAlbumHosts(null), defaults);
+  assert.deepEqual(normalizeAlbumHosts(''), defaults);
+  assert.deepEqual(normalizeAlbumHosts('   '), defaults);
+  assert.deepEqual(normalizeAlbumHosts('none'), []);
+  assert.deepEqual(normalizeAlbumHosts('  NONE  '), []);
+  assert.deepEqual(normalizeAlbumHosts(['none']), []);
+  assert.deepEqual(normalizeAlbumHosts(['None', 'example.org']), []);
+  assert.deepEqual(normalizeAlbumHosts([]), []); // saved opt-out shape
+  assert.deepEqual(normalizeAlbumHosts('Example.COM, example.org'), ['example.com', 'example.org']);
+  assert.deepEqual(normalizeAlbumHosts(['*.Example.COM', 'example.com', 'ab']), ['example.com']);
+  assert.deepEqual(normalizeAlbumHosts('ab'), defaults); // invalid-only = blank
 });
