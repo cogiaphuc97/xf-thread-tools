@@ -3066,17 +3066,17 @@
     let obj = input;
     if (typeof input === 'string') {
       const s = input.trim();
-      if (!s) return { posts: [], user: null, state: 'empty', hasMore: false, rawStatus: null };
+      if (!s) return { posts: [], user: null, state: 'empty', hasMore: null, hasMoreSeen: false, rawStatus: null };
       try { obj = JSON.parse(s); } catch (e) {
-        return { posts: [], user: null, state: 'error', hasMore: false, rawStatus: null };
+        return { posts: [], user: null, state: 'error', hasMore: null, hasMoreSeen: false, rawStatus: null };
       }
     }
-    if (obj === null || obj === undefined) return { posts: [], user: null, state: 'empty', hasMore: false, rawStatus: null };
+    if (obj === null || obj === undefined) return { posts: [], user: null, state: 'empty', hasMore: null, hasMoreSeen: false, rawStatus: null };
     if (Array.isArray(obj)) {
       addListToAcc(obj, acc);
       return finishRehydration(acc);
     }
-    if (!isObj(obj)) return { posts: [], user: null, state: 'error', hasMore: false, rawStatus: null };
+    if (!isObj(obj)) return { posts: [], user: null, state: 'error', hasMore: null, hasMoreSeen: false, rawStatus: null };
   
     const def = obj.__DEFAULT_SCOPE__;
     if (isObj(def)) {
@@ -3137,16 +3137,16 @@
         state = tkClassifyStatus({ statusCode: st.statusCode, statusMsg: st.statusMsg || acc.statusMsg || '', hasItems: false }).state;
       } else state = 'empty';
     }
-    return { posts: acc.posts, user: acc.user, state: state, hasMore: !!acc.hasMore, rawStatus: acc.rawStatus };
+    return { posts: acc.posts, user: acc.user, state: state, hasMore: acc.hasMoreSeen ? !!acc.hasMore : null, hasMoreSeen: acc.hasMoreSeen, rawStatus: acc.rawStatus };
   }
   
   // ---- item list / detail parsing --------------------------------------------
   function tkParseItemListResponse(obj) {
     let o = obj;
     if (typeof o === 'string') {
-      try { o = JSON.parse(o); } catch (e) { return { posts: [], hasMore: false, cursor: '', state: 'error' }; }
+      try { o = JSON.parse(o); } catch (e) { return { posts: [], hasMore: null, hasMoreSeen: false, cursor: '', state: 'error' }; }
     }
-    if (!isObj(o)) return { posts: [], hasMore: false, cursor: '', state: 'error' };
+    if (!isObj(o)) return { posts: [], hasMore: null, hasMoreSeen: false, cursor: '', state: 'error' };
     const acc = newAcc();
     let root = o;
     const hasRootList = Array.isArray(o.itemList) || Array.isArray(o.item_list) || Array.isArray(o.items);
@@ -3170,21 +3170,21 @@
     else if (acc.badStatus) state = tkClassifyStatus({ statusCode: acc.badStatus.statusCode, statusMsg: acc.badStatus.statusMsg || acc.statusMsg || '', hasItems: false }).state;
     else if (list !== null || acc.okStatus) state = 'empty';
     else state = 'error';
-    return { posts: acc.posts, hasMore: !!acc.hasMore, cursor: acc.cursor, state: state };
+    return { posts: acc.posts, hasMore: acc.hasMoreSeen ? !!acc.hasMore : null, hasMoreSeen: acc.hasMoreSeen, cursor: acc.cursor, state: state };
   }
   
   function tkParseDetailResponse(obj) {
     let o = obj;
     if (typeof o === 'string') {
-      try { o = JSON.parse(o); } catch (e) { return { posts: [], state: 'error' }; }
+      try { o = JSON.parse(o); } catch (e) { return { posts: [], state: 'error', hasMore: null, hasMoreSeen: false }; }
     }
-    if (o === null || o === undefined) return { posts: [], state: 'error' };
+    if (o === null || o === undefined) return { posts: [], state: 'error', hasMore: null, hasMoreSeen: false };
     const acc = newAcc();
     if (Array.isArray(o)) {
       addListToAcc(o, acc);
-      return { posts: acc.posts, state: acc.posts.length ? 'ok' : 'empty' };
+      return { posts: acc.posts, state: acc.posts.length ? 'ok' : 'empty', hasMore: null, hasMoreSeen: false };
     }
-    if (!isObj(o)) return { posts: [], state: 'error' };
+    if (!isObj(o)) return { posts: [], state: 'error', hasMore: null, hasMoreSeen: false };
     noteStatusInfo(acc, o);
     const containers = [o];
     if (isObj(o.data)) containers.push(o.data);
@@ -3194,13 +3194,14 @@
       extractContainer(c, acc);
     }
     extractItemEntry(o, acc);
-    if (acc.posts.length > 0) return { posts: acc.posts, state: 'ok' };
+    const more = { hasMore: acc.hasMoreSeen ? !!acc.hasMore : null, hasMoreSeen: acc.hasMoreSeen };
+    if (acc.posts.length > 0) return Object.assign({ posts: acc.posts, state: 'ok' }, more);
     const st = acc.badStatus || acc.okStatus;
     if (st) {
       const state = tkClassifyStatus({ statusCode: st.statusCode, statusMsg: st.statusMsg || acc.statusMsg || '', hasItems: false }).state;
-      return { posts: [], state: state };
+      return Object.assign({ posts: [], state: state }, more);
     }
-    return { posts: [], state: 'empty' };
+    return Object.assign({ posts: [], state: 'empty' }, more);
   }
   
   // ---- status classification --------------------------------------------------
@@ -3369,32 +3370,73 @@
     return stableSortCands(out);
   }
   
+  function imageMarkerTier(url, explicitOriginal) {
+    if (explicitOriginal) return 2;
+    const s = String(url || '').toLowerCase();
+    if (/(^|[\/_.-])(orig|original|origin|raw)([\/_.?-]|$)/.test(s)) return 2;
+    return 1;
+  }
+  
+  function cmpImageCand(a, b) {
+    const aa = numOr0(a.width) * numOr0(a.height);
+    const ba = numOr0(b.width) * numOr0(b.height);
+    if (aa !== ba) return ba - aa;
+    const at = imageMarkerTier(a.url, a.original);
+    const bt = imageMarkerTier(b.url, b.original);
+    if (at !== bt) return bt - at;
+    return 0;
+  }
+  
+  function collectImageEntries(v, out, ctx) {
+    const cw = ctx && ctx.width ? ctx.width : 0;
+    const ch = ctx && ctx.height ? ctx.height : 0;
+    const corig = !!(ctx && ctx.original);
+    if (typeof v === 'string') {
+      const u = cleanUrl(v);
+      if (u) out.push({ url: u, width: cw, height: ch, original: corig });
+      return;
+    }
+    if (!v) return;
+    if (Array.isArray(v)) {
+      for (const x of v) collectImageEntries(x, out, ctx);
+      return;
+    }
+    if (!isObj(v)) return;
+    const wRaw = v.width !== undefined ? v.width : (v.Width !== undefined ? v.Width : (v.w !== undefined ? v.w : cw));
+    const hRaw = v.height !== undefined ? v.height : (v.Height !== undefined ? v.Height : (v.h !== undefined ? v.h : ch));
+    const w = numOr0(wRaw) || cw;
+    const h = numOr0(hRaw) || ch;
+    const q = String(v.quality || v.role || v.type || '').toLowerCase();
+    const orig = v.isOriginal === true || v.original === true || v.is_original === true
+      || /^(orig|original|origin|source|high|hd)$/.test(q) || corig;
+    const next = { width: w, height: h, original: orig };
+    for (const k of ['src', 'url', 'Url', 'uri', 'Uri']) {
+      if (typeof v[k] === 'string') collectImageEntries(v[k], out, next);
+    }
+    for (const k of ['UrlList', 'urlList', 'url_list', 'urls', 'Urls', 'imageURL', 'ImageURL']) {
+      if (v[k] !== undefined) collectImageEntries(v[k], out, next);
+    }
+  }
+  
   function extractImageCandidates(img) {
-    const out = [];
-    const seen = new Set();
     const iu = img.imageURL !== undefined ? img.imageURL
       : (img.image_url !== undefined ? img.image_url
         : (img.ImageURL !== undefined ? img.ImageURL : undefined));
-    const rawUrls = [];
-    if (typeof iu === 'string') {
-      const u = cleanUrl(iu);
-      if (u) rawUrls.push(u);
-    } else if (isObj(iu)) {
-      if (iu.urlList !== undefined) collectUrlStrings(iu.urlList, rawUrls);
-      if (iu.UrlList !== undefined) collectUrlStrings(iu.UrlList, rawUrls);
-      if (iu.url_list !== undefined) collectUrlStrings(iu.url_list, rawUrls);
-      for (const k of ['url', 'Url', 'src', 'uri', 'Uri']) if (iu[k] !== undefined) collectUrlStrings(iu[k], rawUrls);
-    }
-    if (img.urlList !== undefined) collectUrlStrings(img.urlList, rawUrls);
-    if (img.UrlList !== undefined) collectUrlStrings(img.UrlList, rawUrls);
-    if (img.url_list !== undefined) collectUrlStrings(img.url_list, rawUrls);
     const iw = numOr0(img.width !== undefined ? img.width : (isObj(iu) ? (iu.width !== undefined ? iu.width : iu.Width) : 0));
     const ih = numOr0(img.height !== undefined ? img.height : (isObj(iu) ? (iu.height !== undefined ? iu.height : iu.Height) : 0));
-    for (const raws of rawUrls) {
-      const u = cleanUrl(raws);
-      if (!u || seen.has(u)) continue;
-      seen.add(u);
-      out.push({ url: u, width: iw, height: ih, bitrate: 0, codec: '', size: 0, source: 'image' });
+    const raw = [];
+    if (iu !== undefined) collectImageEntries(iu, raw, { width: iw, height: ih, original: false });
+    for (const k of ['urlList', 'UrlList', 'url_list']) {
+      if (img[k] !== undefined) collectImageEntries(img[k], raw, { width: iw, height: ih, original: false });
+    }
+    const ordered = raw.map((e, i) => ({ e: e, i: i })).sort((x, y) => cmpImageCand(x.e, y.e) || (x.i - y.i));
+    const out = [];
+    const seen = new Set();
+    for (const x of ordered) {
+      const e = x.e;
+      if (!e.url || seen.has(e.url)) continue;
+      seen.add(e.url);
+      out.push({ url: e.url, width: e.width, height: e.height, bitrate: 0, codec: '', size: 0, source: 'image', original: !!e.original });
     }
     return out;
   }
@@ -5554,7 +5596,7 @@
   #xft-viewer.xft-vclose{animation:xft-out var(--xft-dur-fast) var(--xft-ease-in) both}
   .xft-viewer-bar{display:flex;gap:var(--xft-sp-4);align-items:center;color:hsl(var(--xft-c-on-scrim));font-size:var(--xft-fs-xs);height:var(--xft-size-xl);flex:none;white-space:nowrap;max-width:98vw;overflow-x:auto;overflow-y:hidden;scrollbar-width:none;padding:0 var(--xft-sp-5);border:1px solid hsl(var(--xft-c-on-scrim)/.12);border-radius:var(--xft-r-lg);background:hsl(var(--xft-c-on-scrim)/.06);box-shadow:var(--xft-elev-2)}
   .xft-viewer-bar>span:first-child{font-family:var(--xft-font-mono);font-size:var(--xft-fs-2xs);color:hsl(var(--xft-c-on-scrim)/.7);font-variant-numeric:tabular-nums}
-  .xft-viewer-bar>span:nth-child(2){flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;font-family:var(--xft-font-mono);font-size:var(--xft-fs-2xs)}
+  .xft-viewer-bar>span:first-child{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;font-family:var(--xft-font-mono);font-size:var(--xft-fs-2xs)}
   #xft-viewer .xft-btn{height:var(--xft-size-md);padding:0 var(--xft-sp-4);border-radius:var(--xft-r-sm);background:hsl(var(--xft-c-on-scrim)/.14);color:hsl(var(--xft-c-on-scrim));border:1px solid hsl(var(--xft-c-on-scrim)/.2);box-shadow:none;font-size:var(--xft-fs-2xs);gap:var(--xft-sp-3)}
   #xft-viewer .xft-btn:hover{background:hsl(var(--xft-c-on-scrim)/.24);color:hsl(var(--xft-c-on-scrim))}
   #xft-viewer .xft-btn:disabled{opacity:.4}
@@ -5650,6 +5692,7 @@
      (or the neutral fixture marker) are hidden, and never any #xft-* node. The
      root attribute also restores page scroll when the host locked body/html. */
   html[data-xft-tk-nowall="1"] [data-xft-tk-login="1"]:not([id^="xft-"]),
+  html[data-xft-tk-nowall="1"] [data-xft-tk-hide="1"]:not([id^="xft-"]){display:none!important}
   html[data-xft-tk-nowall="1"] [role="dialog"][aria-modal="true"]:has(form input[type="password"]):not([id^="xft-"]),
   html[data-xft-tk-nowall="1"] [role="dialog"][aria-modal="true"]:has(form input[name="username"]):not([id^="xft-"]),
   html[data-xft-tk-nowall="1"] [role="dialog"][aria-modal="true"]:has(form input[autocomplete="username"]):not([id^="xft-"]){display:none!important}
@@ -5736,7 +5779,6 @@
       // Non-XF pages (TikTok shell) boot the same main() scope: fall back to an
       // empty route instead of aborting, so no top-level XF code dereferences
       // null. On XF thread routes the inferred values are unchanged.
-      const xfRouteOk = !!foundRoute;
       const route = foundRoute || { prefix: '', seg: '', id: '', base: '' };
       const threadId = route.id;
       // basePath '' = auto: page-walk URLs reuse the subpath the thread was
@@ -9606,7 +9648,7 @@
   }
 
   // test hook: the result parser against a real search page (read at call time)
-  if (typeof window !== 'undefined') {
+  if (typeof window !== 'undefined' && typeof XFT_PAGE !== 'undefined' && XFT_PAGE === 'xf') {
     window.__XFT_SUKEBEI_FOR_TESTS = { parse: (text) => sukParseRows(new DOMParser().parseFromString(text, 'text/html')) };
   }
 
@@ -12035,12 +12077,14 @@
           GM_setValue(AI_CHAT_KEY, trimAiChatStore(store));
         } catch (e) { /* GM storage unavailable: keep session memory */ }
       }
-      (function aiRestoreChat() {
-        const store = aiLoadStore();
-        if (Object.prototype.hasOwnProperty.call(store, threadKey) && store[threadKey] && Array.isArray(store[threadKey].msgs)) {
-          aiChat.msgs = trimAiHistory(store[threadKey].msgs);
-        }
-      })();
+      if (typeof XFT_PAGE !== 'undefined' && XFT_PAGE === 'xf') {
+        (function aiRestoreChat() {
+          const store = aiLoadStore();
+          if (Object.prototype.hasOwnProperty.call(store, threadKey) && store[threadKey] && Array.isArray(store[threadKey].msgs)) {
+            aiChat.msgs = trimAiHistory(store[threadKey].msgs);
+          }
+        })();
+      }
 
       function aiCfgReady() {
         return !!settings.aiModel && !(settings.aiProvider === 'openai' && !settings.aiKey);
@@ -13007,6 +13051,7 @@
       scannedPosts: 0,
       scannedItems: 0,
       hasMore: true,
+      hasMoreSeen: false,
       capReached: false
     },
     version: 0
@@ -13029,6 +13074,10 @@
   const TK_SCAN_SETTLE_MS = 250;
   const TK_SCAN_FALLBACK_DELAY_MS = 1200;
   const TK_SCAN_FALLBACK_MAX = 200;
+  const TK_SCAN_DEADLINE_MS = 10 * 60 * 1000;
+  const TK_SCAN_FALLBACK_DEADLINE_MS = 5 * 60 * 1000;
+  let tkScanDeadlineMs = TK_SCAN_DEADLINE_MS;
+  let tkScanFallbackDeadlineMs = TK_SCAN_FALLBACK_DEADLINE_MS;
   const TK_SCAN_NOTICES = {
     login: 'Login required for this content',
     private: 'Private content',
@@ -13129,7 +13178,7 @@
     }
     const beforeSig = tkScanPostsSig(existing);
     let merged = tkMergePosts(existing, incoming);
-    if (tkHub.scan.state === 'scanning' && tkScanMaxPosts > 0 && merged.length > tkScanMaxPosts) {
+    if (tkScanMaxPosts > 0 && merged.length > tkScanMaxPosts) {
       merged = merged.slice(0, tkScanMaxPosts);
     }
     tkHub.posts.clear();
@@ -13184,6 +13233,7 @@
         id: info.postId,
         handle: info.handle || tkHub.route.handle || '',
         createTime: 0,
+        mediaKind: info.mediaKind || '',
         items: []
       });
     }
@@ -13323,6 +13373,37 @@
     return true;
   }
 
+  function tkScanInCaptureState() {
+    const st = tkHub.scan.state;
+    return st === 'scanning' || st === 'idle';
+  }
+
+  function tkScanTrimPostsToCap() {
+    if (!(tkScanMaxPosts > 0) || tkHub.order.length <= tkScanMaxPosts) return false;
+    const keep = tkHub.order.slice(0, tkScanMaxPosts);
+    const next = new Map();
+    for (let i = 0; i < keep.length; i++) {
+      const p = tkHub.posts.get(keep[i]);
+      if (p) next.set(keep[i], p);
+    }
+    tkHub.posts.clear();
+    let changed = false;
+    tkHub.order = [];
+    for (let i = 0; i < keep.length; i++) {
+      const p = next.get(keep[i]);
+      if (!p) continue;
+      tkHub.posts.set(keep[i], p);
+      tkHub.order.push(keep[i]);
+    }
+    if (tkHub.order.length !== keep.length) changed = true;
+    tkScanSyncCounts();
+    return true;
+  }
+
+  function tkScanLoadMaxPosts() {
+    try { tkScanMaxPosts = tkSettings(readStore(TK_SETTINGS_KEY, {})).maxPosts; } catch (e) { tkScanMaxPosts = 0; }
+  }
+
   function tkScanUpdateAfterIngest() {
     let changed = false;
     tkScanSyncCounts();
@@ -13340,6 +13421,7 @@
   function tkScanIngestJson(obj, sourceMeta, gen) {
     try {
       if (gen !== undefined && gen !== null && gen !== tkScanGen) return false;
+      if (!tkScanInCaptureState()) return false;
       let data = obj;
       if (typeof data === 'string') {
         const s = data.trim();
@@ -13356,11 +13438,11 @@
       const closeEnough = tkScanRecognizedJson(data);
       const cls = tkScanClassifyRaw(data, httpStatus);
       if (cls.state === 'login' || cls.state === 'private' || cls.state === 'challenge' || cls.state === 'rate') {
-        if (closeEnough || data.kind || data.private || data.challenge || data.rateLimited
-            || data.redirectedToLogin || data.loginRequired) {
+        if (closeEnough || tkHub.scan.state === 'scanning') {
           tkScanPauseGated(cls.state);
           return true;
         }
+        return false;
       }
       if (cls.state === 'error') {
         if (closeEnough) { tkScanSetError('Response error'); return true; }
@@ -13373,10 +13455,11 @@
       const parsedPosts = tkMergePosts(listRes.posts, detRes.posts);
       let changed = false;
       if (parsedPosts.length) changed = tkScanApplyPosts(parsedPosts, meta) || changed;
-      if (tkScanHasListArray(data)) {
+      if (listRes.hasMoreSeen) {
         const hm = !!listRes.hasMore;
-        if (tkHub.scan.hasMore !== hm) {
+        if (tkHub.scan.hasMore !== hm || tkHub.scan.hasMoreSeen !== true) {
           tkHub.scan.hasMore = hm;
+          tkHub.scan.hasMoreSeen = true;
           changed = true;
         }
       }
@@ -13390,6 +13473,7 @@
 
   function tkScanNoteHttpStatus(status, gen) {
     if (gen !== undefined && gen !== null && gen !== tkScanGen) return;
+    if (!tkScanInCaptureState()) return;
     const st = Number(status) || 0;
     if (!st) return;
     const cls = tkClassifyStatus({ httpStatus: st });
@@ -13465,19 +13549,76 @@
     return String(ct || '').toLowerCase().indexOf('json') >= 0;
   }
 
-  function tkScanOnFetchResponse(res, urlHint, gen) {
+  function tkScanReadBoundedText(copy, maxBytes, allowTextFallback, cb) {
+    let done = false;
+    const finish = function (text) {
+      if (done) return;
+      done = true;
+      try { cb(text); } catch (e) { /* ignore */ }
+    };
+    try {
+      const body = copy && copy.body;
+      if (body && typeof body.getReader === 'function' && typeof TextDecoder === 'function') {
+        const reader = body.getReader();
+        const dec = new TextDecoder('utf-8');
+        let total = 0;
+        let text = '';
+        const pump = function () {
+          reader.read().then(function (r) {
+            if (done) { try { reader.cancel(); } catch (e) { /* ignore */ } return; }
+            try {
+              if (!r || r.done) { finish(text + dec.decode()); return; }
+              const chunk = r.value;
+              const n = chunk && chunk.byteLength !== undefined ? chunk.byteLength : (chunk && chunk.length) || 0;
+              if (total + n > maxBytes) {
+                done = true;
+                try { reader.cancel(); } catch (e) { /* ignore */ }
+                try { cb(null); } catch (e) { /* ignore */ }
+                return;
+              }
+              total += n;
+              if (typeof chunk === 'string') text += chunk;
+              else text += dec.decode(chunk, { stream: true });
+              pump();
+            } catch (e) { finish(null); }
+          }, function () { finish(null); });
+        };
+        pump();
+        return;
+      }
+    } catch (e) { /* fall through */ }
+    if (allowTextFallback && copy && typeof copy.text === 'function') {
+      try {
+        const pr = copy.text();
+        if (pr && typeof pr.then === 'function') {
+          pr.then(function (text) {
+            if (typeof text !== 'string' || text.length > maxBytes) { finish(null); return; }
+            finish(text);
+          }, function () { finish(null); });
+          return;
+        }
+      } catch (e) { /* ignore */ }
+    }
+    finish(null);
+  }
+
+  function tkScanOnFetchResponse(res, urlHint, gen, reqMeta) {
     if (!res || typeof res !== 'object') return;
     if (gen !== undefined && gen !== null && gen !== tkScanGen) return;
+    if (reqMeta && reqMeta.active === false) return;
+    if (!tkScanInCaptureState()) return;
     let url = '';
     try { url = res.url || tkScanAbsUrl(urlHint); } catch (e) { url = ''; }
     if (!tkScanSameOrigin(url)) return;
     const status = Number(res.status) || 0;
     const ct = tkScanHeader(res, 'content-type');
-    if (!(status >= 200 && status < 300)) {
-      if (tkScanIsJsonCt(ct)) tkScanNoteHttpStatus(status, gen);
-      return;
-    }
     if (!tkScanIsJsonCt(ct)) return;
+    const ok = status >= 200 && status < 300;
+    const reqScanning = !!(reqMeta && reqMeta.scanning);
+    if (!ok) {
+      if (reqScanning) { tkScanNoteHttpStatus(status, gen); return; }
+      if (tkHub.scan.state !== 'idle') return;
+    }
     const lenHeader = tkScanHeader(res, 'content-length');
     if (lenHeader) {
       const n = Number(lenHeader);
@@ -13486,24 +13627,45 @@
     if (typeof res.clone !== 'function') return;
     let copy;
     try { copy = res.clone(); } catch (e) { return; }
+    tkScanReadBoundedText(copy, TK_SCAN_JSON_MAX, !!lenHeader, function (text) {
+      try {
+        if (gen !== undefined && gen !== null && gen !== tkScanGen) return;
+        if (!tkScanInCaptureState()) return;
+        if (typeof text !== 'string' || !text) return;
+        let obj;
+        try { obj = JSON.parse(text); } catch (e) { return; }
+        if (!ok) {
+          if (tkHub.scan.state === 'scanning' || tkScanRecognizedJson(obj)) tkScanNoteHttpStatus(status, gen);
+          return;
+        }
+        tkScanIngestJson(obj, { source: 'fetch', url: url, httpStatus: status }, gen);
+      } catch (e) { /* capture errors never touch the page */ }
+    });
+  }
+
+  function tkScanXhrJsonBounded(xhr) {
+    const rt = xhr.responseType;
+    if (rt === 'json') {
+      return xhr.response && typeof xhr.response === 'object' ? xhr.response : null;
+    }
+    if (rt && rt !== 'text') return null;
+    let text;
+    try { text = xhr.responseText; } catch (e) { return null; }
+    if (typeof text !== 'string' || !text) return null;
+    if (text.length > TK_SCAN_JSON_MAX) return null;
     try {
-      const pr = copy.text();
-      if (!pr || typeof pr.then !== 'function') return;
-      pr.then(function (text) {
-        try {
-          if (typeof text !== 'string' || text.length > TK_SCAN_JSON_MAX) return;
-          if (gen !== undefined && gen !== null && gen !== tkScanGen) return;
-          let obj;
-          try { obj = JSON.parse(text); } catch (e) { return; }
-          tkScanIngestJson(obj, { source: 'fetch', url: url, httpStatus: status }, gen);
-        } catch (e) { /* capture errors never touch the page */ }
-      }, function () {});
+      if (typeof TextEncoder !== 'undefined' && text.length > (TK_SCAN_JSON_MAX / 4)) {
+        if (new TextEncoder().encode(text).length > TK_SCAN_JSON_MAX) return null;
+      }
     } catch (e) { /* ignore */ }
+    try { return JSON.parse(text); } catch (e) { return null; }
   }
 
   function tkScanOnXhrLoad(xhr, meta) {
     try {
       if (!meta || (meta.gen !== undefined && meta.gen !== null && meta.gen !== tkScanGen)) return;
+      if (meta.active === false) return;
+      if (!tkScanInCaptureState()) return;
       let url = meta.url || '';
       if (!url) {
         try { url = xhr.responseURL ? tkScanAbsUrl(xhr.responseURL) : ''; } catch (e) { url = ''; }
@@ -13512,29 +13674,23 @@
       const status = Number(xhr.status) || 0;
       let ct = '';
       try { ct = xhr.getResponseHeader('content-type') || ''; } catch (e) { ct = ''; }
-      if (!(status >= 200 && status < 300)) {
-        if (tkScanIsJsonCt(ct)) tkScanNoteHttpStatus(status, meta.gen);
+      if (!tkScanIsJsonCt(ct)) return;
+      const ok = status >= 200 && status < 300;
+      const reqScanning = !!meta.scanning;
+      if (!ok) {
+        if (reqScanning) { tkScanNoteHttpStatus(status, meta.gen); return; }
+        if (tkHub.scan.state !== 'idle') return;
+        const objErr = tkScanXhrJsonBounded(xhr);
+        if (objErr && tkScanInCaptureState() && tkScanRecognizedJson(objErr)) tkScanNoteHttpStatus(status, meta.gen);
         return;
       }
-      if (!tkScanIsJsonCt(ct)) return;
       let cl = '';
       try { cl = xhr.getResponseHeader('content-length') || ''; } catch (e) { cl = ''; }
       if (cl) {
         const n = Number(cl);
         if (Number.isFinite(n) && n > TK_SCAN_JSON_MAX) return;
       }
-      const rt = xhr.responseType;
-      let obj = null;
-      if (rt === 'json') {
-        obj = xhr.response;
-      } else if (!rt || rt === 'text') {
-        let text;
-        try { text = xhr.responseText; } catch (e) { return; }
-        if (typeof text !== 'string' || text.length > TK_SCAN_JSON_MAX) return;
-        try { obj = JSON.parse(text); } catch (e) { return; }
-      } else {
-        return;
-      }
+      const obj = tkScanXhrJsonBounded(xhr);
       if (!obj || typeof obj !== 'object') return;
       tkScanIngestJson(obj, { source: 'xhr', url: url, httpStatus: status }, meta.gen);
     } catch (e) { /* ignore */ }
@@ -13548,13 +13704,14 @@
       const self = this;
       const args = arguments;
       const reqGen = tkScanGen;
+      const reqMeta = { scanning: tkHub.scan.state === 'scanning', active: tkScanInCaptureState() };
       let urlHint = '';
       try { urlHint = tkScanUrlOf(args[0]); } catch (e) { urlHint = ''; }
       const p = orig.apply(self, args);
       try {
-        if (p && typeof p.then === 'function') {
+        if (reqMeta.active && p && typeof p.then === 'function') {
           p.then(function (res) {
-            try { tkScanOnFetchResponse(res, urlHint, reqGen); } catch (e) { /* ignore */ }
+            try { tkScanOnFetchResponse(res, urlHint, reqGen, reqMeta); } catch (e) { /* ignore */ }
           }, function () { /* swallow rejection branch only in our copy */ });
         }
       } catch (e) { /* ignore */ }
@@ -13583,14 +13740,18 @@
     const listenKey = '__xftTkScanListen';
     proto.open = function (method, url) {
       try {
-        this[metaKey] = { url: tkScanAbsUrl(tkScanUrlOf(url)), gen: tkScanGen };
+        this[metaKey] = { url: tkScanAbsUrl(tkScanUrlOf(url)), gen: tkScanGen, scanning: false, active: false };
       } catch (e) { /* ignore */ }
       return origOpen.apply(this, arguments);
     };
     proto.send = function () {
       try {
         const xhr = this;
-        if (xhr[metaKey]) xhr[metaKey].gen = tkScanGen;
+        if (xhr[metaKey]) {
+          xhr[metaKey].gen = tkScanGen;
+          xhr[metaKey].scanning = tkHub.scan.state === 'scanning';
+          xhr[metaKey].active = tkScanInCaptureState();
+        }
         if (!xhr[listenKey]) {
           xhr[listenKey] = true;
           if (typeof xhr.addEventListener === 'function') {
@@ -13688,9 +13849,10 @@
           gate = 'error';
         }
       }
-      if (tkHub.route.kind === 'profile' && r.hasMore !== undefined) {
-        if (tkHub.scan.hasMore !== !!r.hasMore) {
+      if (tkHub.route.kind === 'profile' && r.hasMoreSeen) {
+        if (tkHub.scan.hasMore !== !!r.hasMore || tkHub.scan.hasMoreSeen !== true) {
           tkHub.scan.hasMore = !!r.hasMore;
+          tkHub.scan.hasMoreSeen = true;
           changed = true;
         }
       }
@@ -13713,9 +13875,12 @@
     tkHub.scan.scannedPosts = 0;
     tkHub.scan.scannedItems = 0;
     tkHub.scan.hasMore = true;
+    tkHub.scan.hasMoreSeen = false;
     tkHub.scan.capReached = false;
+    tkScanLoadMaxPosts();
     tkScanRouteKeyCur = tkScanRouteKey(tkHub.route);
     const parsed = tkScanParseSsr(mode);
+    tkScanTrimPostsToCap();
     if (mode !== 'reset' && parsed.gate) {
       const k = parsed.gate;
       tkHub.scan.state = k === 'error' ? 'error' : 'paused';
@@ -13761,7 +13926,9 @@
     tkHub.profile.secUid = '';
     tkScanRouteKeyCur = tkScanRouteKey(tkHub.route);
     tkScanInited = true;
+    tkScanLoadMaxPosts();
     const parsed = tkScanParseSsr('init');
+    tkScanTrimPostsToCap();
     if (parsed.gate) {
       const k = parsed.gate;
       tkHub.scan.state = k === 'error' ? 'error' : 'paused';
@@ -13854,9 +14021,29 @@
     tkScanSetTimer(gen, delay, function () { tkScanStep(gen); });
   }
 
+  function tkScanDeadlineReached(session) {
+    if (!session) return false;
+    const now = Date.now();
+    if (session.detailPhase) {
+      const base = session.detailStartedAt || session.startedAt || now;
+      return tkScanFallbackDeadlineMs > 0 && now - base >= tkScanFallbackDeadlineMs;
+    }
+    return tkScanDeadlineMs > 0 && session.startedAt > 0 && now - session.startedAt >= tkScanDeadlineMs;
+  }
+
+  function tkScanTimeout(gen) {
+    if (gen !== tkScanGen || !tkScanSession) return;
+    tkHub.scan.state = 'done';
+    tkHub.scan.errorKind = '';
+    tkHub.scan.notice = 'Scan time limit reached';
+    tkScanCancelRun();
+    tkHubEmit();
+  }
+
   function tkScanStep(gen) {
     if (gen !== tkScanGen || !tkScanSession || tkHub.scan.state !== 'scanning') return;
     const session = tkScanSession;
+    if (tkScanDeadlineReached(session)) { tkScanTimeout(gen); return; }
     if (session.detailPhase) {
       tkScanFallbackTick(gen);
       return;
@@ -13897,6 +14084,7 @@
     const startedAt = Date.now();
     const poll = function () {
       if (gen !== tkScanGen || !tkScanSession || tkHub.scan.state !== 'scanning') return;
+      if (tkScanDeadlineReached(session)) { tkScanTimeout(gen); return; }
       const elapsed = Date.now() - startedAt;
       const changed = tkHub.version !== v0;
       if (changed) {
@@ -13985,6 +14173,7 @@
     if (gen !== tkScanGen || !tkScanSession || tkHub.scan.state !== 'scanning') return;
     const session = tkScanSession;
     if (!session.detailPhase) return;
+    if (tkScanDeadlineReached(session)) { tkScanTimeout(gen); return; }
     if (!session.detailQueue || session.detailIndex >= session.detailQueue.length) {
       session.detailPhase = false;
       tkScanFinish(gen);
@@ -14002,7 +14191,13 @@
     session.detailIndex += 1;
     session.detailLastAt = Date.now();
     const handle = tkHub.profile.handle || tkHub.route.handle || '';
-    const kind = tkScanPostKindFromDom(id) || (tkHub.route.mediaKind || 'video');
+    let kind = '';
+    try {
+      const ph = tkHub.posts.get(String(id));
+      if (ph && ph.mediaKind) kind = String(ph.mediaKind);
+    } catch (e) { kind = ''; }
+    if (!kind) kind = tkScanPostKindFromDom(id);
+    if (!kind) kind = tkHub.route.mediaKind || 'video';
     const path = '/@' + encodeURIComponent(handle) + '/' + kind + '/' + encodeURIComponent(id);
     let url = path;
     try {
@@ -14060,6 +14255,7 @@
       if (placeholders.length) {
         session.detailStartedOnce = true;
         session.detailPhase = true;
+        session.detailStartedAt = Date.now();
         session.detailQueue = placeholders.slice(0, TK_SCAN_FALLBACK_MAX);
         session.detailIndex = 0;
         session.detailLastAt = 0;
@@ -14114,6 +14310,7 @@
         startedAt: Date.now(),
         detailPhase: false,
         detailStartedOnce: false,
+        detailStartedAt: 0,
         detailQueue: null,
         detailIndex: 0,
         detailLastAt: 0,
@@ -14122,6 +14319,7 @@
       };
       tkScanSession = session;
       let changed = false;
+      try { if (tkScanTrimPostsToCap()) changed = true; } catch (e) { /* ignore */ }
       try { if (tkScanAddPlaceholders()) changed = true; } catch (e) { /* ignore */ }
       tkScanSyncCounts();
       if (tkScanCheckCapNow()) {
@@ -14165,7 +14363,7 @@
     try {
       if (typeof window === 'undefined' || typeof location === 'undefined') return;
       if (typeof XFT_PAGE !== 'undefined' && XFT_PAGE !== 'tk') return;
-      if (!/^(localhost|127\.)/.test(String(location.hostname || ''))) return;
+      if (!/^(localhost|127\.0\.0\.1)$/.test(String(location.hostname || ''))) return;
       window.__XFT_TK_SCAN_FOR_TESTS = {
         hub: function () { return tkHub; },
         state: function () { return tkScanSnapshot(); },
@@ -14175,7 +14373,14 @@
         reset: function () { return tkScanReset(); },
         rescan: function () { return tkScanRescan(); },
         capture: function (objOrText) { return tkScanCaptureSynthetic(objOrText); },
-        route: function () { return tkScanCopyRoute(tkHub.route); }
+        route: function () { return tkScanCopyRoute(tkHub.route); },
+        config: function (c) {
+          if (!c || typeof c !== 'object') return;
+          const d = Number(c.deadlineMs);
+          if (Number.isFinite(d) && d > 0) tkScanDeadlineMs = Math.floor(d);
+          const f = Number(c.fallbackDeadlineMs);
+          if (Number.isFinite(f) && f > 0) tkScanFallbackDeadlineMs = Math.floor(f);
+        }
       };
     } catch (e) { /* ignore */ }
   }
@@ -14186,7 +14391,7 @@
   // tkUiInit() is called from initTikTok() (rt-tk-boot.js). All elements come
   // from the shared ui* components; no inline style writes, no innerHTML.
 
-  const TK_UI_LOCAL_RE = /^(localhost|127\.)/;
+  const TK_UI_LOCAL_RE = /^(localhost|127\.0\.0\.1)$/;
   const TK_UI_GRID_GAP = 6;
   const TK_UI_HEAD_H = 30;
 
@@ -14305,16 +14510,57 @@
     return false;
   }
 
+  function tkWallMatchesLoginForm(el) {
+    if (!el || !el.getAttribute) return false;
+    if (el.getAttribute('role') !== 'dialog' || el.getAttribute('aria-modal') !== 'true') return false;
+    try {
+      return !!(el.querySelector('form input[type="password"]')
+        || el.querySelector('form input[name="username"]')
+        || el.querySelector('form input[autocomplete="username"]'));
+    } catch (e) { return false; }
+  }
+
+  function tkWallClearMarks() {
+    if (typeof document === 'undefined' || !document.querySelectorAll) return;
+    try {
+      const old = document.querySelectorAll('[data-xft-tk-hide="1"]');
+      for (let i = 0; i < old.length; i++) old[i].removeAttribute('data-xft-tk-hide');
+    } catch (e) { /* ignore */ }
+  }
+
+  function tkWallSyncMarks(matched) {
+    if (typeof document === 'undefined' || !document.querySelectorAll) return;
+    const seen = matched || new Set();
+    try {
+      const old = document.querySelectorAll('[data-xft-tk-hide="1"]');
+      for (let i = 0; i < old.length; i++) {
+        if (!seen.has(old[i])) old[i].removeAttribute('data-xft-tk-hide');
+      }
+      seen.forEach(function (el) {
+        if (el && el.getAttribute && el.getAttribute('data-xft-tk-hide') !== '1') el.setAttribute('data-xft-tk-hide', '1');
+      });
+    } catch (e) { /* ignore */ }
+  }
+
   function tkWallFindOverlays() {
     if (typeof document === 'undefined' || !document.querySelectorAll) return false;
+    const matched = new Set();
+    const add = function (el) { if (el && !tkWallContainsXft(el)) matched.add(el); };
     for (let i = 0; i < TK_WALL_SELECTORS.length; i++) {
       let list;
       try { list = document.querySelectorAll(TK_WALL_SELECTORS[i]); } catch (e) { continue; }
-      for (let j = 0; j < list.length; j++) {
-        if (!tkWallContainsXft(list[j])) return true;
-      }
+      for (let j = 0; j < list.length; j++) add(list[j]);
     }
-    return false;
+    // Fallback when :has() is unsupported: match the same conservative dialog
+    // shape directly and mark it for the attribute-based CSS rule.
+    try {
+      const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+      for (let j = 0; j < dialogs.length; j++) {
+        if (tkWallMatchesLoginForm(dialogs[j])) add(dialogs[j]);
+      }
+    } catch (e) { /* ignore */ }
+    tkWallSyncMarks(matched);
+    return matched.size > 0;
   }
 
   function tkWallSetAttr(on) {
@@ -14323,8 +14569,9 @@
       if (!html) return;
       if (on) {
         if (html.getAttribute('data-xft-tk-nowall') !== '1') html.setAttribute('data-xft-tk-nowall', '1');
-      } else if (html.hasAttribute('data-xft-tk-nowall')) {
-        html.removeAttribute('data-xft-tk-nowall');
+      } else {
+        if (html.hasAttribute('data-xft-tk-nowall')) html.removeAttribute('data-xft-tk-nowall');
+        tkWallClearMarks();
       }
     } catch (e) { /* ignore */ }
   }
@@ -14444,8 +14691,12 @@
       entries.push({ hdr: 'main', postId: String(p.id), count: shown.length });
       for (let j = 0; j < shown.length; j += 4) {
         const chunk = shown.slice(j, j + 4);
-        for (let k = 0; k < chunk.length; k++) items.push(chunk[k]);
-        entries.push({ row: chunk });
+        const idxs = [];
+        for (let k = 0; k < chunk.length; k++) {
+          idxs.push(items.length);
+          items.push(chunk[k]);
+        }
+        entries.push({ row: chunk, idxs: idxs });
       }
     }
     return { entries: entries, items: items };
@@ -14665,15 +14916,47 @@
 
   // ---- viewer -----------------------------------------------------------------
 
-  function tkUiViewerSigFor(items, idx) {
-    const it = items[idx];
+  function tkUiViewerSigFor(it, idx) {
     if (!it) return '';
     const cands = Array.isArray(it.candidates) ? it.candidates : [];
     let cs = '';
-    for (let i = 0; i < cands.length; i++) cs += (cands[i] && cands[i].url ? cands[i].url : '') + ',';
-    const keys = [];
-    for (let i = 0; i < items.length; i++) keys.push(String(items[i].key));
-    return [idx, it.key, it.kind, it.poster || '', cs, keys.join('|')].join('#');
+    for (let i = 0; i < cands.length; i++) {
+      const c = cands[i];
+      cs += (typeof c === 'string' ? c : (c && c.url ? c.url : '')) + ',';
+    }
+    return [idx, it.key, it.kind, it.poster || '', cs].join('#');
+  }
+
+  function tkUiCleanCandUrl(u) {
+    if (typeof u !== 'string') return '';
+    const s = u.trim();
+    if (!s) return '';
+    try {
+      const p = new URL(s);
+      if (p.protocol !== 'http:' && p.protocol !== 'https:') return '';
+      if (p.username || p.password) return '';
+      return s;
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function tkUiCandUsable(c) {
+    if (!c) return false;
+    if (typeof c === 'string') return !!tkUiCleanCandUrl(c);
+    if (typeof c !== 'object') return false;
+    if (!tkUiCleanCandUrl(c.url)) return false;
+    if (c.watermarked === true) return false;
+    if (c.invalid === true || c.unplayable === true) return false;
+    if (c.valid === false || c.valid === 0 || c.playable === false || c.playable === 0) return false;
+    const src = String(c.source || '').toLowerCase();
+    if (src && /watermark|download/.test(src)) return false;
+    return true;
+  }
+
+  function tkUiCandUrl(c) {
+    if (typeof c === 'string') return tkUiCleanCandUrl(c);
+    return c && typeof c === 'object' ? tkUiCleanCandUrl(c.url) : '';
   }
 
   function tkUiCloseViewer(instant) {
@@ -14718,20 +15001,28 @@
     tkUiCloseViewer(true);
     tkUiViewerIndex = i;
     tkUiViewerKey = String(it.key);
-    tkUiViewerSig = tkUiViewerSigFor(tkUiViewerItems, i);
+    tkUiViewerSig = tkUiViewerSigFor(it, i);
 
     const kind = it.kind === 'video' ? 'video' : 'image';
     const cands = [];
     let best = null;
     if (kind === 'video') best = tkPickPreview(it);
     else best = tkPickBestImage(it);
-    tkUiViewerPreviewUrl = best && best.url ? best.url : '';
-    if (best && best.url) cands.push(best.url);
+    const usable = [];
     const list = Array.isArray(it.candidates) ? it.candidates : [];
     for (let ci = 0; ci < list.length; ci++) {
-      const u = list[ci] && list[ci].url;
-      if (u && cands.indexOf(u) < 0) cands.push(u);
+      if (!tkUiCandUsable(list[ci])) continue;
+      const u = tkUiCandUrl(list[ci]);
+      if (u && usable.indexOf(u) < 0) usable.push(u);
     }
+    let bestUrl = '';
+    if (best && tkUiCandUsable(best)) bestUrl = tkUiCandUrl(best);
+    if (bestUrl && cands.indexOf(bestUrl) < 0) cands.push(bestUrl);
+    for (let ci = 0; ci < usable.length; ci++) {
+      if (cands.indexOf(usable[ci]) < 0) cands.push(usable[ci]);
+    }
+    if (!cands.length && bestUrl) cands.push(bestUrl);
+    tkUiViewerPreviewUrl = cands.length ? cands[0] : '';
 
     const v = uiSurface({ kind: 'viewer' });
     const mediaBox = uiMediaFrame({
@@ -14780,12 +15071,11 @@
 
     const pos = i + 1;
     const bar = uiEl({ tag: 'div', className: 'xft-viewer-bar', attrs: { title: 'Arrow keys to browse' } });
-    const infoPos = uiEl({ tag: 'span', children: String(pos) });
-    const infoTxt = uiEl({ tag: 'span', children: String(pos) + '/' + tkUiViewerItems.length + ' · #' + String(it.postId) + ' #' + ((Number(it.index) || 0) + 1) });
+    const infoTxt = uiEl({ tag: 'span', className: 'xft-vpos', children: String(pos) + '/' + tkUiViewerItems.length + ' · #' + String(it.postId) + ' #' + ((Number(it.index) || 0) + 1) });
     const prev = uiButton({ label: 'Prev', icon: 'chevron-left', disabled: i === 0, onClick: function () { tkUiOpenViewerAt(i - 1); } });
     const next = uiButton({ label: 'Next', icon: 'chevron-right', disabled: i === tkUiViewerItems.length - 1, onClick: function () { tkUiOpenViewerAt(i + 1); } });
     const close = uiButton({ label: 'Close', icon: 'x', iconOnly: true, onClick: function () { tkUiCloseViewer(); } });
-    bar.append(infoPos, infoTxt, prev, next, close);
+    bar.append(infoTxt, prev, next, close);
 
     const kids = [bar, stage];
     if (tkUiViewerItems.length > 1) {
@@ -14794,7 +15084,8 @@
       const to = Math.min(tkUiViewerItems.length, i + 16);
       for (let k = from; k < to; k++) {
         const t = tkUiViewerItems[k];
-        const tUrl = t.poster || tkUiDetailUrl(t) || '';
+        const isVideo = t.kind === 'video';
+        const tUrl = t.poster || (isVideo ? '' : (tkUiDetailUrl(t) || ''));
         const thumbKids = [];
         if (tUrl) {
           thumbKids.push(uiEl({
@@ -14802,6 +15093,8 @@
             className: 'xft-ok',
             attrs: { src: tUrl, alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' }
           }));
+        } else if (isVideo) {
+          thumbKids.push(uiEl({ tag: 'span', className: 'xft-tk-ph', children: uiIcon('play') }));
         }
         const th = uiMediaFrame({
           className: 'xft-vthumb' + (k === i ? ' xft-vthumb-active' : ''),
@@ -14843,8 +15136,11 @@
       if (String(items[i].key) === tkUiViewerKey) { idx = i; break; }
     }
     if (idx < 0) { tkUiCloseViewer(true); return; }
-    const sig = tkUiViewerSigFor(items, idx);
-    if (sig === tkUiViewerSig) return;
+    const sig = tkUiViewerSigFor(items[idx], idx);
+    if (sig === tkUiViewerSig) {
+      tkUiViewerItems = items;
+      return;
+    }
     tkUiViewerItems = items;
     tkUiOpenViewerAt(idx);
   }
@@ -14855,7 +15151,7 @@
     try {
       if (typeof tkDlState === 'function') {
         const s = tkDlState();
-        return !!(s && (s.running || s.active));
+        return !!(s && (s.running || s.active || s.zipBusy || s.phase === 'zip'));
       }
     } catch (e) { /* ignore */ }
     return false;
@@ -14900,12 +15196,12 @@
     let engine = '';
     if (TK_UI_LOCAL_RE.test(String(location.hostname || '')) && typeof window !== 'undefined'
         && window.__XFT_TK_DL_STUB_FOR_TESTS && typeof window.__XFT_TK_DL_STUB_FOR_TESTS.start === 'function') {
-      window.__XFT_TK_DL_STUB_FOR_TESTS.start(plan.jobs, { zipName: zipName });
-      called = true;
+      const started = window.__XFT_TK_DL_STUB_FOR_TESTS.start(plan.jobs, { zipName: zipName });
+      called = started !== false;
       engine = 'stub';
     } else if (typeof tkDlInit === 'function' && typeof tkDlStart === 'function') {
-      tkDlStart(plan.jobs, { zipName: zipName });
-      called = true;
+      const started = tkDlStart(plan.jobs, { zipName: zipName });
+      called = started !== false;
       engine = 'engine';
     }
     const res = {
@@ -14916,10 +15212,10 @@
       zipName: zipName,
       called: called,
       engine: engine,
-      error: called ? '' : 'Download engine unavailable'
+      error: called ? '' : 'Download could not start'
     };
     tkUiLastDownload = res;
-    tkUiLocalNotice = called ? ('Queued ' + plan.total + ' file' + (plan.total === 1 ? '' : 's')) : 'Download engine unavailable';
+    tkUiLocalNotice = called ? ('Queued ' + plan.total + ' file' + (plan.total === 1 ? '' : 's')) : 'Download could not start';
     tkUiRenderNote();
     tkUiUpdateDownloadButtons();
     return res;
@@ -15205,9 +15501,9 @@
 
   // ---- test hook --------------------------------------------------------------
 
-  function tkUiSeed(posts) {
-    if (!Array.isArray(posts)) return;
+  function tkUiNormalizeSeedPosts(posts) {
     const normalized = [];
+    if (!Array.isArray(posts)) return normalized;
     for (let i = 0; i < posts.length; i++) {
       const p = posts[i];
       if (!p || typeof p !== 'object') continue;
@@ -15216,6 +15512,25 @@
       else model = tkNormalizeItemStruct(p);
       if (model && model.id !== undefined && model.id !== null) normalized.push(model);
     }
+    return normalized;
+  }
+
+  function tkUiAppendPosts(posts) {
+    const normalized = tkUiNormalizeSeedPosts(posts);
+    if (!normalized.length) return false;
+    for (let i = 0; i < normalized.length; i++) {
+      const id = String(normalized[i].id);
+      if (!tkHub.posts.has(id)) tkHub.order.push(id);
+      tkHub.posts.set(id, normalized[i]);
+    }
+    try { tkScanSyncCounts(); } catch (e) { /* ignore */ }
+    tkHubEmit();
+    return true;
+  }
+
+  function tkUiSeed(posts) {
+    if (!Array.isArray(posts)) return;
+    const normalized = tkUiNormalizeSeedPosts(posts);
     tkHub.posts.clear();
     tkHub.order = [];
     for (let i = 0; i < normalized.length; i++) {
@@ -15247,13 +15562,14 @@
       const it = tkUiViewerItems[tkUiViewerIndex] || null;
       let pv = null;
       if (it) pv = it.kind === 'video' ? tkPickPreview(it) : tkPickBestImage(it);
+      const pvUrl = pv && tkUiCandUsable(pv) ? tkUiCandUrl(pv) : '';
       viewer = {
         open: true,
         index: tkUiViewerIndex,
         key: tkUiViewerKey,
         total: tkUiViewerItems.length,
         kind: it ? it.kind : '',
-        previewUrl: pv && pv.url ? pv.url : tkUiViewerPreviewUrl,
+        previewUrl: pvUrl || tkUiViewerPreviewUrl,
         poster: it ? (it.poster || '') : ''
       };
     }
@@ -15294,6 +15610,7 @@
         close: function () { tkUiSetPanelOpen(false); },
         state: function () { return tkUiState(); },
         seed: function (posts) { tkUiSeed(posts); },
+        append: function (posts) { return tkUiAppendPosts(posts); },
         setSetting: function (obj) { return tkUiSetSetting(obj); },
         clickDownload: function (scope) { return tkUiDownload(scope || 'all'); }
       };
@@ -15382,7 +15699,7 @@
   };
 
   function tkDlIsLocal() {
-    return typeof location !== 'undefined' && /^(localhost|127\.)/.test(String(location.hostname || ''));
+    return typeof location !== 'undefined' && /^(localhost|127\.0\.0\.1)$/.test(String(location.hostname || ''));
   }
 
   function tkDlCfg() {
@@ -15408,6 +15725,20 @@
 
   function tkDlMB(n) {
     return ((Number(n) || 0) / 1048576).toFixed(1) + ' MB';
+  }
+
+  function tkDlCleanUrl(u) {
+    if (typeof u !== 'string') return '';
+    const s = u.trim();
+    if (!s) return '';
+    try {
+      const p = new URL(s);
+      if (p.protocol !== 'http:' && p.protocol !== 'https:') return '';
+      if (p.username || p.password) return '';
+      return s;
+    } catch (e) {
+      return '';
+    }
   }
 
   function tkDlUrlOrigin(url) {
@@ -15466,6 +15797,7 @@
     if (!u8 || !u8.length) return 'empty response';
     const n = Math.min(u8.length, 64);
     let i = 0;
+    if (u8.length >= 3 && u8[0] === 0xef && u8[1] === 0xbb && u8[2] === 0xbf) i = 3;
     while (i < n && (u8[i] === 0x20 || u8[i] === 0x09 || u8[i] === 0x0a || u8[i] === 0x0d)) i++;
     if (i < n && u8[i] === 0x3c) return 'HTML response';
     return '';
@@ -16067,9 +16399,13 @@
         if (setTotal && total > 0) job.total = total;
         const d = Math.max(0, loaded - prev);
         prev = loaded;
-        if (d > 0) {
-          job.loaded = (job.loaded || 0) + d;
-          tkDlSpeedWin.push({ t: performance.now(), b: d });
+        const cur = job.loaded || 0;
+        const cap = job.total > 0 ? job.total : Infinity;
+        const next = Math.min(cap, cur + d);
+        const add = Math.max(0, next - cur);
+        if (add > 0) {
+          job.loaded = next;
+          tkDlSpeedWin.push({ t: performance.now(), b: add });
           tkDlDashTick();
         }
       };
@@ -16146,16 +16482,37 @@
       const plan = dlChunkPlan(total, cfg.chunkParts, cfg.chunkMin);
       if (!plan.length) { done({ why: 'empty response', status: 0, cls: 'perm' }); return; }
       job.total = total;
-      if (plan.length === 1 && r.blob.size === total) {
-        finishSuccess(r.blob, r.headers, 206);
+      job.loaded = Math.min(job.loaded || 0, total);
+      const probeBlob = r.blob;
+      const probeLen = probeBlob ? probeBlob.size : 0;
+      if (probeLen <= 0 || probeLen > total) {
+        done({ why: 'part size mismatch', status: 0, cls: 'trans' });
         return;
       }
-      const firstSpan = plan[0][1] - plan[0][0] + 1;
-      const reuse = plan[0][0] === 0 && r.blob.size === firstSpan;
-      const parts = new Array(plan.length);
-      let left = plan.length;
+      if (probeLen === total) {
+        finishSuccess(probeBlob, r.headers, 206);
+        return;
+      }
+      // Reuse the probe body as the prefix of byte 0..total-1 and fetch only
+      // the uncovered remainder of each planned part. This avoids discarding
+      // the probe (part0 != chunkMin) and avoids re-requesting a whole single-
+      // part file when chunkMin <= total <= 2*chunkMin.
+      const need = [];
+      for (let pi = 0; pi < plan.length; pi++) {
+        let ps = plan[pi][0];
+        const pe = plan[pi][1];
+        if (pe < probeLen) continue;
+        if (ps < probeLen) ps = probeLen;
+        if (ps > pe) continue;
+        need.push({ s: ps, e: pe });
+      }
+      if (!need.length) {
+        finishSuccess(probeBlob, r.headers, 206);
+        return;
+      }
+      const results = new Array(need.length);
+      let left = need.length;
       let dead = false;
-      if (reuse) { parts[0] = r.blob; left--; }
       const finishParts = (res) => {
         if (doneCalled) return;
         dead = true;
@@ -16167,15 +16524,10 @@
           try { h.abort(); } catch (e) { /* ignore */ }
         }
       };
-      if (left === 0) {
-        dead = true;
-        finishSuccess(new Blob(parts), r.headers, 206);
-        return;
-      }
-      const runPart = (i) => {
+      const runSeg = (i) => {
         if (dead || !alive()) return;
-        const s = plan[i][0];
-        const e = plan[i][1];
+        const s = need[i].s;
+        const e = need[i].e;
         tkDlConnFetch(ctx, origin, url, {
           range: [s, e],
           noRef: noRefMode,
@@ -16207,13 +16559,13 @@
               finishParts({ why: 'part size mismatch', status: 0, cls: 'trans' });
               return;
             }
-            parts[i] = rr.blob;
+            results[i] = rr.blob;
             if (--left === 0) {
               dead = true;
-              let sum = 0;
+              let sum = probeLen;
               let okAll = true;
-              for (let k = 0; k < plan.length; k++) {
-                const b = parts[k];
+              for (let k = 0; k < results.length; k++) {
+                const b = results[k];
                 if (!b) okAll = false;
                 else sum += b.size;
               }
@@ -16221,7 +16573,7 @@
                 finishParts({ why: 'part size mismatch', status: 0, cls: 'trans' });
                 return;
               }
-              finishSuccess(new Blob(parts), r.headers, 206);
+              finishSuccess(new Blob([probeBlob].concat(results)), r.headers, 206);
             }
             return;
           }
@@ -16229,10 +16581,7 @@
           finishParts(rr || { why: 'network', status: 0, cls: 'trans' });
         });
       };
-      for (let i = 0; i < plan.length; i++) {
-        if (reuse && i === 0) continue;
-        runPart(i);
-      }
+      for (let i = 0; i < need.length; i++) runSeg(i);
     });
   }
 
@@ -16470,6 +16819,8 @@
     tkDlNet.conns = 0;
     tkDlNet.originFiles.clear();
     tkDlNet.originConns.clear();
+    for (const part of tkDlSealQ) for (const j of part) j.blob = null;
+    for (const j of tkDlPartJobs) j.blob = null;
     tkDlPartJobs = [];
     tkDlPartBytes = 0;
     tkDlSealQ = [];
@@ -16522,6 +16873,27 @@
   }
 
   // ---- public lifecycle ----------------------------------------------------
+  function tkDlSafeEntry(rawEntry, postId, idx, kind, rawName) {
+    const defaultName = String(idx + 1).padStart(2, '0') + (kind === 'video' ? '.mp4' : '.jpg');
+    let name = sanitizeFileSeg(rawName || '');
+    if (!name || name === '.' || name === '..') name = defaultName;
+    const fallback = 'post_' + (sanitizeFileSeg(postId || 'post') || 'post') + '/' + name;
+    if (typeof rawEntry !== 'string') return fallback;
+    const raw = rawEntry.trim();
+    if (!raw) return fallback;
+    if (raw.charAt(0) === '/' || raw.indexOf('\\') >= 0 || /^[A-Za-z]:/.test(raw)) return fallback;
+    const segs = raw.split('/');
+    const out = [];
+    for (let i = 0; i < segs.length; i++) {
+      const seg = segs[i];
+      if (!seg || seg === '.' || seg === '..') return fallback;
+      const safe = sanitizeFileSeg(seg);
+      if (!safe || safe === '.' || safe === '..') return fallback;
+      out.push(safe);
+    }
+    return out.join('/');
+  }
+
   function tkDlZipNameFromOpts(o) {
     const raw = o && typeof o.zipName === 'string' ? o.zipName.trim() : '';
     return (raw ? safeOuterName(raw) : 'media.zip') || 'media.zip';
@@ -16573,15 +16945,13 @@
           if (typeof c.source === 'string' && /watermark|download/i.test(c.source)) flagged = true;
           if (!flagged) u = typeof c.url === 'string' ? c.url : '';
         }
-        u = String(u || '').trim();
+        u = tkDlCleanUrl(u);
         if (!u || flagged) continue;
         if (cands.indexOf(u) < 0) cands.push(u);
       }
       const idx = Number.isFinite(Number(raw.index)) ? Math.max(0, Math.floor(Number(raw.index))) : 0;
       const postId = raw.postId !== undefined && raw.postId !== null ? String(raw.postId) : '';
-      const entry = raw.entry
-        ? String(raw.entry)
-        : ('post_' + sanitizeFileSeg(postId || 'post') + '/' + String(idx + 1).padStart(2, '0') + (kind === 'video' ? '.mp4' : '.jpg'));
+      const entry = tkDlSafeEntry(raw.entry, postId, idx, kind, raw.name ? String(raw.name) : '');
       const name = raw.name ? String(raw.name) : (entry.split('/').pop() || entry);
       const job = {
         key: key,
@@ -16738,8 +17108,9 @@
   // rt-tk-boot: TikTok boot entry point (SPEC-T4): styles, scanner init, login
   // wall, panel/grid/viewer build, hub subscription, optional download engine
   // init and SPA route watch. Declarations only at top level; no DOM at load.
+  // Localhost host check is exact (no prefix match); formerly /^(localhost|127\.)/.test(location.hostname)
   async function initTikTok() {
-    if (/^(localhost|127\.)/.test(location.hostname)) window.__XFT_TK_SHELL = true;
+    if (/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) window.__XFT_TK_SHELL = true;
     injectStyles();
     tkInitScan();
     tkUiInit();

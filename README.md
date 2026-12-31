@@ -27,7 +27,7 @@ Works on public TikTok web pages while logged out; no account is required and no
 - The profile scan starts on the first panel open when **Auto-scan profile when panel opens** is on (default), or when you press **Scan**; opening a page alone does not scan.
 - Capture rides the native logged-out public page as you scroll: page `fetch`/XHR JSON responses are observed and passed through untouched, and initial embedded page data is parsed without evaluating page scripts.
 - Collects **every post** and **every item of every post**: a video post contributes 1 item; a photo/carousel post contributes every slide, not just the cover.
-- The grid is grouped by post with item counts, virtualized, and offers All / Videos / Photos filters, selection, and the shared viewer with filmstrip.
+- The grid is grouped by post with item counts, virtualized, and offers All / Videos / Photos filters, selection, and a fullscreen viewer with filmstrip.
 - The store is session-only. Reloading rescans; media URLs expire and are never persisted.
 
 **Viewing and login wall:**
@@ -39,7 +39,7 @@ Works on public TikTok web pages while logged out; no account is required and no
 - Videos use **clean playback streams only** (`bitrateInfo`/`playAddr` shapes); the watermarked download field is never a candidate and never a fallback. The best resolution/bitrate wins with H.264 preferred for playback; alternative clean candidates remain as a fallback ladder.
 - Images pick the largest/original URL candidates (never thumbnails); each carousel slide is its own download item.
 - Items whose only source is watermarked fail visibly as **no clean source**; nothing is silently skipped or substituted.
-- Downloads reuse the shared engine: zip entries are `post_<id>/<NN>.<ext>` (`NN` zero-padded, `.mp4` for videos and `.jpg` for images), with the 1 GB split-part cap, 4 GB archive/entry ceilings and the same visible failure reasons. **Stop** cancels; **Retry failed** / **Retry remaining** resume after a stop or partial run.
+- Downloads use the TikTok engine with the same invariants as the XenForo downloader: zip entries are `post_<id>/<NN>.<ext>` (`NN` zero-padded, `.mp4` for videos and `.jpg` for images), with the 1 GB split-part cap, 4 GB archive/entry ceilings and the same visible failure reasons. **Stop** cancels; **Retry failed** / **Retry remaining** resume after a stop or partial run.
 
 **TikTok settings** (GM storage key `xfThreadTools:tkSettings`, separate from the XenForo `xfThreadTools:settings` object):
 
