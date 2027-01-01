@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         xf-thread-tools
 // @namespace    xf-thread-tools
-// @version      0.55.0
+// @version      0.55.1
 // @description  XenForo 2: sort thread posts by reaction count across all pages (cached) + floating media panel (images / external links); TikTok web: profile/post media collect and download.
 // @author       xf-thread-tools
 // @match        *://*/threads/*
@@ -13872,31 +13872,37 @@
     return { changed: changed, gate: gate };
   }
 
-  function tkScanResetStore(route, mode) {
+  function tkScanResetStore(route, mode, keepData) {
     tkScanCancelRun();
     tkHub.route = tkScanCopyRoute(route);
-    tkHub.posts.clear();
-    tkHub.order = [];
-    tkHub.profile.handle = tkHub.route.handle || '';
-    tkHub.profile.secUid = '';
+    if (!keepData) {
+      tkHub.posts.clear();
+      tkHub.order = [];
+      tkHub.profile.handle = tkHub.route.handle || '';
+      tkHub.profile.secUid = '';
+    } else if (!tkHub.profile.handle) {
+      tkHub.profile.handle = tkHub.route.handle || '';
+    }
     tkHub.scan.state = 'idle';
     tkHub.scan.notice = '';
     tkHub.scan.errorKind = '';
-    tkHub.scan.scannedPosts = 0;
-    tkHub.scan.scannedItems = 0;
-    tkHub.scan.hasMore = true;
-    tkHub.scan.hasMoreSeen = false;
     tkHub.scan.capReached = false;
     tkScanLoadMaxPosts();
     tkScanRouteKeyCur = tkScanRouteKey(tkHub.route);
     const parsed = tkScanParseSsr(mode);
+    if (mode === 'rescan') {
+      // A fresh rescan must walk the profile again even when SSR/DOM still
+      // reports the end of the list; existing captured data is kept and merged.
+      tkHub.scan.hasMore = true;
+      tkHub.scan.hasMoreSeen = false;
+    }
     tkScanTrimPostsToCap();
-    if (mode !== 'reset' && parsed.gate) {
+    if (mode !== 'reset' && mode !== 'rescan' && parsed.gate) {
       const k = parsed.gate;
       tkHub.scan.state = k === 'error' ? 'error' : 'paused';
       tkHub.scan.errorKind = k;
       tkHub.scan.notice = TK_SCAN_NOTICES[k] || TK_SCAN_NOTICES.error;
-    } else if (mode !== 'reset' && tkHub.route.kind !== 'profile' && tkHub.scan.scannedItems > 0) {
+    } else if (mode !== 'reset' && mode !== 'rescan' && tkHub.route.kind !== 'profile' && tkHub.scan.scannedItems > 0) {
       tkHub.scan.state = 'done';
     }
     tkScanSyncCounts();
@@ -13964,6 +13970,7 @@
         top: function () { return 0; },
         viewport: function () { return 800; },
         scrollBy: function () {},
+        scrollToTop: function () {},
         atBottom: function () { return true; }
       };
     }
@@ -13980,6 +13987,12 @@
             if (typeof win.scrollTo === 'function') win.scrollTo(0, target);
             else rootEl.scrollTop = target;
           } catch (e) { try { rootEl.scrollTop = target; } catch (e2) {} }
+        },
+        scrollToTop: function () {
+          try {
+            if (typeof win.scrollTo === 'function') win.scrollTo(0, 0);
+            else rootEl.scrollTop = 0;
+          } catch (e) { try { rootEl.scrollTop = 0; } catch (e2) {} }
         },
         atBottom: function () {
           const y = win.scrollY || rootEl.scrollTop || 0;
@@ -14002,6 +14015,7 @@
           top: function () { return box.scrollTop || 0; },
           viewport: function () { return box.clientHeight || 800; },
           scrollBy: function (d) { box.scrollTop = (box.scrollTop || 0) + d; },
+          scrollToTop: function () { box.scrollTop = 0; },
           atBottom: function () { return (box.scrollTop || 0) + (box.clientHeight || 0) >= (box.scrollHeight || 0) - 2; }
         };
       }
@@ -14018,12 +14032,39 @@
           else if (typeof win.scrollBy === 'function') win.scrollBy(0, d);
         } catch (e) { /* ignore */ }
       },
+      scrollToTop: function () {
+        try {
+          if (fallback) fallback.scrollTop = 0;
+          try { if (typeof win.scrollTo === 'function') win.scrollTo(0, 0); } catch (e2) { /* ignore */ }
+        } catch (e) { /* ignore */ }
+      },
       atBottom: function () {
         const y = (fallback && fallback.scrollTop) || win.scrollY || 0;
         const h = (fallback && fallback.scrollHeight) || 0;
         return y + (win.innerHeight || 800) >= h - 2;
       }
     };
+  }
+
+  function tkScanDispatchScroll(root) {
+    if (!root || typeof Event !== 'function') return;
+    const fire = function (target) {
+      if (!target) return;
+      try { target.dispatchEvent(new Event('scroll')); } catch (e) { /* ignore */ }
+    };
+    fire(root.el);
+    if (root.win) {
+      fire(root.win);
+      try { if (typeof document !== 'undefined') fire(document); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function tkScanScrollTop() {
+    try {
+      const root = tkScanPickScrollRoot();
+      if (root && typeof root.scrollToTop === 'function') root.scrollToTop();
+      tkScanDispatchScroll(root);
+    } catch (e) { /* ignore */ }
   }
 
   function tkScanScheduleStep(gen, delay) {
@@ -14079,18 +14120,15 @@
     session.hasMoreSince = 0;
     const root = tkScanPickScrollRoot();
     const v0 = tkHub.version;
-    const before = root.top();
     const stepPx = Math.max(200, Math.floor(root.viewport() * 0.8));
     try {
       root.scrollBy(stepPx);
     } catch (e) { /* ignore */ }
-    const after = root.top();
-    const moved = after > before + 1;
     const atBottom = root.atBottom();
-    if (!moved) {
-      try { if (typeof window !== 'undefined' && typeof Event === 'function') window.dispatchEvent(new Event('scroll')); } catch (e) { /* ignore */ }
-      try { if (root.el && typeof Event === 'function') root.el.dispatchEvent(new Event('scroll')); } catch (e) { /* ignore */ }
-    }
+    // Hidden/background tabs suspend rendering, so native scroll events do not fire.
+    // Dispatch synthetic scroll on every step; the page's own scroll listeners still
+    // run and request the next page (fetch/XHR is captured normally).
+    tkScanDispatchScroll(root);
     const startedAt = Date.now();
     const poll = function () {
       if (gen !== tkScanGen || !tkScanSession || tkHub.scan.state !== 'scanning') return;
@@ -14121,8 +14159,7 @@
           tkScanFinish(gen);
           return;
         }
-        try { if (typeof window !== 'undefined' && typeof Event === 'function') window.dispatchEvent(new Event('scroll')); } catch (e) { /* ignore */ }
-        try { if (root.el && typeof Event === 'function') root.el.dispatchEvent(new Event('scroll')); } catch (e) { /* ignore */ }
+        tkScanDispatchScroll(root);
         tkScanScheduleStep(gen, 100);
         return;
       }
@@ -14363,7 +14400,10 @@
 
   function tkScanRescan() {
     tkScanStop();
-    tkScanReset();
+    const route = tkScanReadRoute();
+    tkScanScrollTop();
+    tkScanResetStore(route, 'rescan', true);
+    tkHubEmit();
     return tkScanStart({ manual: true });
   }
 

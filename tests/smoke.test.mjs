@@ -34,7 +34,7 @@ test('bundle copy lock: no leaked ids, no lowercase settings labels', () => {
 test('bundle is a userscript with current version header', () => {
   const text = readFileSync(bundlePath, 'utf8');
   assert.ok(text.startsWith('// ==UserScript=='), 'meta header first');
-  assert.match(text, /@version\s+0\.55\.0/);
+  assert.match(text, /@version\s+0\.55\.1/);
   // 0.28.2: gofile albums default-on — the shipped default must carry the host
   assert.match(text, /albumHosts:\s*\['gofile\.io'\]/);
   assert.match(text, /@grant\s+GM_xmlhttpRequest/);
@@ -115,7 +115,7 @@ test('platform manifest: TikTok placeholders before rt-boot and hostless generic
   }
   for (const l of matches) assert.match(l, /^\/\/ @match\s+\*:\/\/\*\/\S+$/, 'match must stay hostless: ' + l);
   assert.match(meta, /^\/\/ @grant\s+unsafeWindow$/m);
-  assert.match(meta, /^\/\/ @version\s+0\.55\.0$/m);
+  assert.match(meta, /^\/\/ @version\s+0\.55\.1$/m);
   assert.match(meta, /^\/\/ @grant\s+unsafeWindow$/m);
   const desc = meta.split('\n').find((l) => l.startsWith('// @description'));
   assert.ok(desc && /XenForo/i.test(desc) && /TikTok/i.test(desc), 'description names both platforms');

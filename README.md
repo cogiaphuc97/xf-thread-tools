@@ -114,6 +114,11 @@ Safety caps: `TK_SCAN_MAX_POSTS = 10000` posts, `TK_SCAN_MAX_ITEMS = 100000` ite
 - Cache and chat keys now include origin, effective base path, route prefix, and thread id. Old 0.52.x records live under legacy keys and are not mixed with the new namespace; threads are re-fetched once under the new keys.
 - Auto-detected base paths are runtime-only and never persisted. If 0.52.x saved a stale **Base path** override for you (older builds could persist the inferred value), clear the **Base path** field in Settings and leave it blank to auto-detect; explicit overrides still persist.
 
+### Upgrade notes (0.55.1)
+
+- **TikTok background scanning**: the profile scanner now dispatches synthetic scroll events on every scroll step, so its own scroll listeners still run and request the next page when the TikTok tab is in the background and native scroll events are suspended.
+- **TikTok Rescan**: Rescan keeps already-captured media, scrolls the profile back to the top, forces a fresh walk/pagination pass, and merges results. Previously it cleared everything and could stop immediately when the page was already scrolled to the bottom.
+
 ### Upgrade notes (0.55.0)
 
 - **TikTok grid default is now flat**: all filtered media render in one grid without per-post headers. The toolbar **Grid layout** menu switches to **Group by post** (the 0.54.0 layout). Setting `groupByPost` (`0` flat default, `1` grouped) persists in `xfThreadTools:tkSettings`.

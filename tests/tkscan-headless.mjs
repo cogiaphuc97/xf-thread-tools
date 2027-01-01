@@ -265,11 +265,13 @@ async function main() {
     // ---------------- 2) Profile scan: fetch+XHR pages, carousel items, dedup, order ----------------
     {
       await prepare(origin + '/@' + handle, { duplicate: true, transport: 'mixed' });
+      await ev(cdp, `window.__xftSynthScrolls = 0; window.addEventListener('scroll', function (ev) { if (ev && ev.isTrusted === false) window.__xftSynthScrolls += 1; }, true);`);
       await ev(cdp, 'window.__XFT_TK_SCAN_FOR_TESTS.start({ manual: true })');
       const w = await waitState((s) => s.scan.state === 'done', 25000);
       await sleep(120);
       const s = await snap();
       const st = fx.stats();
+      const synthScrolls = await ev(cdp, 'window.__xftSynthScrolls');
       const okIds = !!s && s.order.length === 6 && s.order.every((id, i) => id === ids[i]);
       let carouselOk = true;
       let videoOk = true;
@@ -300,12 +302,12 @@ async function main() {
         }
       }
       const hasBothTransports = st.api.some((a) => a.via === 'fetch') && st.api.some((a) => a.via === 'xhr');
-      check('2 scan: all profile posts/pages captured (fetch+XHR), 3 slides per carousel, clean video candidates, dedup, stable order',
+      check('2 scan: all profile posts/pages captured (fetch+XHR), 3 slides per carousel, clean video candidates, dedup, stable order, synthetic scroll events dispatched',
         w.ok && !!s && okIds && carouselOk && videoOk && itemTotal === 12 && s.scan.scannedPosts === 6 && s.scan.scannedItems === 12
           && s.scan.state === 'done' && !s.scan.capReached && s.scan.errorKind === ''
-          && s.scan.notice === '' && hasBothTransports && st.apiHits === 3
+          && s.scan.notice === '' && hasBothTransports && st.apiHits === 3 && synthScrolls > 0
           && scenario2Json.indexOf('watermark.mp4') < 0 && !/watermark|download/i.test(scenario2Json),
-        { state: s && s.scan.state, order: s && s.order.length, items: itemTotal, carousel: carouselOk, video: videoOk, api: st.api.map((a) => a.page + ':' + a.via), transports: hasBothTransports, notice: s && s.scan.notice });
+        { state: s && s.scan.state, order: s && s.order.length, items: itemTotal, carousel: carouselOk, video: videoOk, api: st.api.map((a) => a.page + ':' + a.via), transports: hasBothTransports, synthScrolls, notice: s && s.scan.notice });
       await recordConsole('2');
     }
 
@@ -375,21 +377,22 @@ async function main() {
       if (sResumed) for (const p of sResumed.posts) resumedItems += p.items.length;
       const resumeOk = resumed.ok && sResumed.order.length === 6 && sResumed.order.every((id, i) => id === ids[i])
         && resumedItems === 12 && sResumed.posts.every((p) => p.items.length > 0);
-      // Rescan clears and reloads via fresh pagination (reset fixture pager to simulate fresh scroll state)
+      // Rescan keeps captured data, scrolls back to top, and walks fresh pagination
       fx.setMode({ apiDelayMs: null });
       await ev(cdp, 'window.__tkFixture.resetPager()');
+      await ev(cdp, 'window.scrollTo(0, Math.max(document.documentElement.scrollHeight, document.body.scrollHeight))');
       const rescanStart = await ev(cdp, `(() => {
         const h = window.__XFT_TK_SCAN_FOR_TESTS;
         h.rescan();
         const s = h.state();
-        return { state: s.scan.state, order: s.order.slice(), items: s.order.map(id => { const p = s.posts.get(id); return p ? p.items.length : -1; }) };
+        return { state: s.scan.state, scrollY: window.scrollY, order: s.order.slice(), items: s.order.map(id => { const p = s.posts.get(id); return p ? p.items.length : -1; }) };
       })()`);
       const rescanned = await waitState((s) => s.scan.state === 'done', 25000);
       const sRescan = await snap();
       let rescanItems = 0;
       if (sRescan) for (const p of sRescan.posts) rescanItems += p.items.length;
-      const rescanOk = rescanStart.state === 'scanning' && rescanStart.order.length === 6
-        && rescanStart.items[1] === 0
+      const rescanOk = rescanStart.state === 'scanning' && rescanStart.scrollY === 0 && rescanStart.order.length === 6
+        && rescanStart.items.every((n) => n > 0)
         && rescanned.ok && sRescan.order.length === 6 && rescanItems === 12;
       // Reset returns idle with SSR/DOM reparsed, captured items cleared
       const afterReset = await ev(cdp, `(() => {
@@ -403,7 +406,7 @@ async function main() {
       const hitsAfterIdle = fx.stats().apiHits;
       const resetOk = afterReset.state === 'idle' && afterReset.notice === '' && afterReset.errorKind === '' && !afterReset.cap
         && afterReset.items[0] === 1 && afterReset.items.slice(1).every((n) => n === 0) && hitsAfterIdle === hitsBeforeIdle;
-      check('4 stop/resume/rescan/reset: stop keeps data, late responses ignored (incl. post-Stop request), resume reloads all, rescan clears+reloads, reset idle+reparsed',
+      check('4 stop/resume/rescan/reset: stop keeps data, late responses ignored (incl. post-Stop request), resume reloads all, rescan preserves data + scrolls to top + reloads, reset idle+reparsed',
         stopOk && barrierOk && resumeOk && rescanOk && resetOk,
         { stopOk, barrierOk, hits: [hitsAfterStop, hitsAfterLate], stopState: sStopped.scan.state, stopOrder: stoppedNow.order.length, resumeOk, resumed: { ok: resumed.ok, order: sResumed && sResumed.order.length, items: resumedItems }, rescanOk, rescanStart, rescanItems, resetOk, afterReset });
       await recordConsole('4');

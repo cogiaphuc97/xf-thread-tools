@@ -71,9 +71,9 @@ test('manifest: tiktok pure module symbols match T1 exactly and runtime order is
   assert.match(boot, /window\.__XFT_TK_SHELL = true/);
 });
 
-test('meta: version is 0.55.0, generic hostless matches, unsafeWindow grant', () => {
+test('meta: version is 0.55.1, generic hostless matches, unsafeWindow grant', () => {
   const meta = read('src/shell/meta.js');
-  assert.match(meta, /^\/\/ @version\s+0\.55\.0$/m);
+  assert.match(meta, /^\/\/ @version\s+0\.55\.1$/m);
   assert.match(meta, /^\/\/ @name\s+xf-thread-tools$/m);
   assert.match(meta, /^\/\/ @grant\s+unsafeWindow$/m);
   assert.match(meta, /^\/\/ @connect\s+\*$/m);
